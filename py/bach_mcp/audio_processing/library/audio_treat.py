@@ -5,6 +5,11 @@ spectrum, envelope, layers and space, alone or against another sound. Samples ar
 of shape (frames, channels), as in audio_core; times in ms, intervals in cents (100 = a semitone),
 pitches in midicents (C5 = 6000), levels in dB. Every function returns new samples.
 
+Many amounts may be curves instead of numbers (audio_core: ac.curve, ac.lfo, ac.drift, ac.follow),
+read over the sound treated: pitch, tune, stretch, cross, imprint, match_spectrum, morph, distort,
+crush, granulate, pan, width, reverb's wet, shape, and every amount of the filters, echoes and
+modulation below.
+
 Time and pitch
     at.stretch(x, sr, 2.0)             twice as long, the pitch kept (0.5: half as long)
     at.fit(x, sr, 1500)                stretched to 1500 ms exactly
@@ -19,16 +24,29 @@ Layers (a sound taken apart)
     h, p = at.split(x, sr)             the harmonic (sustained, pitched) and percussive (attacks, noise) parts
     at.harmonic(x, sr) / at.percussive(x, sr)
     at.layers(x, sr, 4)                4 layers that sum to x, each a recurring spectral shape (NMF), lowest first
+    parts = at.decompose(x, sr, 8)     x as 8 spectral shapes and when each sounds: parts["shapes"] (bins, 8),
+                                       parts["levels"] (8, frames), parts["hz"], parts["ms"]; change them, then
+    at.rebuild(x, sr, parts)           the parts heard, with x's length, channels and movement
     at.band(x, sr, 200, 2000)          what is between 200 and 2000 Hz (None: no bound)
     at.attack(x, sr, 80) / at.body(x, sr, 80)    the first 80 ms, and what follows them
 
 Spectrum (one sound through another)
     at.cross(a, b, sr)                 a's pitch and movement with b's spectral envelope: b's colour on a
+    at.cross(a, b, sr, mode="partials")   a through b's partials: b's pitches and ringing frequencies on a's matter
+    at.imprint(x, sr, body, 0.6)       x through a short resonant sound: its resonances ring under x (a bell's
+                                       metal on anything); x keeps its own colour
+    at.recompose(a, b, sr, 16)         a's gesture made of b's matter: a rebuilt from b's 16 spectral shapes
     at.morph(a, b, sr, 0.5)            the spectra in between a and b (0: a, 1: b)
     at.convolve(a, b)                  a through b as a space or a resonator (b an impulse, a hit, a room)
     at.match_spectrum(x, ref, sr)      x filtered towards ref's average spectrum (amount=1)
     at.freeze(x, sr, 300, 4000)        the spectrum x has at 300 ms, held for 4 s: a resonance, a drone
     at.blur(x, sr, 200)                the spectrum smeared over 200 ms: attacks melt, the colour stays
+
+Dynamics and drive
+    at.compress(x, sr, -24, 4)         levels over -24 dB pressed 4:1, brought back to x's level (attack_ms,
+                                       release_ms, knee_db, makeup_db, mix: below 1 parallel); ratio 20: a limiter
+    at.distort(x, sr, 18, "soft")      driven 18 dB into a curve, the level kept: soft, hard, tube, fold, rectify
+    at.crush(x, sr, 6, 4000)           6 bits, held at 4000 Hz: grit and aliasing
 
 Envelope and level
     at.envelope(x, sr, 10)             the level over time (one value per sample, linear)
@@ -45,10 +63,29 @@ Grains and time
     at.stutter(x, sr, 120, 6)          its first 120 ms six times
 
 Space
-    at.reverb(x, sr, size=0.8, wet=0.4)
+    at.dereverb(x, sr, 1.0)            the room taken out of x: its late reverberation subtracted (rt_ms: the
+                                       room's reverberation time, else measured from x); 0.5 halfway
+    at.reverb(x, sr, size=0.8, wet=0.4)    Freeverb: a plain room
+    at.room(x, sr, 1800, size=0.5, damping=0.5, predelay_ms=12, early=0.5, wet=0.3)
+                                       a room of its own: an impulse made for it (each option its own)
+    at.distance(x, sr, 0.7)            far away: lower, darker, narrower, more of it a room
     at.width(x, 1.5)                   stereo wider (0: mono, 1: as it is)
     at.pan(x, -0.5)                    -1 left .. 1 right (equal power)
     at.fx(x, sr, Chorus(), Distortion(drive_db=12))     any pedalboard plugins, in order
+
+Filters, echoes, modulation, steering
+    at.filter(x, sr, "lowpass", 800, q=4)   lowpass, highpass, bandpass, notch, peak, lowshelf, highshelf,
+                                       allpass; q 0.7 plain, 5 resonant, 20 ringing; gain_db for peak and shelves
+    at.delay(x, sr, 350, feedback=0.4, mix=0.35, tone_hz=3000, spread=1.0)
+                                       echoes, darker each time, crossing sides; a moving ms: chorus, flanger
+    at.tremolo(x, sr, 5, depth=0.5)    the level going round;  at.ring(x, sr, 200): ring modulation
+    at.duck(x, sr, other, 12)          x lowered 12 dB where `other` is loud
+    at.transients(x, sr, 6, -3)        more attack, less body (whatever the level)
+    at.spectral_gate(x, sr, 6, "peaks")    the partials only ("noise": what lies between them)
+    at.resonate(x, sr, midicents=[6000, 6700], decay_ms=2000)
+                                       x ringing at those pitches (hz: frequencies, or a sound's own partials)
+
+    at.filter(x, sr, "lowpass", ac.curve([[0, 200], [1, 6000]]), q=6)    a curve: the filter opens
 """
 
 from __future__ import annotations
@@ -71,12 +108,58 @@ def _length(x: np.ndarray, n: int) -> np.ndarray:
     return x[:n] if len(x) >= n else np.pad(x, ((0, n - len(x)), (0, 0)))
 
 
+def _framewise(amount, frames: int, sr: float, low: Optional[float] = None, high: Optional[float] = None,
+               log: bool = False, hop: int = HOP):
+    """A number as it is (a float, clipped), a curve as one value per STFT frame, shaped (1, 1, frames)."""
+    if ac.is_curve(amount):
+        v = ac.values(amount, frames, sr / hop, log)
+        return np.clip(v, low, high)[None, None, :] if low is not None or high is not None else v[None, None, :]
+    v = float(amount)
+    return float(np.clip(v, low, high)) if low is not None or high is not None else v
+
+
+def _samplewise(amount, n: int, sr: float, log: bool = False, length: Optional[int] = None) -> np.ndarray:
+    """An amount (a number or a curve) as n values, one a sample, as a column (n, 1)."""
+    return ac.values(amount, n, sr, log, length)[:, None]
+
+
+def _peak_safe(y) -> Samples:
+    """y as float32 with its peak under 0 dBFS."""
+    top = float(np.max(np.abs(y))) if np.size(y) else 0.0
+    return (y if top <= 1.0 else y / top * 0.999).astype(np.float32)
+
+
+def _fft_size(n: int, frames: int = 4) -> int:
+    """The FFT for n samples: N_FFT, smaller (down to 64) when the sound is too short for `frames`
+    frames of it (a unit of a few ms still has a spectrum to treat)."""
+    size = N_FFT
+    while size > 64 and n < size * frames // 2:
+        size //= 2
+    return size
+
+
+def _tail_fade(y: np.ndarray, sr: float, tail_ms: float) -> np.ndarray:
+    """The end of a result whose tail may be cut short (echoes that hold, a ring longer than its
+    tail): faded inside it, 10 % of the tail (20 ms to 1 s; 5 ms with no tail), so it never clicks."""
+    tail = max(0.0, float(tail_ms))
+    return ac.fade(y, sr, 0.0, min(float(np.clip(0.1 * tail, 20.0, 1000.0)), max(tail, 5.0)))
+
+
 # ── Time and pitch ───────────────────────────────────────────────────────── #
 
 def stretch(x, sr: float, factor: float, cents: float = 0.0, formants: bool = True) -> Samples:
-    """`factor` times as long (Rubber Band, through pedalboard), the pitch moved by `cents`."""
+    """`factor` times as long (Rubber Band, through pedalboard), the pitch moved by `cents`. Either may
+    be a curve over x: a stretch that slows down, a pitch that bends."""
     import pedalboard
     x = _f32(x)
+    if ac.is_curve(factor) or ac.is_curve(cents):   # moving: per sample of x (Rubber Band reads it every 1024)
+        if len(x) < 8:
+            return x.copy()
+        f = np.clip(ac.values(factor, len(x), sr, log=True), 0.02, 100.0)
+        semitones = ac.values(cents, len(x), sr) / 100.0
+        y = pedalboard.time_stretch(x.T, float(sr), stretch_factor=1.0 / f, pitch_shift_in_semitones=semitones,
+                                    preserve_formants=bool(formants))
+        return _length(_f32(y.T), max(1, int(round(float(np.sum(f))))))
     factor = float(np.clip(factor, 0.02, 100.0))
     if len(x) < 8 or (abs(factor - 1.0) < 1e-6 and abs(cents) < 1e-6):
         return x.copy()
@@ -86,15 +169,34 @@ def stretch(x, sr: float, factor: float, cents: float = 0.0, formants: bool = Tr
 
 
 def fit(x, sr: float, millis: float) -> Samples:
+    """Stretched to `millis` exactly: beyond stretch's range (100 times, a fiftieth) in steps; a sound
+    of a few samples (nothing to stretch) padded with silence or cut."""
     x = _f32(x)
-    return stretch(x, sr, ac.ms(sr, millis) / max(1, len(x))) if len(x) else x
+    want = max(0, ac.ms(sr, millis))
+    if not len(x):
+        return x
+    if len(x) < 8:
+        return np.ascontiguousarray(_length(x, want), dtype=np.float32).copy()
+    factor = want / len(x)
+    if factor <= 0:
+        return np.zeros((0, x.shape[1]), dtype=np.float32)
+    steps = max(1, int(np.ceil(abs(np.log(factor)) / np.log(50.0))))
+    y = x
+    for _ in range(steps):
+        y = stretch(y, sr, factor ** (1.0 / steps))
+    return np.ascontiguousarray(_length(y, want), dtype=np.float32)
 
 
 def pitch(x, sr: float, cents: float, formants: bool = True) -> Samples:
+    """The pitch moved by `cents`, the length kept; a curve bends it over the sound."""
     return stretch(x, sr, 1.0, cents, formants)
 
 
 def tune(x, sr: float, from_midicents: float, to_midicents: float, formants: bool = True) -> Samples:
+    """From the pitch it has to the one wanted (midicents); a curve of midicents: a melody, a glide."""
+    wanted = ac.as_curve(to_midicents)
+    if wanted is not None:
+        return pitch(x, sr, wanted - float(from_midicents), formants)
     return pitch(x, sr, float(to_midicents) - float(from_midicents), formants)
 
 
@@ -181,17 +283,84 @@ def layers(x, sr: float, count: int = 4, seed: int = 0) -> list:
     from sklearn.decomposition import NMF
     x = _f32(x)
     count = max(1, int(count))
-    S, f, _ = ac.stft(x, sr)
-    mag = np.abs(S).mean(axis=0) + 1e-9
-    if count == 1 or mag.shape[1] < count:
+    if count == 1:
         return [x.copy()]
+    n_fft = N_FFT                          # a short sound: a smaller FFT, so that there are frames for every layer
+    while n_fft > 64 and 1 + (len(x) + n_fft // 4) // (n_fft // 4) < count:
+        n_fft //= 2
+    hop = n_fft // 4
+    S, f, _ = ac.stft(x, sr, n_fft, hop)
+    mag = np.abs(S).mean(axis=0) + 1e-9
+    if min(mag.shape) < count:             # too short even so: x itself, then silent layers (still `count`, still x in sum)
+        return [x.copy()] + [np.zeros_like(x) for _ in range(count - 1)]
     model = NMF(n_components=count, init="nndsvda", max_iter=300, random_state=seed)
     W = model.fit_transform(mag)           # (bins, count)
     H = model.components_                  # (count, frames)
     parts = W[:, :, None] * H[None, :, :]  # (bins, count, frames)
-    masks = parts / np.maximum(parts.sum(axis=1, keepdims=True), 1e-12)
+    total = parts.sum(axis=1, keepdims=True)
+    masks = np.where(total > 1e-12, parts / np.maximum(total, 1e-12), 1.0 / count)   # nothing found there: shared, still x in sum
     order = np.argsort((W * f[:, None]).sum(axis=0) / np.maximum(W.sum(axis=0), 1e-12))
-    return [ac.istft(S * masks[None, :, k, :], sr, len(x)) for k in order]
+    return [ac.istft(S * masks[None, :, k, :], sr, len(x), n_fft, hop) for k in order]
+
+
+def _nmf(V: np.ndarray, count: int, seed: int = 0, W: Optional[np.ndarray] = None,
+         iterations: int = 120) -> Tuple[np.ndarray, np.ndarray]:
+    """V (bins, frames) ~ W (bins, count) @ H (count, frames), all non-negative (Kullback-Leibler,
+    multiplicative updates). With W given, only H is found: V told in W's shapes."""
+    rng = np.random.default_rng(int(seed))
+    V = np.asarray(V, dtype=np.float64) + 1e-9
+    learn = W is None
+    W = rng.random((V.shape[0], count)) + 0.1 if learn else np.asarray(W, dtype=np.float64)
+    W = W / np.maximum(W.sum(axis=0, keepdims=True), 1e-12)
+    H = np.full((W.shape[1], V.shape[1]), float(V.mean())) * (0.5 + rng.random((W.shape[1], V.shape[1])))
+    for _ in range(int(iterations)):
+        H *= (W.T @ (V / (W @ H + 1e-12))) / np.maximum(W.sum(axis=0)[:, None], 1e-12)
+        if learn:
+            W *= ((V / (W @ H + 1e-12)) @ H.T) / np.maximum(H.sum(axis=1)[None, :], 1e-12)
+            norm = np.maximum(W.sum(axis=0), 1e-12)
+            W /= norm
+            H *= norm[:, None]
+    return W, H
+
+
+def decompose(x, sr: float, count: int = 8, seed: int = 0) -> dict:
+    """x as `count` spectral shapes and when each sounds (NMF of its spectrogram), lowest shape first:
+    {"shapes": (bins, count), each summing to 1; "levels": (count, frames), how much of each shape
+    at each frame; "hz": each bin's frequency; "ms": each frame's time}. Change the levels (move,
+    stretch, silence, swap them) or the shapes, then at.rebuild."""
+    x = _f32(x)
+    S, f, t = ac.stft(x, sr)
+    W, H = _nmf(np.abs(S).mean(axis=0), max(1, int(count)), seed)
+    order = np.argsort((W * f[:, None]).sum(axis=0))
+    return {"shapes": W[:, order].astype(np.float32), "levels": H[order].astype(np.float32), "hz": f, "ms": t}
+
+
+def rebuild(x, sr: float, parts: dict, iterations: int = 16) -> Samples:
+    """parts (from at.decompose, changed or not) heard: their spectrogram with x's length and channels,
+    started from x's phases (its movement) and made whole by `iterations` rounds of Griffin-Lim.
+    Levels of another length are read over x's frames."""
+    x = _f32(x)
+    W, H = np.asarray(parts["shapes"], dtype=np.float64), np.asarray(parts["levels"], dtype=np.float64)
+    n_fft = 2 * (W.shape[0] - 1)               # the FFT the shapes were found with (smaller for a short sound)
+    if n_fft < 64 or n_fft > N_FFT or n_fft & (n_fft - 1):
+        raise ValueError(f"rebuild: shapes of {W.shape[0]} bins, the spectrum here has {N_FFT // 2 + 1}")
+    hop = n_fft // 4
+    S, f, _ = ac.stft(x, sr, n_fft, hop)
+    if H.shape[1] != S.shape[2]:
+        pos = np.linspace(0, H.shape[1] - 1, S.shape[2])
+        H = np.stack([np.interp(pos, np.arange(H.shape[1]), h) for h in H]) if H.shape[1] > 1 else np.repeat(H, S.shape[2], axis=1)
+    mono = np.maximum(W @ H, 0.0)
+    amp = np.abs(S)
+    share = (amp + 1e-9) / (amp.mean(axis=0, keepdims=True) + 1e-9)               # each channel's share kept
+    middle = S.mean(axis=0)
+    offset = np.exp(1j * (np.angle(S) - np.angle(middle)[None]))                    # and its place in the image
+    phase = np.exp(1j * np.angle(middle))
+    for _ in range(max(0, int(iterations))):                                       # Griffin-Lim, once, in mono
+        Y, _, _ = ac.stft(ac.istft(mono * phase, sr, len(x), n_fft, hop), sr, n_fft, hop)
+        phase = np.exp(1j * np.angle(Y[0, :, :mono.shape[1]]))
+    y = ac.istft(mono[None] * share * phase[None] * offset, sr, len(x), n_fft, hop)
+    peak = float(np.max(np.abs(y))) if y.size else 0.0
+    return y if peak <= 1.0 else (y / peak * 0.999).astype(np.float32)
 
 
 def band(x, sr: float, low: Optional[float] = None, high: Optional[float] = None, order: int = 4) -> Samples:
@@ -208,7 +377,9 @@ def band(x, sr: float, low: Optional[float] = None, high: Optional[float] = None
         sos = signal.butter(order, low, btype="high", fs=sr, output="sos")
     else:
         sos = signal.butter(order, high, btype="low", fs=sr, output="sos")
-    return signal.sosfiltfilt(sos, x, axis=0).astype(np.float32)
+    taps = 2 * len(sos) + 1 - min(int((sos[:, 2] == 0).sum()), int((sos[:, 5] == 0).sum()))   # sosfiltfilt's own padlen
+    padlen = 3 * taps if len(x) > 3 * taps else len(x) - 1                                  # a very short sound: less padding
+    return signal.sosfiltfilt(sos, x, axis=0, padlen=padlen).astype(np.float32)
 
 
 def attack(x, sr: float, millis: float = 80.0, fade_ms: float = 10.0) -> Samples:
@@ -217,8 +388,12 @@ def attack(x, sr: float, millis: float = 80.0, fade_ms: float = 10.0) -> Samples
 
 
 def body(x, sr: float, millis: float = 80.0, fade_ms: float = 10.0) -> Samples:
+    """What follows the first `millis`; of a sound shorter than that, its last fade_ms (never nothing)."""
     x = _f32(x)
-    return ac.fade(x[ac.ms(sr, millis):], sr, fade_ms, 0)
+    if not len(x):
+        return np.zeros((1, x.shape[1]), dtype=np.float32)
+    start = min(ac.ms(sr, millis), max(0, len(x) - max(1, ac.ms(sr, fade_ms))))
+    return ac.fade(x[start:], sr, fade_ms, 0)
 
 
 # ── Spectrum ─────────────────────────────────────────────────────────────── #
@@ -231,34 +406,62 @@ def _frames_like(S: np.ndarray, count: int) -> np.ndarray:
     return S[:, :, idx]
 
 
-def cross(a, b, sr: float, amount: float = 1.0, follow: bool = True) -> Samples:
-    """Cross-synthesis: a's fine structure (its pitch, its noise, its movement) under b's spectral
-    envelope, so a speaks with b's colour. b is read over a's length; follow=False uses b's average
-    envelope instead of its envelope at each moment. amount 0..1: how much of b's envelope."""
+CROSS_MODES = ("envelope", "partials")
+
+
+def _like_channels(b: np.ndarray, chans: int) -> np.ndarray:
+    """b with `chans` channels: more than that mixed down (not dropped), fewer copied."""
+    return ac.channels(ac.mono(b) if b.shape[1] > chans else b, chans)
+
+
+def cross(a, b, sr: float, amount: float = 1.0, follow: bool = True, mode: str = "envelope",
+          floor_db: float = 60.0) -> Samples:
+    """Cross-synthesis. mode "envelope": a's fine structure (its pitch, its noise, its movement) under
+    b's spectral envelope, so a speaks with b's colour. mode "partials": the other half: a's energy
+    gathered into b's partials (b's spectrum with its envelope flattened), so a sounds b's pitches and
+    ringing frequencies, each moment as loud as a. b is read over a's length; follow=False uses b at
+    its average instead of b at each moment. amount 0..1: how much of b (a curve: b comes and goes).
+    A stereo b on a mono a is mixed down. floor_db: in "envelope", a is raised at most to b's colour
+    where it is within floor_db of its loudest (its quiet tails and noise stay quiet); in "partials",
+    where b is silent a stays as it is."""
+    if mode not in CROSS_MODES:
+        raise ValueError(f"cross: mode {mode!r}, one of {', '.join(CROSS_MODES)}")
     a, b = _f32(a), _f32(b)
     A, _, _ = ac.stft(a, sr)
-    B, _, _ = ac.stft(ac.channels(b, 1) if b.shape[1] != a.shape[1] else b, sr)
+    B, _, _ = ac.stft(b if b.shape[1] == a.shape[1] else ac.mono(b), sr)   # other channels: b mixed down
+    k = _framewise(amount, A.shape[2], sr, 0.0, 1.0)   # a curve: (1, 1, frames)
+    if mode == "partials":
+        mag = np.abs(B).mean(axis=0, keepdims=True)                                   # (1, bins, frames)
+        mag = _frames_like(mag, A.shape[2]) if follow else np.repeat(mag.mean(axis=2, keepdims=True), A.shape[2], axis=2)
+        peaks = mag / np.maximum(_envelope_of(mag, sr, N_FFT), 1e-9)
+        gain = peaks ** (2.0 * k)
+        level = mag.sum(axis=1)                                                       # (1, frames): b's level
+        silent = level <= max(float(level.max()) if level.size else 0.0, 1e-12) * ac.db(-float(floor_db))
+        gain = np.where(silent[:, None, :], 1.0, gain)                                # b silent: a as it is
+        have = (np.abs(A) ** 2).sum(axis=(0, 1))
+        got = (np.abs(A * gain) ** 2).sum(axis=(0, 1))
+        gain = gain * np.where(got > 1e-18, np.sqrt(have / np.maximum(got, 1e-18)), 1.0)[None, None, :]
+        return _peak_safe(ac.istft(A * gain, sr, len(a)))
     env_a = _envelope_of(np.abs(A), sr, N_FFT)
     env_b = _envelope_of(np.abs(B), sr, N_FFT)
     env_b = _frames_like(env_b, A.shape[2]) if follow else np.repeat(env_b.mean(axis=2, keepdims=True), A.shape[2], axis=2)
     if env_b.shape[0] != env_a.shape[0]:
         env_b = np.repeat(env_b[:1], env_a.shape[0], axis=0)
-    gain = (env_b / np.maximum(env_a, 1e-9)) ** float(np.clip(amount, 0.0, 1.0))
-    y = ac.istft(A * gain, sr, len(a))
-    peak = float(np.max(np.abs(y))) if y.size else 0.0
-    return y if peak <= 1.0 else (y / peak).astype(np.float32)
+    floor = max(float(env_a.max()) * ac.db(-float(floor_db)), 1e-9) if env_a.size else 1e-9
+    gain = (env_b / np.maximum(env_a, floor)) ** k
+    return _peak_safe(ac.istft(A * gain, sr, len(a)))
 
 
 def morph(a, b, sr: float, position: float = 0.5) -> Samples:
     """The spectra between a (0) and b (1): magnitudes interpolated in dB, a's phases below the middle
-    and b's above it. b is read over a's length."""
+    and b's above it. b is read over a's length. position may be a curve: a turning into b."""
     a, b = _f32(a), _f32(b)
     A, _, _ = ac.stft(a, sr)
-    B, _, _ = ac.stft(ac.channels(b, a.shape[1]), sr)
+    B, _, _ = ac.stft(_like_channels(b, a.shape[1]), sr)
     B = _frames_like(B, A.shape[2])
-    k = float(np.clip(position, 0.0, 1.0))
+    k = _framewise(position, A.shape[2], sr, 0.0, 1.0)   # a curve: from one into the other over time
     mag = np.exp((1 - k) * np.log(np.abs(A) + 1e-9) + k * np.log(np.abs(B) + 1e-9))
-    phase = np.angle(A if k < 0.5 else B)
+    phase = np.where(k < 0.5, np.angle(A), np.angle(B)) if isinstance(k, np.ndarray) else np.angle(A if k < 0.5 else B)
     return ac.istft(mag * np.exp(1j * phase), sr, len(a))
 
 
@@ -276,6 +479,73 @@ def convolve(a, b, normalize: bool = True) -> Samples:
     return y.astype(np.float32)
 
 
+def _rms(x) -> float:
+    return float(np.sqrt(np.mean(np.asarray(x, dtype=np.float64) ** 2))) if np.size(x) else 0.0
+
+
+def _whiten(ir: np.ndarray, sr: float, smooth_ms: float = 3.0) -> np.ndarray:
+    """An impulse response with its spectral envelope flattened (cepstrum liftered at smooth_ms): its
+    resonances stay, its colour goes."""
+    n = 1 << int(np.ceil(np.log2(max(2, 2 * len(ir)))))
+    F = np.fft.rfft(ir, n=n, axis=0)
+    cep = np.fft.irfft(np.log(np.abs(F) + 1e-9), n=n, axis=0)
+    keep = max(4, int(smooth_ms * sr / 1000.0))
+    cep[keep:n - keep + 1] = 0.0
+    env = np.exp(np.fft.rfft(cep, n=n, axis=0).real)
+    return np.fft.irfft(F / np.maximum(env, 1e-9), n=n, axis=0)[:len(ir)].astype(np.float32)
+
+
+def imprint(x, sr: float, body, amount: float = 0.6, length_ms: float = 600.0, whiten: bool = True) -> Samples:
+    """x through `body` as a resonator: the body's first length_ms from its loudest moment (faded out),
+    convolved with x and mixed in at x's level. whiten: the body's colour flattened, so x keeps its own
+    colour and gains the body's resonances (a bell's metal on rain); False: the body's colour too.
+    amount 0: x, 1: only what rings. The result is longer by the body's length."""
+    from scipy.signal import fftconvolve
+    x, b = _f32(x), _f32(body)
+    if not len(x) or len(b) < 8:
+        return x.copy()
+    m = ac.mono(b)[:, 0]
+    start = max(0, int(np.argmax(np.abs(m))) - ac.ms(sr, 2))
+    ir = m[start:start + max(8, ac.ms(sr, length_ms))].astype(np.float64)
+    ir *= np.linspace(1.0, 0.0, len(ir)) ** 2                                       # rings out, no edge
+    if not np.any(np.abs(ir) > 1e-9):                                               # a silent body: nothing rings, x as it is
+        return x.copy()
+    if whiten:
+        ir = _whiten(ir, sr) * np.linspace(1.0, 0.0, len(ir)) ** 0.5
+    wet = np.stack([fftconvolve(x[:, c], ir) for c in range(x.shape[1])], axis=1)
+    level = _rms(wet[:len(x)])
+    if level > 0:
+        wet *= _rms(x) / level
+    if ac.is_curve(amount):   # over x; the ringing after it holds the last value
+        k = np.clip(_samplewise(amount, len(wet), sr, length=len(x)), 0.0, 1.0)
+        y = wet * k
+        y[:len(x)] += x * (1.0 - k[:len(x)])
+        return _peak_safe(y)
+    k = float(np.clip(amount, 0.0, 1.0))
+    y = wet * k
+    y[:len(x)] += x * (1.0 - k)
+    peak = float(np.max(np.abs(y))) if y.size else 0.0
+    return (y if peak <= 1.0 else y / peak * 0.999).astype(np.float32)
+
+
+def recompose(a, b, sr: float, count: int = 16, iterations: int = 100, seed: int = 0) -> Samples:
+    """a's gesture made of b's matter: b taken apart into `count` spectral shapes, a told in those
+    shapes only (when and how much of each, NMF with b's shapes fixed), and heard with a's length,
+    channels and movement (at.rebuild). More shapes: closer to a; fewer: more of b."""
+    a, b = _f32(a), _f32(b)
+    if len(a) < 16 or len(b) < 16:
+        return a.copy()
+    n_fft = _fft_size(min(len(a), len(b)))   # short sounds: a smaller FFT (rebuild reads it from the shapes)
+    A, _, _ = ac.stft(a, sr, n_fft, n_fft // 4)
+    B, _, _ = ac.stft(b, sr, n_fft, n_fft // 4)
+    W, _ = _nmf(np.abs(B).mean(axis=0), max(1, int(count)), seed, iterations=iterations)
+    V = np.abs(A).mean(axis=0)
+    _, H = _nmf(V, W.shape[1], seed, W=W, iterations=iterations)
+    have, got = (V.astype(np.float64) ** 2).sum(axis=0), ((W @ H) ** 2).sum(axis=0)
+    H = H * np.sqrt(have / np.maximum(got, 1e-18))[None, :]                        # each moment as strong as a's
+    return rebuild(a, sr, {"shapes": W, "levels": H})
+
+
 def match_spectrum(x, ref, sr: float, amount: float = 1.0, smooth_bins: int = 9) -> Samples:
     """x filtered so that its average spectrum goes towards ref's (a static filter, at most 24 dB)."""
     from scipy.ndimage import uniform_filter1d
@@ -284,14 +554,17 @@ def match_spectrum(x, ref, sr: float, amount: float = 1.0, smooth_bins: int = 9)
     R, _, _ = ac.stft(ref, sr)
     px = uniform_filter1d((np.abs(X) ** 2).mean(axis=(0, 2)), smooth_bins)
     pr = uniform_filter1d((np.abs(R) ** 2).mean(axis=(0, 2)), smooth_bins)
-    gain_db = np.clip(5.0 * np.log10(np.maximum(pr, 1e-12) / np.maximum(px, 1e-12)), -24.0, 24.0) * float(amount)
+    gain_db = np.clip(5.0 * np.log10(np.maximum(pr, 1e-12) / np.maximum(px, 1e-12)), -24.0, 24.0)
+    if ac.is_curve(amount):   # the filter coming and going
+        return ac.istft(X * 10.0 ** (gain_db[None, :, None] * _framewise(amount, X.shape[2], sr) / 20.0), sr, len(x))
+    gain_db = gain_db * float(amount)
     return ac.istft(X * (10.0 ** (gain_db / 20.0))[None, :, None], sr, len(x))
 
 
-def freeze(x, sr: float, at_ms: float, millis: float, spread_ms: float = 60.0, rng=None) -> Samples:
+def freeze(x, sr: float, at_ms: float, millis: float, spread_ms: float = 60.0, rng=None, fade_ms: float = 10.0) -> Samples:
     """The spectrum x has around at_ms held for `millis`: every bin a steady partial, so a hit becomes
-    its own resonance and a moment becomes a drone."""
-    rng = np.random.default_rng(0) if rng is None else rng
+    its own resonance and a moment becomes a drone. fade_ms in and out, so it does not click."""
+    rng = ac.chances(rng)   # none given: the run's (seed and variation)
     x = _f32(x)
     S, _, t = ac.stft(x, sr)
     near = np.abs(t - float(at_ms)) <= max(float(spread_ms), HOP * 1000.0 / sr)
@@ -303,7 +576,9 @@ def freeze(x, sr: float, at_ms: float, millis: float, spread_ms: float = 60.0, r
     start = rng.uniform(0, 2 * np.pi, mag.shape)
     drift = np.cumsum(rng.normal(0, 0.15, (mag.shape[0], mag.shape[1], count)), axis=2)   # alive, not a held tone
     phase = start[:, :, None] + advance[None, :, None] * np.arange(count)[None, None, :] + drift
-    return ac.istft(mag[:, :, None] * np.exp(1j * phase), sr, ac.ms(sr, millis))
+    y = ac.istft(mag[:, :, None] * np.exp(1j * phase), sr, ac.ms(sr, millis))
+    edge = min(float(fade_ms), len(y) * 1000.0 / sr / 4.0)
+    return ac.fade(y, sr, edge, edge)
 
 
 def blur(x, sr: float, millis: float) -> Samples:
@@ -325,12 +600,14 @@ def envelope(x, sr: float, millis: float = 10.0) -> np.ndarray:
     if not len(x):
         return np.zeros(0, dtype=np.float32)
     power = (x.astype(np.float64) ** 2).mean(axis=1)
-    return np.sqrt(uniform_filter1d(power, max(1, ac.ms(sr, millis)), mode="nearest")).astype(np.float32)
+    return np.sqrt(np.maximum(uniform_filter1d(power, max(1, ac.ms(sr, millis)), mode="nearest"), 0.0)).astype(np.float32)
 
 
-def shape(x, env) -> Samples:
-    """x multiplied by an envelope of any length (stretched over x)."""
+def shape(x, env, sr: float = 48000.0) -> Samples:
+    """x multiplied by an envelope of any length (stretched over x), or by a curve (ac.curve ...)."""
     x = _f32(x)
+    if isinstance(env, ac.Curve) or (isinstance(env, (list, tuple)) and ac.is_curve(env)):
+        return (x * _samplewise(env, len(x), sr)).astype(np.float32)
     env = np.asarray(env, dtype=np.float64).reshape(-1)
     if not len(x) or not len(env):
         return x.copy()
@@ -393,22 +670,172 @@ def match_loudness(x, sr: float, target: Union[float, np.ndarray], limit_db: flo
     return (y / peak * 0.999).astype(np.float32) if peak > 0.999 else y.astype(np.float32)
 
 
+# ── Dynamics and drive ───────────────────────────────────────────────────── #
+
+def _smooth_gain(target, attack, release):
+    """The gain reduction (dB, <= 0) followed with an attack (falling) and a release (rising)."""
+    out = np.empty_like(target)
+    y = target[0] if target.shape[0] else 0.0          # a sound that starts loud is pressed from its start
+    for i in range(target.shape[0]):
+        g = target[i]
+        if g < y:
+            y = attack * y + (1.0 - attack) * g
+        else:
+            y = release * y + (1.0 - release) * g
+        out[i] = y
+    return out
+
+
+_SMOOTH = None
+
+
+def _smoother():
+    global _SMOOTH
+    if _SMOOTH is None:
+        try:
+            import numba
+            _SMOOTH = numba.njit(cache=False, nogil=True)(_smooth_gain)
+        except Exception:   # no numba: the same loop, slower
+            _SMOOTH = _smooth_gain
+    return _SMOOTH
+
+
+def compress(x, sr: float, threshold_db: float = -24.0, ratio: float = 4.0, attack_ms: float = 5.0,
+             release_ms: float = 120.0, knee_db: float = 6.0, makeup_db: Optional[float] = None,
+             mix: float = 1.0) -> Samples:
+    """Levels over threshold_db (dBFS) pressed down ratio:1, the channels together (ratio 20 or more:
+    a limiter). The gain falls in attack_ms when the level rises over it (looking that far ahead, so
+    peaks do not pass) and comes back in release_ms.
+    makeup_db None: brought back to x's own level, so the compression is heard as density and pressure,
+    not as a drop. mix below 1: parallel compression, the untouched sound under the pressed one."""
+    x = _f32(x)
+    if len(x) < 2:
+        return x.copy()
+    from scipy.ndimage import maximum_filter1d
+    ahead = max(1, ac.ms(sr, max(float(attack_ms), 0.1) * 2))                       # the gain is down before the peak
+    peak = maximum_filter1d(np.abs(x).max(axis=1).astype(np.float64), ahead, origin=-(ahead // 2))
+    level = 20.0 * np.log10(np.maximum(peak, 1e-9))
+    over = level - float(threshold_db)
+    slope = 1.0 - 1.0 / max(float(ratio), 1.0)
+    knee = max(float(knee_db), 0.0)
+    if knee > 0:
+        target = np.where(over <= -knee / 2, 0.0,
+                          np.where(over >= knee / 2, -slope * over, -slope * (over + knee / 2) ** 2 / (2 * knee)))
+    else:
+        target = np.where(over > 0, -slope * over, 0.0)
+    attack = float(np.exp(-1.0 / max(float(attack_ms) * sr / 1000.0, 1.0)))
+    release = float(np.exp(-1.0 / max(float(release_ms) * sr / 1000.0, 1.0)))
+    gain = _smoother()(np.ascontiguousarray(target, dtype=np.float64), attack, release)
+    y = x * (10.0 ** (gain / 20.0)).astype(np.float32)[:, None]
+    if makeup_db is None:
+        have, got = _rms(x), _rms(y)
+        y = y * (have / got if got > 0 else 1.0)
+    else:
+        y = y * ac.db(makeup_db)
+    k = float(np.clip(mix, 0.0, 1.0))
+    y = y * k + x * (1.0 - k)
+    peak = float(np.max(np.abs(y))) if y.size else 0.0
+    return (y if peak <= 1.0 else y / peak * 0.999).astype(np.float32)
+
+
+DRIVES = ("soft", "hard", "tube", "fold", "rectify")
+
+
+def distort(x, sr: float, drive_db: float = 12.0, kind: str = "soft", tone_hz: Optional[float] = None,
+            mix: float = 1.0) -> Samples:
+    """x driven drive_db (from its own peak) into a curve, 4 times oversampled, its level kept:
+    soft (tanh: warm, rounded), hard (clipped: harsh, buzzing), tube (uneven: even harmonics, thick),
+    fold (folded back: bright ringing overtones that multiply with the drive), rectify (folded to
+    positive: an octave up, a ring; the drive does nothing). tone_hz: a lowpass after it. mix below
+    1: the clean sound under it. drive_db and mix may be curves (the level then kept moment by moment)."""
+    from scipy.signal import butter, resample_poly, sosfilt
+    if kind not in DRIVES:
+        raise ValueError(f"distort: kind {kind!r}, one of {', '.join(DRIVES)}")
+    x = _f32(x)
+    peak = float(np.max(np.abs(x))) if x.size else 0.0
+    if len(x) < 16 or peak <= 0:
+        return x.copy()
+    moving = ac.is_curve(drive_db) or ac.is_curve(mix)
+    if ac.is_curve(drive_db):   # per sample of x, read 4 times as often
+        drive = 10.0 ** (ac.values(drive_db, len(x), sr) / 20.0)
+        u = resample_poly(x / peak, 4, 1, axis=0).astype(np.float64)
+        u = u * np.interp(np.arange(len(u)) / 4.0, np.arange(len(x)), drive)[:, None]
+    else:
+        u = resample_poly(x / peak, 4, 1, axis=0).astype(np.float64) * ac.db(drive_db)
+    if kind == "soft":
+        u = np.tanh(u)
+    elif kind == "hard":
+        u = np.clip(u, -1.0, 1.0)
+    elif kind == "tube":
+        u = np.tanh(u + 0.4) - np.tanh(0.4)
+    elif kind == "fold":
+        u = np.sin(u * np.pi / 2)
+    else:
+        u = np.abs(u)
+    y = resample_poly(u, 1, 4, axis=0)[:len(x)]
+    y = sosfilt(butter(2, 20.0, "high", fs=sr, output="sos"), y, axis=0)            # no offset left
+    if tone_hz:
+        y = sosfilt(butter(2, min(float(tone_hz), sr * 0.45), "low", fs=sr, output="sos"), y, axis=0)
+    if moving:   # the level kept moment by moment (50 ms), not as a whole
+        have = envelope(x, sr, 50.0).astype(np.float64)
+        got = envelope(y, sr, 50.0).astype(np.float64)
+        floor = max(float(have.max()) * 1e-3, 1e-9)
+        y = y * (np.maximum(have, floor) / np.maximum(got, floor))[:, None]
+        k = np.clip(_samplewise(mix, len(x), sr), 0.0, 1.0)
+        return _peak_safe(y * k + x * (1.0 - k))
+    got = _rms(y)
+    y = y * (_rms(x) / got if got > 0 else 0.0)
+    k = float(np.clip(mix, 0.0, 1.0))
+    y = y * k + x * (1.0 - k)
+    top = float(np.max(np.abs(y))) if y.size else 0.0
+    return (y if top <= 1.0 else y / top * 0.999).astype(np.float32)
+
+
+def crush(x, sr: float, bits: float = 8.0, rate_hz: Optional[float] = None) -> Samples:
+    """Fewer levels (bits) and, with rate_hz, each value held as at that sample rate: grit, aliasing.
+    Both may be curves."""
+    x = _f32(x)
+    if ac.is_curve(bits) or ac.is_curve(rate_hz):   # moving: the grit grows, the rate falls
+        steps = 2.0 ** (np.maximum(1.0, _samplewise(bits, len(x), sr)) - 1.0)
+        y = np.round(x * steps) / steps
+        if rate_hz is not None and len(y):
+            rate = np.clip(ac.values(rate_hz, len(y), sr, log=True), 1.0, sr)
+            held = np.floor(np.cumsum(rate / sr) - rate[0] / sr)
+            change = np.concatenate([[True], held[1:] != held[:-1]])
+            y = y[np.maximum.accumulate(np.where(change, np.arange(len(y)), 0))]
+        return y.astype(np.float32)
+    steps = 2.0 ** (max(1.0, float(bits)) - 1.0)
+    y = np.round(x * steps) / steps
+    if rate_hz and 0 < float(rate_hz) < sr and len(y):
+        step = sr / float(rate_hz)
+        y = y[(np.floor(np.arange(len(y)) / step) * step).astype(int)]
+    return y.astype(np.float32)
+
+
 # ── Grains and time ──────────────────────────────────────────────────────── #
 
 def granulate(x, sr: float, millis: float, grain_ms: float = 60.0, density: float = 30.0, jitter: float = 1.0,
-              pitch_spread: float = 0.0, pan_spread: float = 0.0, rng=None) -> Samples:
+              pitch_spread: float = 0.0, pan_spread: float = 0.0, rng=None, level: bool = True) -> Samples:
     """`millis` of grains of x: `density` grains a second, each `grain_ms` long under a Hann window.
     jitter 0 reads x in order over the result, 1 takes each grain from anywhere in it; pitch_spread:
-    each grain off by up to so many cents; pan_spread 0..1: grains spread over two channels."""
-    rng = np.random.default_rng(0) if rng is None else rng
+    each grain off by up to so many cents; pan_spread 0..1: grains spread over two channels.
+    Any of grain_ms, density, jitter, pitch_spread, pan_spread may be a curve over the result: the
+    cloud thins, the grains lengthen, the reading wanders. Every grain ends inside the result (none is
+    cut). level: a dense cloud (many grains over each other) brought down to about x's level."""
+    rng = ac.chances(rng)   # none given: the run's (seed and variation)
     x = _f32(x)
-    total, grain = ac.ms(sr, millis), max(16, ac.ms(sr, grain_ms))
+    if any(ac.is_curve(v) for v in (grain_ms, density, jitter, pitch_spread, pan_spread)):
+        return _granulate_moving(x, sr, millis, grain_ms, density, jitter, pitch_spread, pan_spread, rng, level)
+    total = max(ac.ms(sr, millis), 0)
+    grain = min(max(16, ac.ms(sr, grain_ms)), max(total, 1))   # every grain ends inside the result: none is cut
+    jitter = float(np.clip(jitter, 0.0, 1.0))
     chans = 2 if pan_spread > 0 else x.shape[1]
     out = np.zeros((total + grain * 2, chans), dtype=np.float32)
     if len(x) < 16 or total <= 0:
-        return out[:max(total, 0)]
+        return out[:total]
     count = max(1, int(round(float(density) * millis / 1000.0)))
-    starts = np.sort(rng.uniform(0, total, count))
+    starts = np.sort(rng.uniform(0, max(total - grain, 0) + 1e-9, count))
+    gain = _grain_gain(float(density), grain / sr * 1000.0) if level else 1.0
     for at in starts:
         ordered = at / max(total, 1) * max(1, len(x) - grain)
         source = (1 - jitter) * ordered + jitter * rng.uniform(0, max(1, len(x) - grain))
@@ -424,24 +851,78 @@ def granulate(x, sr: float, millis: float, grain_ms: float = 60.0, density: floa
             angle = (0.5 + rng.uniform(-0.5, 0.5) * float(pan_spread)) * np.pi / 2
             g = ac.mono(g) * np.array([[np.cos(angle), np.sin(angle)]]) * np.sqrt(2.0)
         i = int(at)
-        out[i:i + len(g)] += g.astype(np.float32)
-    return out[:total]
+        out[i:i + len(g)] += (g * gain).astype(np.float32)
+    return _peak_safe(out[:total])
+
+
+def _grain_gain(density, grain_ms):
+    """How much a grain is lowered so that a cloud of `density` grains a second, each grain_ms long,
+    is about as loud as what it is made of: grains over each other add in power (a Hann window keeps
+    3/8 of it); a sparse cloud (gaps between its grains) is left as it is."""
+    over = np.maximum(np.asarray(density, dtype=np.float64), 0.0) * np.asarray(grain_ms, dtype=np.float64) / 1000.0
+    return 1.0 / np.sqrt(np.maximum(1.0, 0.375 * over))
+
+
+def _granulate_moving(x: np.ndarray, sr: float, millis: float, grain_ms, density, jitter, pitch_spread, pan_spread,
+                      rng, level: bool = True) -> Samples:
+    """granulate with curves, read over the result: each grain takes the values where it falls."""
+    total = ac.ms(sr, millis)
+    if len(x) < 16 or total <= 0:
+        return np.zeros((max(total, 0), x.shape[1]), dtype=np.float32)
+    expected = np.cumsum(np.maximum(ac.values(density, total, sr, log=True), 0.0)) / sr   # grains so far
+    count = int(round(float(expected[-1])))
+    pans_all = np.clip(ac.values(pan_spread, total, sr), 0.0, 1.0)
+    chans = 2 if pans_all.max() > 0 else x.shape[1]
+    if count < 1:
+        return np.zeros((total, chans), dtype=np.float32)
+    starts = np.minimum(np.searchsorted(expected, np.sort(rng.uniform(0, expected[-1], count))), total - 1)
+    grains_ms = ac.values(grain_ms, total, sr, log=True)[starts]
+    lengths = np.minimum(np.maximum(16, np.round(grains_ms * sr / 1000.0)), total).astype(int)
+    starts = np.minimum(starts, total - lengths)                    # every grain ends inside the result: none is cut
+    gains = (_grain_gain(ac.values(density, total, sr, log=True)[starts], lengths / sr * 1000.0)
+             if level else np.ones(len(starts)))
+    jitters = np.clip(ac.values(jitter, total, sr)[starts], 0.0, 1.0)
+    spreads = np.abs(ac.values(pitch_spread, total, sr)[starts])
+    out = np.zeros((total + int(lengths.max()) * 2 + 16, chans), dtype=np.float32)
+    for at, grain, j, ps, pn, gain in zip(starts, lengths, jitters, spreads, pans_all[starts], gains):
+        ordered = at / max(total, 1) * max(1, len(x) - grain)
+        source = (1 - j) * ordered + j * rng.uniform(0, max(1, len(x) - grain))
+        ratio = 2.0 ** (rng.uniform(-ps, ps) / 1200.0)
+        positions = source + np.arange(grain) * ratio
+        positions = positions[positions < len(x) - 1]
+        if len(positions) < 8:
+            continue
+        lo = positions.astype(int)
+        w = (positions - lo)[:, None]
+        g = (x[lo] * (1 - w) + x[lo + 1] * w) * np.hanning(len(positions))[:, None]
+        if chans == 2 and pans_all.max() > 0:
+            angle = (0.5 + rng.uniform(-0.5, 0.5) * float(pn)) * np.pi / 2
+            g = ac.mono(g) * np.array([[np.cos(angle), np.sin(angle)]]) * np.sqrt(2.0)
+        out[int(at):int(at) + len(g)] += (g * gain).astype(np.float32)
+    return _peak_safe(out[:total])
 
 
 def loop(x, sr: float, millis: float, crossfade_ms: float = 50.0) -> Samples:
-    """x repeated to `millis`, each repeat crossfaded into the next."""
+    """x repeated to `millis`, each repeat crossfaded into the next (a short x: crossfades of at most
+    half of it); the end, where the last repeat is cut, faded out."""
     x = _f32(x)
-    total = ac.ms(sr, millis)
+    total = max(0, ac.ms(sr, millis))
+    end_ms = min(10.0, total * 1000.0 / sr / 4.0) if sr > 0 else 0.0
     if len(x) < 4 or total <= len(x):
-        return _length(x, total).copy()
+        y = _length(x, total).copy()
+        return ac.fade(y, sr, 0.0, end_ms) if total < len(x) else y
     fade = int(np.clip(ac.ms(sr, crossfade_ms), 0, len(x) // 2))
     step = len(x) - fade
-    piece = ac.fade(x, sr, crossfade_ms if fade else 0, crossfade_ms if fade else 0)
+    piece = x.copy()
+    if fade:   # the fades as long as the overlap: in and out add up to 1
+        ramp = np.linspace(0.0, 1.0, fade + 2, dtype=np.float32)[1:-1, None]
+        piece[:fade] *= ramp
+        piece[len(x) - fade:] *= ramp[::-1]
     out = np.zeros((total + len(x), x.shape[1]), dtype=np.float32)
     for at in range(0, total, max(1, step)):
         out[at:at + len(piece)] += piece
     out[:fade] = x[:fade]   # the first repeat begins as the sound does
-    return out[:total]
+    return ac.fade(out[:total], sr, 0.0, end_ms)
 
 
 def stutter(x, sr: float, millis: float, times: int, fade_ms: float = 3.0) -> Samples:
@@ -459,35 +940,497 @@ def fx(x, sr: float, *plugins) -> Samples:
     return _f32(pedalboard.Pedalboard(list(plugins))(x.T, float(sr)).T) if len(x) else x
 
 
+def dereverb(x, sr: float, amount: float = 1.0, rt_ms: Optional[float] = None, floor_db: float = -30.0) -> Samples:
+    """The room taken out of x: at each moment, what is left of what sounded 50 ms before (decaying at
+    the room's rate, rt_ms, measured from x when None) is subtracted from the spectrum. amount 1: the
+    tail about 10 dB lower, the sound itself about 2 dB; 0.5 halfway, 2 harder. floor_db: how far a
+    frequency may be lowered. Long sustained sounds lose a little of their body too."""
+    from scipy.ndimage import uniform_filter
+    x = _f32(x)
+    if len(x) < 16:
+        return x.copy()
+    n_fft = _fft_size(len(x))   # a short sound: a smaller FFT, its frames still 50 ms apart from what they remove
+    hop = n_fft // 4
+    S, _, _ = ac.stft(x, sr, n_fft, hop)
+    power = (np.abs(S) ** 2).mean(axis=0).astype(np.float64)
+    rt = float(rt_ms) if rt_ms else (ac.reverberation_of(power, sr, hop) or 400.0)
+    hop_s = hop / sr
+    delay = max(1, int(round(0.05 / hop_s)))
+    decay = np.exp(-2.0 * 3.0 * np.log(10.0) / (rt / 1000.0) * delay * hop_s)
+    smooth = np.maximum(uniform_filter(power, (9, 5)), 0.0)                   # a noisy tail's power, steadied
+    late = np.zeros_like(power)
+    late[:, delay:] = decay * smooth[:, :-delay]
+    # 2.5 times what is expected: a tail's power swings around its mean, and what is above it would stay
+    gain = 1.0 - 2.5 * float(max(amount, 0.0)) * late / np.maximum(smooth, 1e-18)
+    gain = uniform_filter(np.clip(gain, 10.0 ** (float(floor_db) / 10.0), 1.0), (3, 3))
+    return ac.istft(S * np.sqrt(gain)[None], sr, len(x), n_fft, hop)
+
+
 def reverb(x, sr: float, size: float = 0.6, wet: float = 0.3, damping: float = 0.5, tail_ms: Optional[float] = None) -> Samples:
-    """A room around x; the result is longer by the tail (tail_ms, by default from the size)."""
+    """A room around x (Freeverb: the plain one; room() has a character of its own); the result is
+    longer by the tail (tail_ms, by default from the size). wet may be a curve."""
     import pedalboard
     x = ac.channels(_f32(x), 2)
     tail = 500.0 + 5500.0 * float(size) if tail_ms is None else float(tail_ms)
-    return fx(ac.pad(x, sr, tail), sr, pedalboard.Reverb(room_size=float(np.clip(size, 0, 1)), damping=float(damping),
-                                                         wet_level=float(wet), dry_level=1.0 - float(wet), width=1.0))
+    if ac.is_curve(wet):   # the room coming and going: all of it, mixed in moment by moment
+        dry = ac.pad(x, sr, tail)
+        room_only = fx(dry, sr, pedalboard.Reverb(room_size=float(np.clip(size, 0, 1)), damping=float(damping),
+                                                  wet_level=1.0, dry_level=0.0, width=1.0))
+        k = np.clip(_samplewise(wet, len(dry), sr, length=len(x)), 0.0, 1.0)
+        return _tail_fade(_peak_safe(room_only * k + dry * (1.0 - k)), sr, tail)   # a long room cut: faded, not chopped
+    return _tail_fade(fx(ac.pad(x, sr, tail), sr, pedalboard.Reverb(room_size=float(np.clip(size, 0, 1)), damping=float(damping),
+                                                                    wet_level=float(wet), dry_level=1.0 - float(wet), width=1.0)),
+                      sr, tail)
 
 
-def width(x, amount: float) -> Samples:
-    """Stereo width: 0 mono, 1 unchanged, above 1 wider (the side signal scaled). Mono stays mono."""
+def width(x, amount: float, sr: float = 48000.0) -> Samples:
+    """Stereo width: 0 mono, 1 unchanged, above 1 wider (the side signal scaled). Mono stays mono.
+    amount may be a curve (pass sr for one in ms)."""
     x = _f32(x)
     if x.shape[1] < 2:
         return x.copy()
     mid, side = (x[:, :1] + x[:, 1:2]) / 2, (x[:, :1] - x[:, 1:2]) / 2
+    if ac.is_curve(amount):
+        amount = _samplewise(amount, len(x), sr)
     y = x.copy()
     y[:, :1], y[:, 1:2] = mid + side * amount, mid - side * amount
     return y
 
 
-def pan(x, position: float) -> Samples:
-    """Two channels: -1 left, 0 the middle, 1 right (equal power; a stereo sound is balanced)."""
+def pan(x, position: float, sr: float = 48000.0) -> Samples:
+    """Two channels: -1 left, 0 the middle, 1 right (equal power; a stereo sound is balanced).
+    position may be a curve: the sound moves (pass sr for one in ms)."""
     x = ac.channels(_f32(x), 2)
+    if ac.is_curve(position):
+        angle = (np.clip(_samplewise(position, len(x), sr), -1, 1) + 1) * np.pi / 4
+        return (x * np.concatenate([np.cos(angle), np.sin(angle)], axis=1) * np.sqrt(2.0)).astype(np.float32)
     angle = (float(np.clip(position, -1, 1)) + 1) * np.pi / 4
     return (x * np.array([[np.cos(angle), np.sin(angle)]], dtype=np.float32) * np.sqrt(2.0)).astype(np.float32)
 
 
+# ── Filters, echoes, modulation, steering ────────────────────────────────── #
+# Every amount here may be a curve (audio_core: ac.curve, ac.lfo, ac.drift, ac.follow).
+
+FILTERS = ("lowpass", "highpass", "bandpass", "notch", "peak", "lowshelf", "highshelf", "allpass")
+
+
+def _biquad_loop(x, b, a, block):
+    """x (n, channels) through biquads that change every `block` samples (transposed direct form II,
+    as lfilter: the state carried across)."""
+    n, chans = x.shape
+    y = np.empty_like(x)
+    for c in range(chans):
+        z1, z2 = 0.0, 0.0
+        for i in range(n):
+            k = i // block
+            v = x[i, c]
+            out = b[k, 0] * v + z1
+            z1 = b[k, 1] * v - a[k, 1] * out + z2
+            z2 = b[k, 2] * v - a[k, 2] * out
+            y[i, c] = out
+    return y
+
+
+_BIQUAD: list = []
+
+
+def _biquad_runner():
+    """The loop compiled (numba, as compress's), or None: then lfilter a block at a time."""
+    if not _BIQUAD:
+        try:
+            import numba
+            _BIQUAD.append(numba.njit(cache=False, nogil=True)(_biquad_loop))
+        except Exception:
+            _BIQUAD.append(None)
+    return _BIQUAD[0]
+
+
+def _block() -> int:
+    """How often a moving filter takes its settings again: every 16 samples, compiled or not (lfilter a
+    block at a time is slower, but it sounds the same as the compiled loop)."""
+    return 16
+
+
+def _biquads(kind: str, hz: np.ndarray, q: np.ndarray, gain_db: np.ndarray, sr: float):
+    """The coefficients (b, a), each (count, 3) with a0 = 1, of a biquad for each value of hz, q and
+    gain_db (Robert Bristow-Johnson's cookbook)."""
+    w = 2.0 * np.pi * hz / sr
+    cos, sin = np.cos(w), np.sin(w)
+    alpha = sin / (2.0 * q)
+    A = 10.0 ** (gain_db / 40.0)
+    one, zero = np.ones_like(w), np.zeros_like(w)
+    poles = [1 + alpha, -2 * cos, 1 - alpha]
+    if kind == "lowpass":
+        b, a = [(1 - cos) / 2, 1 - cos, (1 - cos) / 2], poles
+    elif kind == "highpass":
+        b, a = [(1 + cos) / 2, -(1 + cos), (1 + cos) / 2], poles
+    elif kind == "bandpass":
+        b, a = [alpha, zero, -alpha], poles
+    elif kind == "notch":
+        b, a = [one, -2 * cos, one], poles
+    elif kind == "allpass":
+        b, a = [1 - alpha, -2 * cos, 1 + alpha], poles
+    elif kind == "peak":
+        b, a = [1 + alpha * A, -2 * cos, 1 - alpha * A], [1 + alpha / A, -2 * cos, 1 - alpha / A]
+    else:
+        root = 2 * np.sqrt(A) * alpha
+        if kind == "lowshelf":
+            b = [A * ((A + 1) - (A - 1) * cos + root), 2 * A * ((A - 1) - (A + 1) * cos), A * ((A + 1) - (A - 1) * cos - root)]
+            a = [(A + 1) + (A - 1) * cos + root, -2 * ((A - 1) + (A + 1) * cos), (A + 1) + (A - 1) * cos - root]
+        else:
+            b = [A * ((A + 1) + (A - 1) * cos + root), -2 * A * ((A - 1) + (A + 1) * cos), A * ((A + 1) + (A - 1) * cos - root)]
+            a = [(A + 1) - (A - 1) * cos + root, 2 * ((A - 1) - (A + 1) * cos), (A + 1) - (A - 1) * cos - root]
+    b, a = np.stack(b, axis=1), np.stack(a, axis=1)
+    return b / a[:, :1], a / a[:, :1]
+
+
+def _through(x: np.ndarray, b: np.ndarray, a: np.ndarray, block: int) -> np.ndarray:
+    """x (float64) through biquads that change every `block` samples (b, a: one row a block, the
+    state carried across); one pass when they do not change."""
+    from scipy.signal import lfilter
+    if np.all(b == b[0]) and np.all(a == a[0]):
+        return lfilter(b[0], a[0], x, axis=0)
+    compiled = _biquad_runner()
+    if compiled is not None:
+        return compiled(np.ascontiguousarray(x, dtype=np.float64), np.ascontiguousarray(b), np.ascontiguousarray(a), int(block))
+    y = np.empty_like(x)
+    state = np.zeros((2, x.shape[1]))
+    for k in range(len(b)):
+        s = k * block
+        if s >= len(x):
+            break
+        y[s:s + block], state = lfilter(b[k], a[k], x[s:s + block], axis=0, zi=state)
+    return y
+
+
+def filter(x, sr: float, kind: str = "lowpass", hz: float = 1000.0, q: float = 0.707, gain_db: float = 0.0,
+           order: int = 2) -> Samples:
+    """x through a resonant filter: lowpass, highpass, bandpass, notch, peak, lowshelf, highshelf or
+    allpass. hz: its frequency; q: 0.7 plain, 2 to 5 a resonant peak, 20 and more a ringing tone;
+    gain_db: how much a peak or a shelf raises (negative: lowers). Each may be a curve: a sweep, a wah,
+    a resonance that opens. order 4, 6, 8: steeper (lowpass, highpass: so many in a row, the resonance
+    on the last). The level is not kept: a resonance can be loud (the peak stays under 0 dBFS)."""
+    if kind not in FILTERS:
+        raise ValueError(f"filter: kind {kind!r}, one of {', '.join(FILTERS)}")
+    x = _f32(x)
+    if len(x) < 2:
+        return x.copy()
+    block = _block()
+    blocks = int(np.ceil(len(x) / block))
+    rate = sr / block
+    f = np.clip(ac.values(hz, blocks, rate, log=True), 10.0, sr * 0.49)
+    qs = np.clip(ac.values(q, blocks, rate, log=True), 0.1, 60.0)
+    g = np.clip(ac.values(gain_db, blocks, rate), -48.0, 48.0)
+    y = x.astype(np.float64)
+    stages = max(1, int(order) // 2) if kind in ("lowpass", "highpass") else 1
+    for stage in range(stages):
+        b, a = _biquads(kind, f, qs if stage == stages - 1 else np.full_like(qs, 0.7071), g, sr)
+        y = _through(y, b, a, block)
+    return _peak_safe(y)
+
+
+def _soft(v: np.ndarray, knee: float) -> np.ndarray:
+    """Untouched below knee, then bent towards twice the knee: a loop that builds stays bounded."""
+    a = np.abs(v)
+    return np.where(a <= knee, v, np.sign(v) * (knee + knee * np.tanh((a - knee) / knee)))
+
+
+def delay(x, sr: float, ms: float = 350.0, feedback: float = 0.4, mix: float = 0.35, tone_hz: Optional[float] = None,
+          spread: float = 0.0, tail_ms: Optional[float] = None) -> Samples:
+    """Echoes: x again after `ms`, and again: feedback is how much of each echo the next one keeps (1
+    and more: it builds and holds, bent before it clips); mix of the echoes over the dry sound (dry:
+    1 - mix). tone_hz: a lowpass in the loop, each echo darker than the one before; spread 0..1: the
+    echoes cross from side to side (ping-pong; the result is stereo). A moving ms (a curve, ac.lfo)
+    bends the pitch of what is in the line: 5 to 15 ms with no feedback is a chorus, 1 to 5 ms with
+    feedback a flanger, a slow drift a tape. Every amount may be a curve. The result is longer by the
+    tail (tail_ms; by default until the echoes are 60 dB down, at most 12 s)."""
+    from scipy.signal import butter, lfilter
+    x = _f32(x)
+    n = len(x)
+    if n == 0:
+        return x.copy()
+    crossing = ac.is_curve(spread) or float(spread) > 0
+    if crossing:
+        x = ac.channels(x, 2)
+    chans = x.shape[1]
+    if tail_ms is None:
+        longest = float(np.max(np.clip(ac.values(ms, n, sr, log=True), 0.5, 30000.0)))
+        most = float(np.max(np.abs(ac.values(feedback, n, sr))))
+        tail = (longest if most < 1e-3 else 12000.0 if most >= 0.999
+                else min(12000.0, longest * (np.log(1e-3) / np.log(most) + 1.0)))
+    else:
+        tail = max(0.0, float(tail_ms))
+    total = n + ac.ms(sr, tail)
+    d = np.clip(ac.values(ms, total, sr, log=True, length=n), 0.5, 30000.0) * sr / 1000.0   # in samples
+    fb = ac.values(feedback, total, sr, length=n)[:, None]
+    k = np.clip(ac.values(mix, total, sr, length=n), 0.0, 1.0)[:, None]
+    dry = np.zeros((total, chans))
+    dry[:n] = x
+    into, sp = dry, None   # what enters the line: with spread, one side first, so that the echoes cross
+    if crossing:
+        sp = np.clip(ac.values(spread, total, sr, length=n), 0.0, 1.0)[:, None]
+        mid = dry.mean(axis=1, keepdims=True)
+        into = np.concatenate([(1 - sp) * dry[:, :1] + sp * mid, (1 - sp) * dry[:, 1:2]], axis=1)
+    line = np.zeros((total, chans))
+    heard = np.zeros((total, chans))     # the line through the tone filter: what an echo reads
+    echoes = np.zeros((total, chans))
+    tone = butter(1, min(float(tone_hz), sr * 0.45), "low", fs=sr) if tone_hz else None
+    state = np.zeros((1, chans))
+    knee = max(float(np.max(np.abs(x))), 1e-3)
+    s = 0
+    while s < total:   # in blocks no longer than the shortest delay in them: an echo reads only what is done
+        size = int(max(1, min(2048, np.floor(d[s:s + 2048].min()))))
+        e = min(total, s + size)
+        where = np.arange(s, e) - d[s:e]
+        lo = np.floor(where).astype(np.int64)
+        fr = (where - lo)[:, None]
+        inside = (lo >= 0)[:, None]
+        lo = np.clip(lo, 0, total - 2)
+        read = np.where(inside, heard[lo] * (1 - fr) + heard[lo + 1] * fr, 0.0)
+        echoes[s:e] = read
+        back = read
+        if sp is not None:
+            c = sp[s:e]
+            back = np.concatenate([(1 - c) * read[:, :1] + c * read[:, 1:2], (1 - c) * read[:, 1:2] + c * read[:, :1]],
+                                  axis=1)
+        line[s:e] = into[s:e] + fb[s:e] * _soft(back, knee)
+        if tone is not None:
+            heard[s:e], state = lfilter(tone[0], tone[1], line[s:e], axis=0, zi=state)
+        else:
+            heard[s:e] = line[s:e]
+        s = e
+    return _tail_fade(_peak_safe(dry * (1 - k) + echoes * k), sr, tail)   # echoes that hold, or a short tail: faded
+
+
+def tremolo(x, sr: float, hz: float = 5.0, depth: float = 0.5, shape: str = "sine") -> Samples:
+    """The level going round hz times a second, down by depth (0..1; 1: to silence) at the bottom of
+    each cycle; shape as ac.lfo's (sine, triangle, square, saw, random). hz and depth may be curves."""
+    x = _f32(x)
+    if not len(x):
+        return x.copy()
+    wave = ac.lfo(hz, 0.0, 1.0, shape).values(len(x), sr, length=len(x))
+    k = np.clip(ac.values(depth, len(x), sr), 0.0, 1.0)
+    return (x * (1.0 - k * wave)[:, None]).astype(np.float32)
+
+
+def _sound_or_none(value, sr: float) -> Optional[np.ndarray]:
+    """Samples when the value is a sound (an array of samples, or a Sound at this rate), else None."""
+    if hasattr(value, "samples"):
+        return value.at_rate(sr) if hasattr(value, "at_rate") else ac.as_frames(value.samples)
+    if isinstance(value, np.ndarray) and value.ndim == 2:
+        return ac.as_frames(value)
+    return None
+
+
+def ring(x, sr: float, carrier=200.0, mix: float = 1.0) -> Samples:
+    """x multiplied by a carrier: a sine of `carrier` Hz (a number, or a curve: it glides), or another
+    sound (samples or a Sound, repeated over x). Every partial of x splits into its sum and its
+    difference with the carrier: metallic, inharmonic, a bell, a robot. mix below 1: x under it (a
+    curve too). The level is x's."""
+    x = _f32(x)
+    n = len(x)
+    if not n:
+        return x.copy()
+    other = _sound_or_none(carrier, sr)
+    if other is not None:
+        c = ac.mono(other)[:, 0].astype(np.float64)
+        if not len(c):
+            return x.copy()
+        c = np.resize(c, n)
+        top = float(np.max(np.abs(c)))
+        c = c / top if top > 0 else c
+    else:
+        f = ac.values(carrier, n, sr, log=True)
+        c = np.sin(2.0 * np.pi * np.concatenate([[0.0], np.cumsum(f[:-1])]) / sr)
+    wet = x * c[:, None]
+    got = _rms(wet)
+    wet = wet * (_rms(x) / got if got > 0 else 0.0)
+    k = np.clip(_samplewise(mix, n, sr), 0.0, 1.0)
+    return _peak_safe(wet * k + x * (1.0 - k))
+
+
+def duck(x, sr: float, by, depth_db: float = 12.0, attack_ms: float = 10.0, release_ms: float = 250.0) -> Samples:
+    """x lowered by depth_db wherever `by` (another sound: samples or a Sound, read from x's start) is
+    loud, coming back in release_ms: a voice making room in a drone, a kick pumping a pad. depth_db
+    may be a curve. Any other amount can follow a sound too: ac.follow(by, sr)."""
+    x = _f32(x)
+    if not len(x):
+        return x.copy()
+    level = ac.follow(by, sr, attack_ms, release_ms).values(len(x), sr, length=len(x))
+    down = ac.values(depth_db, len(x), sr) * level
+    return (x * (10.0 ** (-down / 20.0))[:, None]).astype(np.float32)
+
+
+def transients(x, sr: float, attack_db: float = 6.0, sustain_db: float = 0.0, ms: float = 20.0) -> Samples:
+    """More or less attack, more or less body, whatever the level: the first `ms` of each onset raised
+    by attack_db (negative: softened, a hit turned into a swell), the rest by sustain_db (negative:
+    drier and shorter; positive: the ring brought up). Both may be curves."""
+    x = _f32(x)
+    if len(x) < 2:
+        return x.copy()
+    fast, slow = ac.follower(x, sr, 0.5, ms), ac.follower(x, sr, ms, ms)
+    floor = max(float(fast.max()) * 1e-4, 1e-9)
+    rise = 20.0 * np.log10(np.maximum(fast, floor) / np.maximum(slow, floor))   # dB above what came just before
+    onset = np.interp(np.arange(len(x)) / sr * ac.ENVELOPE_RATE, np.arange(len(rise)), np.clip(rise / 6.0, 0.0, 1.0))
+    gain_db = ac.values(attack_db, len(x), sr) * onset + ac.values(sustain_db, len(x), sr) * (1.0 - onset)
+    return _peak_safe(x * (10.0 ** (gain_db / 20.0))[:, None])
+
+
+def spectral_gate(x, sr: float, threshold_db: float = 6.0, keep: str = "peaks", reduction_db: float = -60.0,
+                  smooth_ms: float = 30.0) -> Samples:
+    """Each moment's spectrum split into its partials (what stands threshold_db above its surroundings)
+    and what lies between them (noise, breath, the room): keep "peaks" keeps the partials (a tone
+    stripped of its air), "noise" what lies between (the breath without the note). What goes is
+    lowered reduction_db. threshold_db may be a curve."""
+    from scipy.ndimage import median_filter, uniform_filter
+    if keep not in ("peaks", "noise"):
+        raise ValueError(f"spectral_gate: keep {keep!r}, \"peaks\" or \"noise\"")
+    x = _f32(x)
+    if len(x) < 16:
+        return x.copy()
+    n_fft = _fft_size(len(x))   # a short sound: a smaller FFT (its bins wider, the neighbourhood as many Hz)
+    hop = n_fft // 4
+    S, _, _ = ac.stft(x, sr, n_fft, hop)
+    frames = max(1, int(round(float(smooth_ms) / 1000.0 * sr / hop)))
+    power = uniform_filter((np.abs(S) ** 2).mean(axis=0), size=(1, frames), mode="nearest")   # noise steadied, partials kept
+    level = 10.0 * np.log10(np.maximum(power, 1e-24))                                          # (bins, frames)
+    around = median_filter(level, size=(max(5, 31 * n_fft // N_FFT) | 1, 1), mode="nearest")
+    threshold = _framewise(threshold_db, S.shape[2], sr, hop=hop)
+    partial = (level - around) > (threshold[0] if isinstance(threshold, np.ndarray) else threshold)
+    gain = np.where(partial if keep == "peaks" else ~partial, 1.0, 10.0 ** (float(reduction_db) / 20.0))
+    gain = uniform_filter(gain, size=(3, frames), mode="nearest")
+    return ac.istft(S * gain[None], sr, len(x), n_fft, hop)
+
+
+def resonate(x, sr: float, hz=None, decay_ms: float = 1500.0, mix: float = 1.0, midicents=None, levels=None,
+             count: int = 16, tail_ms: Optional[float] = None) -> Samples:
+    """x ringing through a bank of resonators, each a partial that rings decay_ms (60 dB down) after
+    whatever strikes it: modal synthesis, a struck object made of any sound. Tuned by hz (frequencies,
+    or a sound: samples or a Sound, its `count` strongest partials, ac.partials) or by midicents (a
+    chord: [6000, 6400, 6700]). levels: one for each (by default the sound's own, else equal). mix:
+    how much rings against x (1: only the ringing). decay_ms and mix may be curves. The level is x's;
+    the result is longer by tail_ms (by default the longest decay)."""
+    from scipy.signal import lfilter
+    x = _f32(x)
+    n = len(x)
+    other = _sound_or_none(hz, sr)
+    own = None
+    if midicents is not None:
+        freqs = 440.0 * 2.0 ** ((np.atleast_1d(np.asarray(midicents, dtype=np.float64)) - 6900.0) / 1200.0)
+    elif other is not None:
+        found = ac.partials(other, sr, count)
+        freqs, own = np.asarray(found["hz"], dtype=np.float64), np.asarray(found["levels"], dtype=np.float64)
+    elif hz is not None:
+        freqs = np.atleast_1d(np.asarray(hz, dtype=np.float64))
+    else:
+        raise ValueError("resonate: give hz (frequencies, or a sound to take its partials from) or midicents")
+    given = levels if levels is not None else own
+    level = np.ones(len(freqs)) if given is None else np.atleast_1d(np.asarray(given, dtype=np.float64))
+    if len(level) != len(freqs):
+        raise ValueError(f"resonate: {len(level)} levels for {len(freqs)} frequencies")
+    inside = (freqs > 0) & (freqs < sr * 0.45)
+    freqs, level = freqs[inside], level[inside]
+    if not n or not len(freqs):
+        return x.copy()
+    longest = float(np.max(ac.values(decay_ms, n, sr, log=True)))
+    total = n + ac.ms(sr, longest if tail_ms is None else max(0.0, float(tail_ms)))
+    into = np.zeros((total, x.shape[1]))
+    into[:n] = x
+    block = _block() * 4
+    if ac.is_curve(decay_ms):
+        t60 = ac.values(decay_ms, int(np.ceil(total / block)), sr / block, log=True, length=int(np.ceil(n / block)))
+    else:
+        t60 = np.array([float(decay_ms)])
+    r = 10.0 ** (-3.0 / (np.clip(t60, 5.0, 60000.0) / 1000.0 * sr))     # each sample 60 dB / decay down
+    wet = np.zeros_like(into)
+    for f, gain in zip(freqs, level):
+        w = 2.0 * np.pi * f / sr
+        b = np.stack([1.0 - r, np.zeros_like(r), -(1.0 - r)], axis=1)   # unit gain at the partial
+        a = np.stack([np.ones_like(r), -2.0 * r * np.cos(w), r * r], axis=1)
+        wet += gain * (lfilter(b[0], a[0], into, axis=0) if len(r) == 1 else _through(into, b, a, block))
+    got = _rms(wet[:n])
+    wet *= _rms(x) / got if got > 0 else 0.0
+    k = np.clip(_samplewise(mix, total, sr, length=n), 0.0, 1.0)
+    return _tail_fade(_peak_safe(wet * k + into * (1.0 - k)), sr, (total - n) * 1000.0 / sr)   # a ring cut short: faded
+
+
+def _room_impulse(sr: float, decay_ms: float, size: float, damping: float, predelay_ms: float, early: float,
+                  rng: np.random.Generator) -> np.ndarray:
+    """A stereo impulse response: predelay, early reflections spread over a window that grows with
+    size, then a dense tail falling 60 dB in decay_ms, in three bands, its highs dying sooner with
+    damping. Its fine detail (where the reflections fall, the tail's grain) is drawn from rng."""
+    from scipy.signal import butter, sosfilt
+    size, damping, early = (float(np.clip(v, 0.0, 1.0)) for v in (size, damping, early))
+    decay = max(float(decay_ms), 50.0) / 1000.0
+    pre = ac.ms(sr, max(0.0, float(predelay_ms)))
+    window = max(1, ac.ms(sr, 5.0 + 75.0 * size))
+    length = pre + window + int(decay * sr)
+    reflections = np.zeros((length, 2))
+    taps = int(6 + 18 * size)
+    for c in range(2):   # each side its own walls
+        at = pre + np.sort(rng.uniform(0, window, taps)).astype(np.int64)
+        gains = rng.uniform(0.4, 1.0, taps) * np.where(rng.uniform(size=taps) < 0.5, -1.0, 1.0)
+        np.add.at(reflections[:, c], at, gains * (1.0 - 0.6 * np.arange(taps) / taps))
+    reflections = sosfilt(butter(1, 500.0 + 16000.0 * (1.0 - 0.8 * damping), "low", fs=sr, output="sos"), reflections, axis=0)
+    t = np.arange(length) / sr
+    starts = (pre + window / 3.0) / sr
+    noise = rng.standard_normal((length, 2))
+    low = sosfilt(butter(2, 400.0, "low", fs=sr, output="sos"), noise, axis=0)
+    high = sosfilt(butter(2, 4000.0, "high", fs=sr, output="sos"), noise, axis=0)
+    tail = np.zeros_like(noise)
+    for part, longer in ((low, 1.15), (noise - low - high, 1.0), (high, max(0.15, 1.0 - 0.75 * damping))):
+        tail += part * (10.0 ** (-3.0 * np.maximum(t - starts, 0.0) / (decay * longer)))[:, None]
+    tail *= (np.clip((np.arange(length) - pre) / window, 0.0, 1.0) ** 2)[:, None]   # thickening after the first walls
+    share = 0.6 * early                                                               # of the energy, the reflections'
+    reflections /= np.sqrt((reflections ** 2).sum()) or 1.0
+    tail /= np.sqrt((tail ** 2).sum()) or 1.0
+    return np.sqrt(share) * reflections + np.sqrt(1.0 - share) * tail
+
+
+def room(x, sr: float, decay_ms: float = 1800.0, size: float = 0.5, damping: float = 0.5, predelay_ms: float = 12.0,
+         early: float = 0.5, wet: float = 0.3, tail_ms: Optional[float] = None, rng=None) -> Samples:
+    """A room around x, by convolution with an impulse made for it: predelay_ms of silence, early
+    reflections (size 0: a small room, 1: a hall), then a tail falling 60 dB in decay_ms, its highs
+    dying sooner with damping (0: bright stone, 1: soft and dark); early 0..1: how much of the
+    reflections against the tail. Its fine detail is drawn from the run's chances (rng), so each
+    option has a room of its own. wet 0..1 (a curve: the room comes and goes), dry 1 - wet. The
+    result is longer by the tail (tail_ms; by default the whole decay)."""
+    from scipy.signal import fftconvolve
+    x = ac.channels(_f32(x), 2)
+    n = len(x)
+    if not n:
+        return x.copy()
+    ir = _room_impulse(sr, decay_ms, size, damping, predelay_ms, early, ac.chances(rng))
+    total = n + (len(ir) if tail_ms is None else ac.ms(sr, max(0.0, float(tail_ms))))
+    rung = _length(np.stack([fftconvolve(x[:, c].astype(np.float64), ir[:, c]) for c in range(2)], axis=1), total)
+    if tail_ms is not None and total < n + len(ir):   # cut short: faded, not chopped
+        rung = ac.fade(rung, sr, 0.0, min(50.0, float(tail_ms)))
+    k = np.clip(_samplewise(wet, total, sr, length=n), 0.0, 1.0)
+    return _peak_safe(_length(x.astype(np.float64), total) * (1.0 - k) + rung * k)
+
+
+def distance(x, sr: float, amount: float = 0.5, decay_ms: float = 1400.0, rng=None) -> Samples:
+    """How far away: 0 close and dry, 1 far behind the air: lower, its highs lost, its image narrower,
+    more of it a room (room(), decay_ms) and less of it direct. amount may be a curve: the sound
+    comes near or goes away. The result is stereo, longer by the room's tail."""
+    x = ac.channels(_f32(x), 2)
+    n = len(x)
+    if not n:
+        return x.copy()
+    far = room(x, sr, decay_ms, size=0.6, damping=0.4, predelay_ms=8.0, early=0.6, wet=1.0, rng=rng).astype(np.float64)
+    total = len(far)
+    a = np.clip(ac.values(amount, total, sr, length=n), 0.0, 1.0)
+    share = (0.03 + 0.62 * a)[:, None]
+    y = _length(x.astype(np.float64), total) * (1.0 - share) + far * share
+    mid, side = (y[:, :1] + y[:, 1:]) / 2.0, (y[:, :1] - y[:, 1:]) / 2.0 * (1.0 - 0.8 * a)[:, None]
+    y = filter(np.concatenate([mid + side, mid - side], axis=1), sr, "lowpass", 18000.0 * (2200.0 / 18000.0) ** a, q=0.5)
+    return _peak_safe(y * (10.0 ** (-14.0 * a / 20.0))[:, None])
+
+
 __all__ = ["stretch", "fit", "pitch", "tune", "formant", "varispeed", "glide", "reverse",
-           "split", "harmonic", "percussive", "layers", "band", "attack", "body",
-           "cross", "morph", "convolve", "match_spectrum", "freeze", "blur",
+           "split", "harmonic", "percussive", "layers", "decompose", "rebuild", "band", "attack", "body",
+           "cross", "imprint", "recompose", "morph", "convolve", "match_spectrum", "freeze", "blur",
            "envelope", "shape", "match_envelope", "decay", "swell", "loudness", "match_loudness",
-           "granulate", "loop", "stutter", "fx", "reverb", "width", "pan"]
+           "compress", "distort", "crush",
+           "granulate", "loop", "stutter", "fx", "dereverb", "reverb", "width", "pan",
+           "filter", "delay", "tremolo", "ring", "duck", "transients", "spectral_gate", "resonate", "room", "distance"]

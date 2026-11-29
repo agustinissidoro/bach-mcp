@@ -86,6 +86,13 @@ size_gb = 0.6
 note = "the first LAION CLAP (2022): lighter, less precise"
 
 
+["laion-clap-freesound"]
+repo = "agustinissidoro/clap-630k-audioset-fusion-onnx"
+format = "clap"
+size_gb = 0.6
+note = "LAION CLAP 630k-audioset-fusion (2022): Freesound's own (its laion_clap vectors), to search Freesound by words or by a sound"
+
+
 ["ced-base"]
 repo = "k2-fsa/sherpa-onnx-ced-base-audio-tagging-2024-04-19"
 format = "tagger"
@@ -109,3 +116,14 @@ repo = "agustinissidoro/fcnf0-plus-plus-onnx"
 format = "pitch"
 size_gb = 0.04
 note = "PENN FCNF0++ (2023): pitch (31 Hz to 2 kHz) and how clearly a sound has one"
+
+
+# Effects: how a sound was processed (reverb, compression, distortion, EQ ...), not what it is. One of the
+# three parts of the style space ([audio] fx_model; style.py): a reference's style and how close results are.
+# Fx-Encoder++'s effects encoder, unchanged, as ONNX (converted by export_onnx.py). CC BY-NC 4.0: non-commercial.
+
+["fxencoder-plusplus"]
+repo = "agustinissidoro/fxencoder-plusplus-onnx"
+format = "fx"
+size_gb = 0.33
+note = "Fx-Encoder++ (2025): how a sound was processed, for the style of a reference (non-commercial licence)"

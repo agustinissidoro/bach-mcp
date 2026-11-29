@@ -1,0 +1,88 @@
+{
+ "clap": "laion-clap-freesound",
+ "database": "mydatabase.db",
+ "false": 0.05,
+ "bar": 0.5,
+ "sounds": 150,
+ "thresholds": {
+  "wobble_level": 0.3955,
+  "wobble_brightness": 0.401,
+  "ends_apart": null
+ },
+ "measured": {
+  "wobble_level": {
+   "threshold": 0.3955,
+   "caught": 0.613,
+   "false": 0.053,
+   "kept": true
+  },
+  "wobble_brightness": {
+   "threshold": 0.401,
+   "caught": 0.58,
+   "false": 0.053,
+   "kept": true
+  },
+  "ends_apart": {
+   "threshold": 0.211,
+   "caught": 0.339,
+   "false": 0.051,
+   "by_pair": {
+    "lowpass 1500 Hz": {
+     "caught": 0.4,
+     "median": 0.181
+    },
+    "highpass 800 Hz": {
+     "caught": 0.267,
+     "median": 0.148
+    },
+    "room": {
+     "caught": 0.513,
+     "median": 0.216
+    },
+    "pitch +300": {
+     "caught": 0.033,
+     "median": 0.086
+    },
+    "stretch 1.4": {
+     "caught": 0.327,
+     "median": 0.165
+    },
+    "drive 18 dB": {
+     "caught": 0.087,
+     "median": 0.068
+    },
+    "tremolo": {
+     "caught": 0.413,
+     "median": 0.178
+    },
+    "echoes": {
+     "caught": 0.487,
+     "median": 0.208
+    },
+    "reversed": {
+     "caught": 0.52,
+     "median": 0.228
+    },
+    "0.3 dB louder": {
+     "said_heard": 0.0,
+     "median": 0.0001
+    },
+    "noise 80 dB under": {
+     "said_heard": 0.153,
+     "median": 0.0427
+    },
+    "lowpass 20 kHz": {
+     "said_heard": 0.0,
+     "median": 0.0
+    }
+   },
+   "kept": false
+  }
+ },
+ "scale": {
+  "a room added": 0.216,
+  "a lowpass at 1500 Hz": 0.181,
+  "a pitch step of 300 cents": 0.086,
+  "noise 80 dB under the peak, not heard": 0.0427
+ }
+}

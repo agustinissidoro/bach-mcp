@@ -33,8 +33,9 @@ from typing import Any, List, Optional
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_CONFIG_PATH = os.path.join(REPO_ROOT, "bachmcp.toml")
+LOCAL_CONFIG_NAME = "bachmcp.local.toml"  # next to bachmcp.toml, git-ignored: keys and other secrets, read on top of it
 MODELS_DIR = os.path.join(REPO_ROOT, "models")
-AUDIO_MODELS_DIR = os.path.join(MODELS_DIR, "audio")  # the sound models (download laion-clap2-l ...)
+AUDIO_MODELS_DIR = os.path.join(MODELS_DIR, "audio")  # the sound models (download laion-clap-freesound ...)
 
 BACKENDS = ("mlx", "gguf")
 REASONING = ("off", "on")
@@ -99,8 +100,9 @@ class AlgoConfig:
 @dataclass
 class AudioConfig:
     tagger_model: str = "ced-base"       # a sound model of models/catalog.toml (or a Hugging Face repo): AudioSet labels
-    clap_model: str = "laion-clap2-l"     # a CLAP of models/catalog.toml: sound and words compared
+    clap_model: str = "laion-clap-freesound"  # a CLAP of models/catalog.toml: sound and words compared (Freesound's space)
     pitch_model: str = "penn"            # a pitch model of models/catalog.toml: the pitch of a sound, if it has one
+    fx_model: str = "fxencoder-plusplus"  # an effects model of models/catalog.toml: how a sound was processed (style)
     database: str = ""                   # the sound database a buffer instance's code may read (audio_corpus):
                                          # a bachmcp.database file; empty: the one .db in databases/
     sound_analysis: bool = True        # describe the source (and result) of a buffer instance to the model
@@ -297,7 +299,8 @@ def _fill(section: Any, values: Any, name: str) -> None:
 
 
 def load_config(path: str = "") -> Config:
-    """Load bachmcp.toml. A missing default file yields the built-in defaults."""
+    """Load bachmcp.toml, then bachmcp.local.toml beside it (if any) on top. A missing default file
+    yields the built-in defaults."""
     explicit = bool(path)
     path = os.path.expanduser(path) if path else DEFAULT_CONFIG_PATH
     config = Config(source=path)
@@ -313,10 +316,20 @@ def load_config(path: str = "") -> Config:
         raise ConfigError(f"{path}: {exc}") from None
 
     sections = {f.name for f in fields(Config)} - {"source"}
-    for name, values in data.items():
-        if name not in sections:
-            raise ConfigError(f"unknown section [{name}]. Known sections: {', '.join(sorted(sections))}")
-        _fill(getattr(config, name), values, name)
+    local = os.path.join(os.path.dirname(path), LOCAL_CONFIG_NAME)   # secrets, not in git: on top
+    layers = [(path, data)]
+    if os.path.exists(local):
+        try:
+            with open(local, "rb") as f:
+                layers.append((local, tomllib.load(f)))
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"{local}: {exc}") from None
+    for where, layer in layers:
+        for name, values in layer.items():
+            if name not in sections:
+                raise ConfigError(f"{os.path.basename(where)}: unknown section [{name}]. "
+                                  f"Known sections: {', '.join(sorted(sections))}")
+            _fill(getattr(config, name), values, name)
 
     if config.generation.reasoning not in REASONING:
         raise ConfigError(f"[generation] reasoning must be \"off\" or \"on\", got {config.generation.reasoning!r}")

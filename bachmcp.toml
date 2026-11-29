@@ -55,14 +55,18 @@ verbose = true              # after sending an algorithm the model explains it a
 # Buffer instances (offline audio in Python). The two models that tell the model what a sound is,
 # by their names in models/catalog.toml; each downloaded into models/audio/ by its name:
 #   python py/main.py download ced-base --use            (0.34 GB)  or ced-mini (0.04 GB)
-#   python py/main.py download laion-clap2-l --use     (1.4 GB)  or laion-clap2-m (0.6 GB)
-#   or the older laion-clap-music-speech, laion-clap-general, laion-clap-small
+#   python py/main.py download laion-clap-freesound --use   (0.6 GB)
+#   or laion-clap2-l (1.4 GB), laion-clap2-m, laion-clap-music-speech, laion-clap-general, laion-clap-small
 tagger_model = "ced-base"         # AudioSet labels (CED): "Speech 0.82, Bird 0.31"
-clap_model = "laion-clap2-l"      # CLAP: how close a sound is to the words of the prompt.
-                                  # laion-clap2-l / -m (2026): much better at speech and music than
-                                  # laion-clap-music-speech, laion-clap-general (2023), laion-clap-small
+clap_model = "laion-clap-freesound"   # CLAP: how close a sound is to the words of the prompt.
+                                  # laion-clap-freesound: Freesound's own space, so the database and
+                                  # Freesound are searched with the same vectors; better than laion-clap2-l
+                                  # at telling a pack or an artist apart and at finding sounds by words
 pitch_model = "penn"              # PENN: the pitch of a sound in midicents, and how much of it is pitched
 sound_analysis = true       # add a description of the source (levels, spectrum, a text spectrogram,
                             # labels) to each prompt of a buffer instance, and of the result to send_buffer_process
-freesound_api_key = "GiEnCgsX2oO4Uv5VIHxqI5l9LH0FZE9ilW1AVjHU"  # your own key, from https://freesound.org/apiv2/apply ("Client secret/Api key")
-freesound_client_id = "bpmswetmkDhztWqbtANn"  # the "Client id" on the same page; then python py/main.py freesound-login
+# Freesound's key and client id (https://freesound.org/apiv2/apply) go in bachmcp.local.toml, next to
+# this file and not in git, under [audio]:
+#   freesound_api_key = "..."       the "Client secret/Api key"
+#   freesound_client_id = "..."     the "Client id"; then log in once (freesound login in Max, or
+#                                   python py/main.py freesound-login) to keep originals

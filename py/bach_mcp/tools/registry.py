@@ -9,7 +9,7 @@ defined once, here and in the modules it registers:
     score_tools.py  write_score, write_markers, read_score, clear_score: the JSON score
     algo_tools.py   send_algorithm: a JavaScript algorithm run in Max
     gen_tools.py    send_gen: GenExpr code for the gen~ of a synth or an fx (sound, not score)
-    buffer_process_tools.py  send_buffer_process: Python for a buffer instance (offline audio, run by the hub)
+    buffer_process_tools.py  send_buffer_process: Python for a buffer instance (offline audio, run by its runner in Max)
     instance_tools.py  get_instances, set_active_instance: which instance the others serve
 
 They speak bach's hierarchy and units as JSON, never llll. Which instance a

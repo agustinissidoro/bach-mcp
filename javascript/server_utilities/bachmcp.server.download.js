@@ -45,7 +45,7 @@ try { Max = require("max-api"); } catch (e) { /* outside Max: print instead */ }
 const DEFAULT_QUANT = "Q4_K_M";   // what llama-server also picks when a GGUF repo names no quantization
 const MEASURE_MS = 3000;          // how long to watch the speed before saying how long it will take
 const PROGRESS_MS = 60 * 1000;    // how often to say how far it is
-const SOUND_FORMATS = ["clap", "tagger", "pitch"];   // catalog formats of the sound models: into <folder>/audio/
+const SOUND_FORMATS = ["clap", "tagger", "pitch", "fx"];   // catalog formats of the sound models: into <folder>/audio/
 const SKIPPED = [".h5", ".msgpack", ".onnx", ".ot", ".tflite", ".gitattributes",   // other frameworks' copies of the weights
                  ".safetensors", ".bin", ".pt", ".pth", ".wav", ".flac", ".mp3"];       // a sound model: its ONNX, not these
 const ONNX_VARIANT = /[._-](?:fp16|int8|uint8|quantized|q4|q4f16|bnb4)\.onnx$/i;    // lighter copies of the weights

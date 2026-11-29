@@ -270,8 +270,6 @@ def check_sound_models(config, todo: List[str]) -> None:
     for name in missing:
         todo.append(f"to describe sounds to the model (buffer instances), download {name}: "
                     f"{command_line(f'download {name}')}")
-    if config.audio.clap_model in missing and config.audio.clap_model == "laion-clap2-l":
-        todo.append("  (or the lighter CLAP2: download laion-clap2-m --use)")
 
 
 def command_line(arguments: str) -> str:

@@ -7,7 +7,8 @@ Two modes, chosen by the user with a prefix at the start of a message:
     /algo    the model writes the algorithm that generates them (send_algorithm)
     /gen     the model writes sound: GenExpr code for gen~ (send_gen), for a synth or an fx
     /buffer  the model writes sound made from recorded sound, in Python (send_buffer_process), run by the
-             hub: the samples of a bachmcp.shmbuffer~ and the user's sound database (BUFFER_SKILL.md)
+             instance's runner in Max: the samples of a bachmcp.shmbuffer~ and the user's sound database
+             (BUFFER_SKILL.md)
 
 A mode lasts until the other prefix appears. Each mode gets only its own part
 of the skill (skill.py) and only its own tools (read_score is in both), so the model reads less and

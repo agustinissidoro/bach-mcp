@@ -8,6 +8,8 @@ in the folders Max externals read too:
     Tagger(path).tags(x, sr)           AudioSet labels and their scores: [("Speech", 0.82), ...] (CED, sherpa-onnx)
     Clap(path).similarity(x, sr, text) how close the sound is to the words, -1..1 (CLAP, onnxruntime)
     Clap(path).embed(x, sr)            the sound's embedding, to compare many sounds with one text
+    Fx(path).embed(x, sr)              how the sound was processed (Fx-Encoder++): a unit vector of 128, for
+                                       the style space (style.py); near for the same effects, whatever the source
     Pitch(path).describe(x, sr)        its pitch in midicents, how much of it is pitched, a value per step
                                        (PENN), as bachmcp.onnx~ and bachmcp.onnxb~ answer (their core's
                                        Model::pitch and summarise, which sources/bachmcp.onnx/check.py
@@ -18,6 +20,7 @@ onnx/audio_model.onnx, onnx/text_model.onnx and tokenizer.json, with either prep
 (LAION CLAP, Hugging Face's ONNX: the mel spectrogram is computed here) or bachmcp.json (CLAP2,
 converted on download by utilities/export_onnx.py: the graph takes the waveform itself). A pitch
 model's folder: onnx/pitch_model.onnx and bachmcp.json of kind "pitch" (converted by export_onnx.py).
+An effects model's folder: onnx/fx_model.onnx and bachmcp.json of kind "fx" (the same).
 
 They run in the worker of a buffer instance (worker.py), which keeps them loaded. sherpa-onnx and
 onnxruntime are imported only here, and only when a model is used; LAION CLAP's mel spectrogram is
@@ -151,6 +154,8 @@ class ClapMel:
     """LAION CLAP's input: the log-mel spectrogram of a 10 s window, (1, 1, frames, mels). The same numbers as
     Hugging Face's ClapFeatureExtractor with truncation "rand_trunc" (every LAION CLAP of the catalog): a shorter
     sound is repeated (padding "repeatpad"), then padded with silence; Slaney mel filters, power, 10 log10.
+    "mel_scale": "htk" with "mel_norm": null in the config (laion-clap-freesound, whose audio_model.onnx does the
+    fused model's four channels itself): the HTK filters its "fusion" extractor uses instead.
     A window is never longer than max_length_s (WINDOW_SECONDS), so the random crop is not needed."""
 
     def __init__(self, config_path: str) -> None:
@@ -164,9 +169,11 @@ class ClapMel:
         self.hop = int(config.get("hop_length", 480))
         self.length = int(config.get("max_length_s", WINDOW_SECONDS) * self.sr)
         self.padding = config.get("padding", "repeatpad")
+        htk = config.get("mel_scale", "slaney") == "htk"   # Freesound's CLAP (laion-clap-freesound): HTK, unnormed
         self.filters = librosa.filters.mel(sr=self.sr, n_fft=self.n_fft, n_mels=int(config.get("feature_size", 64)),
                                            fmin=float(config.get("frequency_min", 50)), fmax=float(config.get("frequency_max", 14000)),
-                                           htk=False, norm="slaney", dtype=np.float64)
+                                           htk=htk, norm=config.get("mel_norm", "slaney") if "mel_norm" in config else "slaney",
+                                           dtype=np.float64)
 
     def __call__(self, window: np.ndarray) -> np.ndarray:
         import librosa
@@ -180,6 +187,48 @@ class ClapMel:
         power = np.abs(librosa.stft(x, n_fft=self.n_fft, hop_length=self.hop, window="hann", center=True, pad_mode="reflect")) ** 2
         mel = 10.0 * np.log10(np.maximum(self.filters @ power, 1e-10))
         return mel.T[None, None].astype(np.float32)
+
+
+class Fx:
+    """An effects model (Fx-Encoder++'s effects encoder): how a sound was processed, as one unit vector.
+    Stereo at 44.1 kHz (mono: the same twice); a long sound is heard in WINDOWS windows of 10 s, averaged."""
+
+    def __init__(self, path: str) -> None:
+        import onnxruntime
+        with open(os.path.join(path, MANIFEST), encoding="utf-8") as f:
+            manifest = json.load(f)
+        if int(manifest.get("format", 0)) > MANIFEST_FORMAT:
+            raise ValueError(f"{os.path.join(path, MANIFEST)} is newer than this bachmcp: download the model again or update")
+        if manifest.get("kind") != "fx":
+            raise ValueError(f"{path} is not an effects model")
+        p = manifest["fx"]
+        self.sr, self.min_samples = int(p["sample_rate"]), int(p.get("min_samples", p["sample_rate"]))
+        self.input, self.output = p.get("input", "waveform"), p.get("output", "fx_embeds")
+        self.size = int(manifest.get("embedding_dim", 128))
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = THREADS
+        self.session = onnxruntime.InferenceSession(os.path.join(path, p.get("file", "onnx/fx_model.onnx")), options,
+                                                    providers=["CPUExecutionProvider"])
+
+    def embed(self, x, sr: float) -> Optional[np.ndarray]:
+        """The sound's effects embedding (unit length), or None for no sound."""
+        a = np.asarray(x, dtype=np.float32)
+        a = a[:, None] if a.ndim == 1 else a
+        if not a.size or not np.any(a):
+            return None
+        a = a[:, :2] if a.shape[1] >= 2 else np.repeat(a, 2, axis=1)
+        if int(sr) != self.sr:
+            import soxr
+            a = soxr.resample(a, sr, self.sr).astype(np.float32)
+        size = int(WINDOW_SECONDS * self.sr)
+        starts = [0] if len(a) <= size else np.linspace(0, len(a) - size, WINDOWS).astype(int)
+        total = np.zeros(self.size, dtype=np.float64)
+        for s in starts:
+            w = a[s:s + size]
+            if len(w) < self.min_samples:
+                w = np.pad(w, ((0, self.min_samples - len(w)), (0, 0)))
+            total += self.session.run([self.output], {self.input: np.ascontiguousarray(w.T[None])})[0][0]
+        return _unit(total.astype(np.float32))
 
 
 class Pitch:
@@ -307,4 +356,4 @@ def available(path: str) -> bool:
     return False
 
 
-__all__ = ["Tagger", "Clap", "Pitch", "windows", "available"]
+__all__ = ["Tagger", "Clap", "Pitch", "Fx", "windows", "available"]

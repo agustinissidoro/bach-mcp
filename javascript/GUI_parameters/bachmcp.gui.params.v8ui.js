@@ -213,6 +213,9 @@ function source() {
 // the runner's request for a score (capture), meant for the roll beside the panel
 function dump() {}
 
+// the space's state (space state <path>), meant for the space view beside the panel
+function space() {}
+
 function source_mode(flag) {
   if (panel && panel.setSourceMode(flag)) mgraphics.redraw();
 }

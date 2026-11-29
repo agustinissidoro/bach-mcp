@@ -28,7 +28,7 @@ Every line is `server <what it is> <value>`, so the patch routes on the second w
                     server download_start <name> <GB>
                     server download_progress <percent>          every 2 s
                     server download_done <name>                 (with use: bachmcp.toml now names it)
-                    a sound model (laion-clap2-m, laion-clap2-l, laion-clap-music-speech, laion-clap-general, laion-clap-small, ced-base, ced-mini) goes into models/audio/,
+                    a sound model (laion-clap-freesound, laion-clap2-m, laion-clap2-l, laion-clap-music-speech, laion-clap-general, laion-clap-small, ced-base, ced-mini) goes into models/audio/,
                     and with use: [audio] names it
                     or: server download_error <message>
     bach download_stop

@@ -13,11 +13,36 @@
         "boxes": [
             {
                 "box": {
+                    "id": "obj-14",
+                    "maxclass": "preset",
+                    "numinlets": 1,
+                    "numoutlets": 5,
+                    "outlettype": [ "preset", "int", "preset", "int", "" ],
+                    "patching_rect": [ 667.0, 35.0, 100.0, 40.0 ],
+                    "preset_data": [
+                        {
+                            "number": 1,
+                            "data": [ 5, "obj-8", "bachmcp.prompt", "set", "a soft texture with many layers of sounds coming in and going out very smoothly, with different properties. at least one layer is ASMR. multichannel 8 chans." ]
+                        }
+                    ]
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-11",
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 739.0, 1144.0, 150.0, 20.0 ]
+                }
+            },
+            {
+                "box": {
                     "id": "obj-38",
                     "maxclass": "mc.ezdac~",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 336.0, 889.0, 45.0, 45.0 ]
+                    "patching_rect": [ 245.0, 781.0, 45.0, 45.0 ]
                 }
             },
             {
@@ -39,7 +64,7 @@
                     "numoutlets": 1,
                     "outlettype": [ "" ],
                     "patching_rect": [ 500.0, 596.0, 50.0, 22.0 ],
-                    "text": "2"
+                    "text": "8"
                 }
             },
             {
@@ -50,7 +75,7 @@
                     "numoutlets": 1,
                     "outlettype": [ "" ],
                     "patching_rect": [ 441.0, 542.0, 88.0, 22.0 ],
-                    "text": "18766.583333"
+                    "text": "59621.354167"
                 }
             },
             {
@@ -77,18 +102,6 @@
             },
             {
                 "box": {
-                    "id": "obj-27",
-                    "linecount": 8,
-                    "maxclass": "message",
-                    "numinlets": 2,
-                    "numoutlets": 1,
-                    "outlettype": [ "" ],
-                    "patching_rect": [ 1090.0, 300.0, 50.0, 116.0 ],
-                    "text": "hello-sound processed 775 900796 2 48000."
-                }
-            },
-            {
-                "box": {
                     "id": "obj-25",
                     "lastchannelcount": 8,
                     "maxclass": "mc.live.gain~",
@@ -96,7 +109,7 @@
                     "numoutlets": 4,
                     "outlettype": [ "multichannelsignal", "", "float", "list" ],
                     "parameter_enable": 1,
-                    "patching_rect": [ 336.0, 735.0, 96.0, 136.0 ],
+                    "patching_rect": [ 245.0, 627.0, 96.0, 136.0 ],
                     "saved_attribute_attributes": {
                         "valueof": {
                             "parameter_longname": "mc.live.gain~",
@@ -118,7 +131,7 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 291.0, 701.0, 29.5, 22.0 ],
+                    "patching_rect": [ 200.0, 593.0, 29.5, 22.0 ],
                     "text": "1"
                 }
             },
@@ -129,7 +142,7 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 336.0, 665.0, 100.0, 22.0 ],
+                    "patching_rect": [ 245.0, 557.0, 100.0, 22.0 ],
                     "text": "set hello-sound.1"
                 }
             },
@@ -140,30 +153,8 @@
                     "numinlets": 1,
                     "numoutlets": 2,
                     "outlettype": [ "multichannelsignal", "bang" ],
-                    "patching_rect": [ 336.0, 701.0, 96.0, 22.0 ],
+                    "patching_rect": [ 245.0, 593.0, 96.0, 22.0 ],
                     "text": "mcs.play~ toto 8"
-                }
-            },
-            {
-                "box": {
-                    "embed": 0,
-                    "embedstate": [
-                        [ "restore", "{\"title\":\"hello-sound\",\"description\":\"One voice becomes a crowd: copies of a single speaker enter one by one and drift apart in body, pitch, time and space.\",\"path\":\"Macintosh HD:/Users/agustin/Documents/GitHub/bach-mcp/playground/recipes/hello-sound.json\",\"type\":\"\",\"params\":[{\"name\":\"clones\",\"type\":\"slider\",\"range\":[4,64],\"step\":1,\"unit\":\"\",\"description\":\"How many copies of the speaker the crowd grows to.\",\"options\":null,\"value\":11,\"default\":32,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"length_ms\",\"type\":\"slider\",\"range\":[5000,30000],\"step\":1,\"unit\":\"ms\",\"description\":\"How long the voice takes to become a crowd.\",\"options\":null,\"value\":16000,\"default\":16000,\"kind\":\"time\",\"grid\":200,\"display\":\"\"},{\"name\":\"divergence\",\"type\":\"slider\",\"range\":[0,1],\"step\":0,\"unit\":\"\",\"description\":\"How far the copies drift from the original: 0 a tight unison choir of one person, 1 a crowd of strangers of every size and pitch, out of step.\",\"options\":null,\"value\":0.73,\"default\":0.6,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"arrival\",\"type\":\"slider\",\"range\":[0,1],\"step\":0,\"unit\":\"\",\"description\":\"How the copies arrive: low they flood in early, high the speaker stays alone a long time and the crowd forms late.\",\"options\":null,\"value\":0.77,\"default\":0.5,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"width\",\"type\":\"slider\",\"range\":[0,1],\"step\":0,\"unit\":\"\",\"description\":\"How wide the crowd spreads in stereo.\",\"options\":null,\"value\":0.9,\"default\":0.9,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"variation\",\"type\":\"slider\",\"range\":[1,16],\"step\":1,\"unit\":\"\",\"description\":\"Another speaker, other copies.\",\"options\":null,\"value\":2,\"default\":1,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"seed\",\"type\":\"slider\",\"range\":[0,999],\"step\":1,\"unit\":\"\",\"options\":null,\"value\":0,\"default\":0,\"kind\":\"\",\"grid\":1,\"display\":\"\"}],\"snap\":true,\"sourceMode\":\"nondestructive\",\"involutive\":false,\"selectionOnly\":true,\"bypass\":false,\"autoDump\":true,\"mute\":false,\"withinSelection\":false,\"pitchSnap\":3,\"timeSnap\":0}" ]
-                    ],
-                    "filename": "bachmcp.gui.params.v8ui.js",
-                    "id": "obj-6",
-                    "maxclass": "v8ui",
-                    "numinlets": 1,
-                    "numoutlets": 1,
-                    "outlettype": [ "" ],
-                    "parameter_enable": 0,
-                    "patching_rect": [ 746.5, 348.0, 321.0, 604.0 ],
-                    "textfile": {
-                        "filename": "bachmcp.gui.params.v8ui.js",
-                        "flags": 0,
-                        "embed": 0,
-                        "autowatch": 1
-                    }
                 }
             },
             {
@@ -172,7 +163,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 1389.0, 410.0, 150.0, 20.0 ]
+                    "patching_rect": [ 1057.5, 453.0, 150.0, 20.0 ]
                 }
             },
             {
@@ -182,19 +173,19 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 1094.0, 135.0, 100.0, 22.0 ],
+                    "patching_rect": [ 1007.0, 1038.0, 100.0, 22.0 ],
                     "text": "set hello-sound.1"
                 }
             },
             {
                 "box": {
-                    "buffername": "hello-sound.1",
+                    "buffername": "hello-sound.3",
                     "id": "obj-5",
                     "maxclass": "waveform~",
                     "numinlets": 5,
                     "numoutlets": 6,
                     "outlettype": [ "float", "float", "float", "float", "list", "" ],
-                    "patching_rect": [ 1094.0, 177.0, 256.0, 64.0 ]
+                    "patching_rect": [ 1007.0, 1080.0, 256.0, 64.0 ]
                 }
             },
             {
@@ -228,9 +219,9 @@
                     "numoutlets": 1,
                     "outlettype": [ "" ],
                     "parameter_enable": 0,
-                    "patching_rect": [ 656.0, 145.0, 420.0, 140.0 ],
+                    "patching_rect": [ 667.0, 102.0, 420.0, 140.0 ],
                     "prompt_sent": 1,
-                    "prompt_text": "a sound with a lot of layers, like a crowd with different distances. in 8 channels."
+                    "prompt_text": "a bell with spatial resonances. 8 channels."
                 }
             },
             {
@@ -240,7 +231,7 @@
                     "numinlets": 1,
                     "numoutlets": 3,
                     "outlettype": [ "", "", "" ],
-                    "patching_rect": [ 656.0, 314.0, 200.0, 22.0 ],
+                    "patching_rect": [ 667.0, 271.0, 200.0, 22.0 ],
                     "text": "bachmcp.soundrender~ hello-sound"
                 }
             },
@@ -265,6 +256,109 @@
                     "patching_rect": [ 31.0, 122.0, 301.0, 22.0 ],
                     "text": "bachmcp.server claude @model opus @effort medium"
                 }
+            },
+            {
+                "box": {
+                    "embed": 0,
+                    "filename": "bachmcp.gui.space.v8ui.js",
+                    "id": "obj-40",
+                    "maxclass": "v8ui",
+                    "numinlets": 1,
+                    "numoutlets": 3,
+                    "outlettype": [ "", "", "" ],
+                    "parameter_enable": 0,
+                    "patching_rect": [ 757.5, 316.0, 518.0, 562.0 ],
+                    "textfile": {
+                        "filename": "bachmcp.gui.space.v8ui.js",
+                        "flags": 0,
+                        "embed": 0,
+                        "autowatch": 1
+                    }
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-42",
+                    "maxclass": "newobj",
+                    "numinlets": 2,
+                    "numoutlets": 2,
+                    "outlettype": [ "", "" ],
+                    "patching_rect": [ 1007.0, 909.0, 60.0, 22.0 ],
+                    "text": "route set"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-43",
+                    "maxclass": "newobj",
+                    "numinlets": 1,
+                    "numoutlets": 1,
+                    "outlettype": [ "" ],
+                    "patching_rect": [ 1007.0, 951.0, 72.0, 22.0 ],
+                    "text": "prepend set"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-44",
+                    "maxclass": "newobj",
+                    "numinlets": 2,
+                    "numoutlets": 3,
+                    "outlettype": [ "signal", "signal", "bang" ],
+                    "patching_rect": [ 1256.5, 916.0, 60.0, 22.0 ],
+                    "text": "sfplay~ 2"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-45",
+                    "maxclass": "newobj",
+                    "numinlets": 2,
+                    "numoutlets": 1,
+                    "outlettype": [ "signal" ],
+                    "patching_rect": [ 1256.5, 951.0, 40.0, 22.0 ],
+                    "text": "*~ 0.7"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-46",
+                    "maxclass": "newobj",
+                    "numinlets": 2,
+                    "numoutlets": 1,
+                    "outlettype": [ "signal" ],
+                    "patching_rect": [ 1306.5, 951.0, 40.0, 22.0 ],
+                    "text": "*~ 0.7"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-47",
+                    "maxclass": "ezdac~",
+                    "numinlets": 2,
+                    "numoutlets": 0,
+                    "patching_rect": [ 1256.5, 986.0, 45.0, 45.0 ]
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-41",
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 1002.0, 1152.0, 380.0, 20.0 ],
+                    "text": "the space: soundrender~'s middle outlet in, its own messages back"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-48",
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 1256.5, 892.0, 200.0, 20.0 ],
+                    "text": "a candidate, heard from its file"
+                }
             }
         ],
         "lines": [
@@ -278,6 +372,12 @@
                 "patchline": {
                     "destination": [ "obj-1", 0 ],
                     "source": [ "obj-10", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-8", 0 ],
+                    "source": [ "obj-14", 0 ]
                 }
             },
             {
@@ -336,21 +436,70 @@
             },
             {
                 "patchline": {
-                    "destination": [ "obj-27", 1 ],
-                    "source": [ "obj-4", 2 ]
-                }
-            },
-            {
-                "patchline": {
-                    "destination": [ "obj-6", 0 ],
+                    "destination": [ "obj-40", 0 ],
                     "source": [ "obj-4", 1 ]
                 }
             },
             {
                 "patchline": {
+                    "destination": [ "obj-15", 0 ],
+                    "order": 1,
+                    "source": [ "obj-40", 1 ]
+                }
+            },
+            {
+                "patchline": {
                     "destination": [ "obj-4", 0 ],
-                    "midpoints": [ 756.0, 970.00390625, 637.31640625, 970.00390625, 637.31640625, 301.8359375, 665.5, 301.8359375 ],
-                    "source": [ "obj-6", 0 ]
+                    "source": [ "obj-40", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-42", 0 ],
+                    "order": 0,
+                    "source": [ "obj-40", 1 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-44", 0 ],
+                    "source": [ "obj-40", 2 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-43", 0 ],
+                    "source": [ "obj-42", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-5", 0 ],
+                    "source": [ "obj-43", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-45", 0 ],
+                    "source": [ "obj-44", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-46", 0 ],
+                    "source": [ "obj-44", 1 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-47", 0 ],
+                    "source": [ "obj-45", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-47", 1 ],
+                    "source": [ "obj-46", 0 ]
                 }
             },
             {

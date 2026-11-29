@@ -36,8 +36,8 @@ from typing import Callable, Dict, List, Optional
 from ..config import (AUDIO_MODELS_DIR, DEFAULT_CONFIG_PATH, MODELS_DIR, REPO_ROOT, Config, ConfigError, load_config,
                       model_format, set_key)
 
-SOUND_FORMATS = ("clap", "tagger", "pitch")  # catalog formats of the sound models (audio_processing/listen.py)
-SOUND_KEYS = {"clap": "clap_model", "tagger": "tagger_model", "pitch": "pitch_model"}  # where --use sets them, in [audio]
+SOUND_FORMATS = ("clap", "tagger", "pitch", "fx")  # catalog formats of the sound models (audio_processing/listen.py)
+SOUND_KEYS = {"clap": "clap_model", "tagger": "tagger_model", "pitch": "pitch_model", "fx": "fx_model"}  # where --use sets them, in [audio]
 _SKIPPED = (".h5", ".msgpack", ".onnx", ".ot", ".tflite", ".gitattributes")  # other frameworks' copies of the weights
 _SOUND_SKIPPED = (".safetensors", ".bin", ".pt", ".pth", ".wav", ".flac", ".mp3")  # a sound model: its ONNX, not these
 _ONNX_VARIANT = re.compile(r"[._-](?:fp16|int8|uint8|quantized|q4|q4f16|bnb4)\.onnx$", re.I)  # lighter copies

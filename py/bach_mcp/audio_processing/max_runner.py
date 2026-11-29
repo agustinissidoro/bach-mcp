@@ -1,8 +1,12 @@
-"""max_runner.py — the Python runner driven straight from Max, with no server.
+"""max_runner.py — the Python runner driven straight from Max: the only one that renders.
 
-The same runner as the hub's (runner.ProcessRunner: one worker process per instance,
-slider drags coalesced into one run, the same files and the same answers), so a buffer
-instance's code iterates the same way whether the MCP server is running or not.
+runner.ProcessRunner (one worker process per instance, slider drags coalesced into one run),
+so a buffer instance's code iterates the same way whether the MCP server is running or not.
+With the server, send_buffer_process asks this runner for its listen test (listen, below) and
+the sound that test made becomes the first option in the target (commit): the recipe is
+rendered once, here, with this runner's settings. The settings are written to
+<playground>/recipes/.settings/<name>.json whenever they change; the server reads them there
+(what the model is told, what its checks refuse).
 
     [bachmcp.python @python <the package's .venv/bin/python> @folder <the package>]
     run py/bach_mcp/audio_processing/max_runner.py
@@ -27,19 +31,31 @@ name comes first, as the hub takes them:
 
     call buffer_process_source [<name>] <shmbuffer>    the bachmcp.shmbuffer~ it reads (default <name>-in)
     call buffer_process_target [<name>] <pshmbuffer>   the bachmcp.pshmbuffer~ it writes (default <name>,
-                                                       the instance's own name): one run is <name>.1,
-                                                       variations .1 .. .N; 17 characters at most
+                                                       the instance's own name): a run's options are
+                                                       .1 .. .N (variations); 17 characters at most
     call buffer_process_run [<name>]                   run recipes/<name>.py on its source
     call buffer_process_param [<name>] <param> <value> ...   a panel change: kept, then a run
-    call buffer_settings [<name>] <setting> <words> ...      soundfile_sources, fx, fx_exclude, variations ...
+    call buffer_settings [<name>] <setting> <words> ...      soundfile_sources, fx, variations, material_use, material_exclude ...
     call buffer_process_stop [<name>]                  end the run in progress
+    call buffer_space [<name>] <verb> <words> ...      the space view (runner.py): open, point <quality>
+                                                       <pos> ..., go <member>, pin <role> <unit> ...,
+                                                       unpin <role>, candidates <role> [<unit>],
+                                                       more, variations <n>, variety <v>,
+                                                       again <batch> <option>, clear, off
+    call write [<name>] [<member>]                     <target>.<member> (1) made ready to be written to a
+                                                       file: from Freesound previews, their originals
+                                                       fetched and the member rendered again with them
+                                                       (it stays so); then
+                                                       → <name> write_buffer <member>   write it now
+                                                       → <name> process_error write ...  (not written)
     call remove [<name>]                               stop it and end its worker
     call database [<name>] <database> ...              the databases the recipe draws from and
                                                        analyses with (audio_corpus.corpus()):
                                                        a name: <playground>/databases/<name>(.db)
                                                        (sub/folder/name too); a full path
                                                        (absolute or ~/...): that file;
-                                                       freesound: accepted, not wired yet (a note says so);
+                                                       freesound: <playground>/databases/freesound.db
+                                                       (a note when it is not there yet);
                                                        none: no database. No word: bachmcp.toml's.
                                                        Sound-file folders set with buffer_settings
                                                        soundfile_sources stay.
@@ -56,6 +72,27 @@ the file was not loaded, or changed on disk since, the worker executes it first,
                                                        <name>.py is taken as <name>)
                                                      → <name> process_error <why>  (no file, a
                                                        syntax error, a failed import: with its line)
+
+What send_buffer_process asks (through the server, which sends Max <name> listen_buffer_process
+<id>, then <name> load_buffer_process <name>.json once the file passed and is saved):
+
+    call listen [<name>] <id>                        the listen test of the draft the server wrote
+                                                     (recipes/.history/.<name>.listen.json): checked
+                                                     on the test sound, run on the real source with
+                                                     this runner's settings, described; its answer
+                                                     into .<name>.listened.json. Nothing reaches the
+                                                     target yet.
+                                                     → <name> listening <id>   at once (to the server)
+                                                     → <name> listened <id>    when the answer is there
+                                                       (to the server)
+    call commit [<name>]                             in place of load + buffer_process_run after
+                                                     load_buffer_process: the recipe loaded (→ load
+                                                     <name>.py), then the sound the listen test made
+                                                     put into <target>.1 as it is (and the options its
+                                                     material check made, when they are the batch's),
+                                                     the other options rendered after it. With nothing
+                                                     listened to (or another file), it runs as
+                                                     buffer_process_run does.
     call try_load [<name>]                           the same, silent (as the algorithm runner's
                                                      try_load_algo): load <name>.py if it loads,
                                                      nothing otherwise (why: in the log). Before
@@ -73,6 +110,9 @@ What comes out of the left outlet besides is what the hub sends Max, word for wo
     <name> process_error <text>
     <name> process_stopped
     <name> error <text>                              a setting refused
+    set <param> <value...>                           a value the space set (for the panel; no name first)
+    space state <path>                               the space's state, a JSON file (for the space view;
+                                                     no name first)
     set_name <instance>                              the name taken
     playground <folder>                              the playground taken (set_playground <folder>
                                                      when it came as set_playground)
@@ -93,7 +133,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))  # the bach_
 
 from bachmcp_max import loop, on, out  # noqa: E402
 
-from bach_mcp.audio_processing.runner import ProcessRunner  # noqa: E402
+from bach_mcp.audio_processing.runner import ProcessRunner, sound_models  # noqa: E402
 from bach_mcp.audio_processing.settings import local_path  # noqa: E402
 
 playground = ""
@@ -125,6 +165,7 @@ def _search() -> None:
     load the .py found (silently, as try_load: load <name>.py only if it loads)."""
     if not (name and playground):
         return
+    runner.publish(name)   # the settings where the server reads them, from the start
     folder = os.path.join(playground, "recipes")
     if not os.path.isfile(os.path.join(folder, f"{name}.py")):
         out(name, "no_buffer_process", f"{name}.py")
@@ -136,7 +177,28 @@ def _search() -> None:
     _load(name, quiet=True)
 
 
-runner = ProcessRunner(lambda *said: out(*said), lambda: playground)
+def _send(*said) -> None:
+    """The runner's lines, as the hub sends them (<name> first); the space's (set, space) without the
+    name: [routepass space set] sends them to the panel and the space view."""
+    if len(said) > 1 and said[1] in ("space", "set"):
+        said = said[1:]
+    out(*said)
+
+
+def _models() -> tuple:
+    """(the sound models of bachmcp.toml [audio], whether to describe sounds with them): the listen
+    test describes the result here, as the server used to. ({}, True) without a config."""
+    try:
+        from bach_mcp.config import load_config
+        audio = load_config().audio
+        return sound_models(audio), bool(getattr(audio, "sound_analysis", True))
+    except Exception as exc:  # noqa: BLE001 — described without the models, said in the log
+        print(f"max_runner: no sound models ({type(exc).__name__}: {exc})", file=sys.stderr, flush=True)
+        return {}, True
+
+
+_found_models, _analysis = _models()
+runner = ProcessRunner(_send, lambda: playground, models=_found_models, analysis=_analysis)
 
 
 @on
@@ -227,6 +289,40 @@ def try_load(*args):
         print(f"try_load: waits for {'the playground' if who else 'set_name'}", file=sys.stderr, flush=True)
 
 
+@on
+def listen(*args):
+    """send_buffer_process's listen test, run here (see the module's docstring): <name> listening <id> at
+    once, <name> listened <id> when its answer is in recipes/.history/.<name>.listened.json."""
+    who, rest = _who("listen", args)
+    request_id = str(rest[0]) if rest else ""
+    out(who, "listening", request_id)
+
+    def work():
+        runner.listen_request(who, request_id)
+        out(who, "listened", request_id)
+    threading.Thread(target=work, name=f"bach-listen-{who}", daemon=True).start()
+
+
+@on
+def commit(*args):
+    """After load_buffer_process: the recipe loaded, then what its listen test made into the target, the
+    other options rendered after it; nothing listened to (or another file): loaded and run."""
+    global _waiting
+    who, _ = _who("commit", _bare(args))
+    _waiting = None
+
+    def work():
+        answer = runner.load(who, keep_listen=True)   # the listened sound stays for the commit below
+        if not answer.get("ok"):
+            where = f"line {answer['line']}: " if answer.get("line") else ""
+            out(who, "process_error", where + answer.get("error", "it failed"))
+            return
+        out("load", f"{who}.py")
+        if not runner.commit(who):   # True also when stopped meanwhile: nothing run instead
+            runner.run(who)
+    threading.Thread(target=work, name=f"bach-commit-{who}", daemon=True).start()
+
+
 def _try_waiting() -> None:
     """A try_load that came early, now that the name or the playground arrived."""
     if _waiting is None:
@@ -269,9 +365,22 @@ def buffer_settings(*args):
 
 
 @on
+def buffer_space(*args):
+    """The space view's messages (runner.py: open, point, go, pin, unpin, candidates, more, again, variations, variety, clear, off)."""
+    who, rest = _who("buffer_space", args, 1)
+    runner.space(who, str(rest[0]), _words(rest[1:]))
+
+
+@on
 def buffer_process_stop(*args):
     who, _ = _who("buffer_process_stop", args)
     runner.stop(who)
+
+
+@on
+def write(*args):
+    who, rest = _who("write", args)
+    runner.write(who, int(float(rest[0])) if rest else 1)
 
 
 @on
@@ -322,8 +431,8 @@ def database(*args):
         out(who, "error", f"database: {why}")
         return
     out("database", *(found or ["none"]))
-    if "freesound" in found:
-        out(who, "process_note", "freesound: not wired to the runner yet, only the databases are used")
+    if "freesound" in found and playground and not os.path.isfile(os.path.join(playground, "databases", "freesound.db")):
+        out(who, "process_note", "freesound: nothing found and analysed yet (databases/freesound.db)")
 
 
 if __name__ == "__main__":

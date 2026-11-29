@@ -231,6 +231,7 @@ py/tests/
 /buffer.txt
 /buffer.json
 
-# Freesound login tokens
+# Freesound login tokens, and the local config with the keys
 freesound_token.json
+bachmcp.local.toml
 sounds/freesound/

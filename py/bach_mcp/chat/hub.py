@@ -47,14 +47,16 @@ Into the hub:
                                               aside as with `new`: prompted later, it begins a new conversation
                                               (and its buffer process worker ends)
 
-A buffer instance (offline audio in Python, audio_processing/runner.py) is run by the hub:
+A buffer instance (offline audio in Python) is run by its own runner in Max ([bachmcp.python] with
+audio_processing/max_runner.py), the only one that renders; the hub renders nothing. Its prompts
+carry the instance's settings as that runner wrote them (recipes/.settings/<name>.json) and its
+sound described by the hub. send_buffer_process asks that runner for its listen test, through Max:
 
-    <name> buffer_process_run                 run recipes/<name>.py on its source shmbuffer
-    <name> buffer_process_param <param> <value> ...  a panel change: kept, then a run
-    <name> buffer_process_source <shmbuffer>  the bachmcp.shmbuffer~ it reads (default <name>-in)
-    <name> buffer_process_target <pshmbuffer> the bachmcp.pshmbuffer~ it writes (default <name>,
-                                              the instance's own name): one run is <name>.1, variations .1 .. .N
-    <name> buffer_process_stop                end the run in progress
+    <name> listen_buffer_process <id>         to Max: the patch calls listen <id> on the runner
+    <name> listening <id>                     from Max, at once; not the hub's: kept for the tool
+    <name> listened <id>                      from Max, the answer written; kept for the tool
+    <name> load_buffer_process <name>.json    to Max: the file passed and is saved; the patch calls
+                                              commit (the listened sound becomes the first option)
 
 Out of the hub, to Max and to the page:
 
@@ -68,11 +70,6 @@ Out of the hub, to Max and to the page:
     <name> done <tokens> <ms>
     <name> stopped
     <name> error <message>
-    <name> processing                         a buffer instance's run began
-    <name> processed <ms> <frames> <channels> <sr>   its result is in <target>.1 of the target pshmbuffer
-    <name> process_note <text>                the result is silent, clips ...
-    <name> process_error <text>
-    <name> process_stopped
     server warning <text>                   something to fix (a bad path, an unknown type)
     server skills <skill> ...               after set_profile, set_skills, get_skills: the files of the
     server skills length <tokens>           skill new conversations read, and its estimated tokens
@@ -155,6 +152,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
 from ..audio_processing.runner import ProcessRunner, sound_models
+from ..audio_processing.settings import read_memories, read_settings
 from ..bridge.protocol import Word, line, words
 from ..prompt.skill import with_built_in, with_verbosity
 from ..prompt.skills import SkillError, build, estimate_tokens, remove_compiled
@@ -163,9 +161,7 @@ from ..tools.buffer_process_tools import serve_runner
 from ..tools.session import RECEIVER, TYPES, NoTarget, Target, direct, serve_instances, serve_targets
 from .engine import Conversation
 
-INSTANCE_COMMANDS = ("prompt", "stop", "new", "remove", "set_profile", "set_skills", "get_skills",
-                     "buffer_process_run", "buffer_process_param", "buffer_process_source", "buffer_process_target",
-                     "buffer_process_stop", "buffer_settings")
+INSTANCE_COMMANDS = ("prompt", "stop", "new", "remove", "set_profile", "set_skills", "get_skills")
 # First words that are not an instance: the hub's own commands, Max's requests (bridge/max.py),
 # the lines for the server object and the page's state line.
 RESERVED = ("set_playground", "set_profile", "set_skills", "get_skills", "clear_instance_names_map", "add_instance_names_map", "set_active_instance",
@@ -226,8 +222,9 @@ class Hub:
         self._worker = threading.Thread(target=self._work, name="bach-hub", daemon=True)
         self._worker.start()
         audio = getattr(getattr(status, "config", None), "audio", None)
+        # Only to describe a buffer instance's sound for its prompts: Max's runner renders, and holds the settings
         self.processes = ProcessRunner(self._send, lambda: self.playground, analysis=audio.sound_analysis if audio else False,
-                                       models=sound_models(audio) if audio else {})
+                                       models=sound_models(audio) if audio else {}, owner=False)
         bridge.on_line(lambda text: self.handle(text, "max"))
         serve_targets(self.target)
         serve_instances(self)
@@ -337,27 +334,6 @@ class Hub:
                 self._report_skills(name)
             elif command == "stop":
                 self._stop(name)
-            elif command == "buffer_process_stop":
-                self.processes.stop(name)
-            elif command == "buffer_settings":
-                why = (self.processes.set_setting(name, said[2], said[3:]) if len(said) >= 3
-                       else "buffer_settings needs a setting: soundfile_sources, fx, fx_exclude or variations")
-                if why:
-                    self._send(name, "error", why)
-            elif command == "buffer_process_run":
-                self.processes.run(name)
-            elif command == "buffer_process_param":
-                if len(said) < 4:
-                    self._send(name, "process_error", "buffer_process_param needs a name and a value")
-                else:
-                    self.processes.set_param(name, said[2], said[3:])
-            elif command in ("buffer_process_source", "buffer_process_target"):
-                if len(said) < 3:
-                    self._send(name, "process_error", f"{command} needs a shmbuffer name")
-                elif command == "buffer_process_source":
-                    self.processes.set_source(name, said[2])
-                else:
-                    self.processes.set_target(name, said[2])
             elif command == "remove":
                 self._remove(name, echo)
             else:
@@ -840,12 +816,18 @@ class Hub:
     # ── Conversations, kept in the playground ──────────────────────────── #
 
     def _with_sound(self, name: str, target: Target, text: str) -> str:
-        """A buffer instance's prompt, with its sound described after it (runner.prompt_analysis);
-        the conversation's file keeps the prompt as typed."""
+        """A buffer instance's prompt, with its settings (as its runner in Max wrote them) and its
+        sound described after it (runner.prompt_analysis); the conversation's file keeps the prompt
+        as typed."""
         if target.type != "buffer":
             return text
         self.processes.set_goal(name, text)  # CLAP measures against the prompt as typed
-        settings = self.processes.prompt_settings(name)
+        memories = read_memories(self.playground, name)   # the memories the runner in Max reads and writes
+        if memories.get("source"):
+            self.processes.set_source(name, memories["source"])
+        if memories.get("target"):
+            self.processes.set_target(name, memories["target"])
+        settings = read_settings(self.playground, name).prompt_block()
         if settings:
             text = f"{text}\n\n{settings}"
         self._stage(name, "analysing")
