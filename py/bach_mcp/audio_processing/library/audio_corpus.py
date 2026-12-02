@@ -1,24 +1,31 @@
 """audio_corpus: the sound database (bachmcp.database's file) read from Python (`import audio_corpus`).
 
     corpus = audio_corpus.corpus()                # the database of bachmcp.toml [audio] (or Corpus(path))
-    hits = corpus.find(text="a metal plate struck", level="event", where={"duration_ms": [200, 2000]}, limit=20)
+    hits = corpus.find(text="a metal plate struck", level="attack", where={"duration_ms": [200, 2000]}, limit=20)
     s = hits[0].sound(sr)                         # an audio_compose.Sound: the samples, and where they come from
 
 find() speaks the query language of bachmcp.database (query.cpp), with words added:
 
-    text     words: the files that sound most like them (CLAP, the database's own; the first
-             `text_files` of them), then their units at `level`. Each unit has `similarity`, its
-             file's cosine to the words (-1..1; compare within one search, not between searches),
-             both centred so that no file comes first for any words.
+    text     words: the units that sound most like them (CLAP, the database's own). A unit with its
+             own embedding (the database's clap_levels: sections, attacks and layers since core
+             0.9.0) is heard itself, centred on its level's mean; one without (a file, a unit too
+             short, a database analysed before) by its file's match. Each unit has `similarity`,
+             its cosine to the words (-1..1; compare within one search, not between searches).
+             With `order` or `near` too: the first `text_files` files, then their units.
     like     samples or a Sound: the files that sound most like it (the same CLAP, sound against
              sound), used as `text` is. With both, the two are summed.
              corpus.timbre(x, sr) gives {"mfcc_mean": ...} of any samples, for `near`: units with
              the timbre of a sound that is not in the database (a layer, a result, the source).
-    level    "file", "section", "event", "phase", "grid", or a list of them (default: all)
+    level    "file", "section", "attack" (a whole attack: from a strong attack to the next), "layer"
+             (the file taken apart into its content layers, each the whole length; the column "layer"
+             names it), "event", "phase", "grid" (these three only in databases analysed with them),
+             or a list of them (default: all). A database offers the levels it has (Corpus.levels)
     where    {key: condition}, all must hold: a number or a text (equal), [min, max] (None: no bound),
              ["a", "b"] (one of these texts), {"min": .., "max": ..}. Keys: any descriptor,
              start_ms, end_ms, duration_ms, level, parent, file, id, "path" (the file's path
-             contains it), "name" (the file's name is it).
+             contains it), "name" (the file's name is it), "tag" (a label or a list: the file's tagger
+             gives one of them at least TAG_MIN, or "tag_min"; units of every level). By words, the
+             tagger's labels the words name (text_labels) add to each file's match (tag_boost).
     near     {"unit": <id or Unit>, "by": ["mfcc_mean", ...]} units like that one (default by
              mfcc_mean: timbre), or {key: number or [numbers]} units near these values. Each key is
              standardized over the candidates. Each unit has `distance`.
@@ -58,9 +65,10 @@ PY = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 if PY not in sys.path:
     sys.path.insert(1, PY)   # bach_mcp (listen.py's CLAP, the config's model folders)
 
-LEVELS = ("file", "section", "event", "phase", "grid")
+LEVELS = ("file", "section", "attack", "event", "layer", "phase", "grid")
 BASE = ("id", "file", "level", "parent", "start_ms", "end_ms", "duration_ms")
 RANDOM_DRAWS = 50000  # a random search draws so many ids at most (any unit equally) before it reads every match
+OWN_CHUNK = 16384     # units' own embeddings are compared so many at a time (float16 kept, float32 compared)
 NEAR_KEPT = 3         # near searches whose candidates stay in memory (the same search at each panel move)
 # Captions that fit any sound: what they share is taken out of a search's words (files_like)
 GENERIC = ("a sound", "a recording", "an audio clip", "a sound effect", "music", "noise", "ambience",
@@ -86,6 +94,12 @@ class Unit:
         self.distance: Optional[float] = None
         self.style: Optional[float] = None   # its closeness to the style reference (audio_style.Reference.rank)
         self.role: Optional[str] = None   # the recipe's material role it was taken for (audio_compose.material)
+        # set by audio_compose.material: how its sound is prepared (sound() gives it prepared, raw=True as
+        # found), the steps once decided, what it is meant to become, and how well it did when tried
+        self.prepare: Optional[Dict[str, Any]] = None
+        self.preparation: Optional[List[Dict[str, Any]]] = None
+        self.becomes: Any = None
+        self.potential: Optional[Dict[str, Any]] = None
 
     def __getitem__(self, key: str) -> Any:
         if key not in self.values:
@@ -104,19 +118,51 @@ class Unit:
 
     def source(self) -> Dict[str, Any]:
         """Where this sound comes from, for a manifest."""
+        reference = os.path.basename(os.path.dirname(os.path.dirname(self.corpus.path))) == "references"   # audio_reference
         return {"unit": self.key, "level": self.level, "path": self.path, "start_ms": self.start_ms, "end_ms": self.end_ms,
-                **({"role": self.role} if self.role else {})}
+                **({"reference": self.corpus.name} if reference else {}), **({"role": self.role} if self.role else {})}
 
     def samples(self, sr: float = 48000, before_ms: float = 0.0, after_ms: float = 0.0) -> np.ndarray:
-        """The unit's samples at sr, (frames, channels), with so much of the file before and after it."""
+        """The unit's samples at sr, (frames, channels), with so much of the file before and after it. A
+        layer unit's are its layer's (the core takes the file apart as the database did: database_core.layers)."""
+        if self.level == "layer":
+            made = layers_of(self.path, self.corpus.settings)
+            index, name = self["layer_index"] if "layer_index" in self.corpus.columns else None, self["layer"]
+            found = [l for l in made if (l["index"] == index if index is not None else l["name"] == name)]
+            if not found:
+                raise CorpusError(f"layer {name!r} of {self.path}: the file is not taken apart as when it was "
+                                  "analysed (changed since?): reanalyse it")
+            whole = found[0]["y"]
+            rate = layer_rate(self.path, self.corpus.settings)
+            a = int(round(max(0.0, self.start_ms - before_ms) * rate / 1000.0))
+            b = min(len(whole), int(round((self.end_ms + after_ms) * rate / 1000.0)))
+            x = whole[a:b]
+            if int(rate) != int(sr) and len(x):
+                import soxr
+                x = soxr.resample(x, rate, sr, quality="HQ").astype(np.float32)
+            return np.ascontiguousarray(x, dtype=np.float32)
         return read_span(self.path, self.start_ms - before_ms, self.end_ms + after_ms, sr)
 
-    def sound(self, sr: float = 48000, before_ms: float = 0.0, after_ms: float = 0.0):
+    def sound(self, sr: float = 48000, before_ms: float = 0.0, after_ms: float = 0.0, raw: bool = False):
+        """The unit as a Sound. A unit material() gave comes prepared (audio_compose.prepare: its
+        silence trimmed, its rumble cut, its part ...: the steps are in its history); raw=True, or
+        any before_ms / after_ms, gives it as found."""
         import audio_compose
         source = self.source()
         if before_ms or after_ms:
             source["start_ms"], source["end_ms"] = max(0.0, self.start_ms - before_ms), self.end_ms + after_ms
-        return audio_compose.Sound(self.samples(sr, before_ms, after_ms), sr, [source])
+        s = audio_compose.Sound(self.samples(sr, before_ms, after_ms), sr, [source])
+        if raw or before_ms or after_ms or (self.prepare is None and not self.preparation):
+            return s
+        if self.preparation is None:
+            self.preparation = audio_compose.unit_preparation(self, s)
+        return audio_compose.apply_preparation(s, self.preparation)
+
+    def become(self, sr: float = 48000):
+        """What the unit was chosen to become (material's becomes: the recipe's treatment, or toward
+        its words), from its prepared sound; the prepared sound itself when it was given none."""
+        import audio_compose
+        return audio_compose.become(self, sr)
 
     def children(self, level: Optional[str] = None, fields: Union[str, Sequence[str], None] = None) -> List["Unit"]:
         where: Dict[str, Any] = {"parent": self.id}
@@ -137,6 +183,228 @@ def set_originals(originals: Optional[Dict[str, str]]) -> None:
     Freesound preview a unit comes from, its original). Units keep their own path."""
     _originals.clear()
     _originals.update({os.path.abspath(k): v for k, v in (originals or {}).items()})
+
+
+LAYER_KINDS = ("harmonic", "percussive", "residual")   # the layers of layer_method hpss
+_layer_cache: Dict[tuple, List[Dict[str, Any]]] = {}
+LAYER_CACHE = 4   # files whose layers stay in memory
+
+# layer_method nmf (the default): the defaults of its settings, as bachmcp.database's
+NMF_DEFAULTS = {"layer_parts": 32, "layer_max": 6, "layer_iterations": 200, "layer_loose_short": 0.45,
+                "layer_loose_long": 0.6, "layer_min_share": 0.04, "layer_merge_corr": 0.85,
+                "layer_corr_scale": 0.45}
+LAYER_TOP_HZ = 16000.0   # the layers are decided from the spectrum under this (resamplers differ above it;
+                         # each layer's mask goes on above as at its last bin under it)
+
+
+def _box(a: np.ndarray, n: int) -> np.ndarray:
+    """numpy.convolve(row, ones(n) / n, "same") of every row."""
+    if n <= 1:
+        return a
+    k = np.ones(n) / n
+    return np.stack([np.convolve(r, k, mode="same") for r in a])
+
+
+def _loose(seconds: float, s: Dict[str, Any]) -> float:
+    lo, hi = float(s["layer_loose_short"]), float(s["layer_loose_long"])
+    f = np.clip((np.log(max(seconds, 1e-3)) - np.log(3.0)) / (np.log(30.0) - np.log(3.0)), 0, 1)
+    return float(lo + (hi - lo) * f)
+
+
+def _nmf_groups(V: np.ndarray, Sc: np.ndarray, freqs: np.ndarray, seconds: float, fps: float,
+                s: Dict[str, Any]) -> tuple:
+    """layers.cpp's nmf_layers before the masks: (W, H, labels). See split_layers."""
+    from scipy.linalg import eigh
+    top = int(np.sum(freqs < LAYER_TOP_HZ))
+    full_f = V.shape[0]
+    V, freqs, Sc = V[:top], freqs[:top], Sc[:, :top]
+    F, T = V.shape
+    k = int(min(int(s["layer_parts"]), max(4, T // 8)))
+    V = V + 1e-10
+    # start: each shape a loud frame (spread over the loudest third), the activations its projection
+    loud = np.argsort(-V.sum(0), kind="stable")
+    picks = loud[np.floor(np.linspace(0, max(1, T // 3), k)).astype(int) % T]
+    W = V[:, picks] + 1e-6
+    W = W / W.sum(0, keepdims=True)
+    H = W.T @ V
+    ones_f = np.ones(F)
+    for _ in range(int(s["layer_iterations"])):   # KL multiplicative updates, W's columns summing to 1
+        R = V / (W @ H + 1e-12)
+        H *= (W.T @ R) / (W.sum(0)[:, None] + 1e-12)
+        R = V / (W @ H + 1e-12)
+        W *= (R @ H.T) / (H.sum(1)[None, :] + 1e-12)
+        sums = W.sum(0) + 1e-12
+        W /= sums[None, :]
+        H *= sums[:, None]
+    del ones_f
+    # cues of each part
+    act = np.log(_box(H, max(1, int(0.1 * fps))) + 1e-6)
+    act = (act - act.mean(1, keepdims=True)) / (act.std(1, keepdims=True) + 1e-9)
+    harm = 1 - np.exp(np.mean(np.log(W + 1e-12), 0)) / (W.mean(0) + 1e-12)
+    cent = np.log2((W * freqs[:, None]).sum(0) / (W.sum(0) + 1e-12) + 20)
+    total = W @ H + 1e-12
+    pan = np.zeros(k)
+    if Sc.shape[0] >= 2:
+        L, R2 = np.abs(Sc[0]) ** 2, np.abs(Sc[1]) ** 2
+        for j in range(k):
+            m = (np.outer(W[:, j], H[j]) / total) ** 2
+            el, er = float((m * L).sum()), float((m * R2).sum())
+            pan[j] = (el - er) / (el + er + 1e-12)
+    flux = np.maximum(np.diff(H, axis=1), 0).sum(1) / (H.sum(1) + 1e-12)
+    energy = W.sum(0) * H.sum(1)
+    # affinity, spectral clustering; as many layers as Laplacian eigenvalues under loose(seconds)
+    corr = np.clip(act @ act.T / act.shape[1], -1, 1)
+    lf = np.log(flux + 1e-3)
+    d = ((1 - corr) / float(s["layer_corr_scale"])) ** 2 + ((harm[:, None] - harm[None]) / 0.35) ** 2 \
+        + ((cent[:, None] - cent[None]) / 3.0) ** 2 + ((pan[:, None] - pan[None]) / 0.5) ** 2 \
+        + ((lf[:, None] - lf[None]) / 1.5) ** 2
+    A = np.exp(-d)
+    np.fill_diagonal(A, 0)
+    w = np.sqrt(energy / energy.sum())
+    A = A * w[:, None] * w[None]
+    deg = A.sum(1) + 1e-12
+    vals, vecs = eigh(np.eye(k) - A / np.sqrt(deg[:, None] * deg[None]))
+    n = int(min(int(s["layer_max"]), max(1, int((vals < _loose(seconds, s)).sum()))))
+    lab = np.zeros(k, dtype=int)
+    if n > 1:
+        U = vecs[:, :n] / (np.linalg.norm(vecs[:, :n], axis=1, keepdims=True) + 1e-12)
+        C = [U[int(np.argmax(energy))]]
+        for _ in range(1, n):
+            dist = np.min([((U - c) ** 2).sum(1) for c in C], 0)
+            C.append(U[int(np.argmax(dist * energy))])
+        C = np.array(C)
+        for _ in range(50):
+            lab = np.argmin(((U[:, None] - C[None]) ** 2).sum(2), 1)
+            C = np.array([U[lab == j].mean(0) if np.any(lab == j) else C[j] for j in range(n)])
+    # tidy: a layer under layer_min_share of the parts' energy joins the one it moves with most; two
+    # layers moving alike (corr > layer_merge_corr) are one
+    min_share, merge = float(s["layer_min_share"]), float(s["layer_merge_corr"])
+    while True:
+        ids = sorted(set(lab.tolist()))
+        if len(ids) <= 1:
+            lab = np.zeros(k, dtype=int)
+            break
+        share = {j: energy[lab == j].sum() / energy.sum() for j in ids}
+        env = {j: (act[lab == j] * energy[lab == j, None]).sum(0) for j in ids}
+        z = {j: (e - e.mean()) / (e.std() + 1e-9) for j, e in env.items()}
+        small = min(ids, key=lambda j: share[j])
+        best = max((float(z[a] @ z[b] / len(z[a])), a, b) for i, a in enumerate(ids) for b in ids[i + 1:])
+        if share[small] < min_share:
+            other = max((j for j in ids if j != small), key=lambda j: float(z[small] @ z[j]))
+            lab = np.where(lab == small, other, lab)
+        elif best[0] > merge:
+            lab = np.where(lab == best[2], best[1], lab)
+        else:
+            break
+    _, lab = np.unique(lab, return_inverse=True)
+    # a layer under layer_min_share of the sound as heard (after the masks) joins the one it follows most
+    while True:
+        n = int(lab.max()) + 1
+        Vg = np.stack([W[:, lab == j] @ H[lab == j] for j in range(n)])
+        masks = Vg ** 2 / ((Vg ** 2).sum(0, keepdims=True) + 1e-12)
+        heard = ((masks * V[None]) ** 2).sum((1, 2))
+        heard = heard / heard.sum()
+        small = int(np.argmin(heard))
+        if n == 1 or heard[small] >= min_share:
+            if full_f > top:   # above LAYER_TOP_HZ: each layer's mask as at its last bin under it
+                masks = np.concatenate([masks, np.repeat(masks[:, top - 1:top], full_f - top, axis=1)], axis=1)
+            return W, H, lab, masks
+        e = np.log((masks * V[None]).sum(1) + 1e-9)
+        e = (e - e.mean(1, keepdims=True)) / (e.std(1, keepdims=True) + 1e-9)
+        other = max((j for j in range(n) if j != small), key=lambda j: float(e[small] @ e[j]))
+        lab = np.where(lab == small, other, lab)
+        _, lab = np.unique(lab, return_inverse=True)
+
+
+def _layer_words(Wg: np.ndarray, Hg: np.ndarray, freqs: np.ndarray, fps: float) -> str:
+    """A layer in a few plain words: register (low / mid / high), kind (tonal / mixed / noisy), movement
+    (steady / moving / hits)."""
+    c = float((Wg * freqs).sum() / (Wg.sum() + 1e-12))
+    reg = "low" if c < 400 else "mid" if c < 2500 else "high"
+    flat = float(np.exp(np.mean(np.log(Wg + 1e-12))) / (Wg.mean() + 1e-12))
+    kind = "tonal" if flat < 0.15 else "noisy" if flat > 0.4 else "mixed"
+    env = _box(Hg[None], max(1, int(0.1 * fps)))[0]
+    cv = float(env.std() / (env.mean() + 1e-12))
+    peaky = float(np.percentile(env, 99) / (np.median(env) + 1e-12))
+    move = "hits" if peaky > 8 else "moving" if cv > 0.5 else "steady"
+    return f"{reg} {kind} {move}"
+
+
+def split_layers(x: np.ndarray, settings: Optional[Dict[str, Any]] = None, sr: float = 48000) -> List[Dict[str, Any]]:
+    """x (frames, channels) at the database's rate `sr`, taken apart as its level `layer` is, with its
+    settings: a list of {"index" (1: the largest), "name" (its words), "share" (of the energy), "y"},
+    largest first; they add up to x. Python's own: bachmcp.database's core (layers.cpp) does the same
+    without Python, and the two agree because both follow the database's settings.
+
+    layer_method nmf (the default): the sound's own content layers, as many as it has (1 to layer_max).
+    KL-NMF of the mono magnitude into layer_parts parts; the parts grouped by how they move together
+    (100 ms activations), how harmonic, their register, their place in stereo, how hit-like; spectral
+    clustering, the number of layers = the Laplacian's eigenvalues under 0.45 (3 s or less) .. 0.6 (30 s
+    or more); small or alike layers merged; Wiener masks on every channel's STFT.
+    layer_method hpss: harmonic, percussive and residual (librosa.decompose.hpss, margin layer_margin)."""
+    import librosa
+    s = {**NMF_DEFAULTS, **(settings or {})}
+    method = str(s.get("layer_method", "nmf"))
+    n_fft, hop = int(s.get("n_fft", 2048)), int(s.get("hop", 512))
+    x = np.asarray(x, dtype=np.float32)
+    x = x[:, None] if x.ndim == 1 else x
+    stft = lambda y: librosa.stft(y, n_fft=n_fft, hop_length=hop, pad_mode="constant")   # noqa: E731
+    S = stft(x.mean(axis=1))
+    Sc = np.stack([stft(x[:, c]) for c in range(x.shape[1])])
+    total = float((x.astype(np.float64) ** 2).sum()) + 1e-12
+    out: List[Dict[str, Any]] = []
+    if method == "hpss":
+        mh, mp = librosa.decompose.hpss(np.abs(S), kernel_size=int(s.get("hpss_kernel", 31)),
+                                        margin=float(s.get("layer_margin", 2.0)), mask=True)
+        h = np.stack([librosa.istft(Sc[c] * mh, hop_length=hop, length=len(x)) for c in range(x.shape[1])], 1)
+        p = np.stack([librosa.istft(Sc[c] * mp, hop_length=hop, length=len(x)) for c in range(x.shape[1])], 1)
+        made = (("harmonic", h), ("percussive", p), ("residual", x - h - p))
+        parts = sum(float((y.astype(np.float64) ** 2).sum()) for _, y in made) + 1e-30   # as the core: of the parts
+        for name, y in made:
+            out.append({"name": name, "share": float((y.astype(np.float64) ** 2).sum()) / parts, "y": y})
+        for i, l in enumerate(out):
+            l["index"] = i + 1
+        return out
+    if method != "nmf":
+        raise CorpusError(f"layer_method {method!r}: this bachmcp knows nmf and hpss")
+    fps = sr / hop
+    freqs = np.arange(n_fft // 2 + 1) * sr / n_fft
+    W, H, lab, masks = _nmf_groups(np.abs(S).astype(np.float64), Sc, freqs, len(x) / sr, fps, s)
+    freqs = freqs[:W.shape[0]]
+    for j in range(int(lab.max()) + 1):
+        y = np.stack([librosa.istft(Sc[c] * masks[j], hop_length=hop, length=len(x)) for c in range(x.shape[1])], 1)
+        Wg = (W[:, lab == j] * H[lab == j].sum(1)).sum(1)
+        Hg = (W[:, lab == j].sum(0)[:, None] * H[lab == j]).sum(0)
+        out.append({"name": _layer_words(Wg, Hg, freqs, fps), "share": float((y.astype(np.float64) ** 2).sum()) / total,
+                    "y": y.astype(np.float32)})
+    out.sort(key=lambda l: -l["share"])
+    for i, l in enumerate(out):
+        l["index"] = i + 1
+    return out
+
+
+def layer_rate(path: str, settings: Optional[Dict[str, Any]]) -> float:
+    """The rate a database analyses (and takes apart) this file at: its rate setting, or the file's own (0)."""
+    rate = float((settings or {}).get("rate", 48000) or 0)
+    if rate > 0:
+        return rate
+    import soundfile
+    return float(soundfile.info(_originals.get(os.path.abspath(path), path)).samplerate)
+
+
+def layers_of(path: str, settings: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """The layers of a whole file at the database's rate (split_layers), the last few kept in memory."""
+    real = _originals.get(os.path.abspath(path), path)
+    st = os.stat(real)
+    keys = ("rate", "n_fft", "hop", "hpss_kernel", "layer_margin", "layer_method") + tuple(NMF_DEFAULTS)
+    key = (os.path.abspath(real), st.st_size, st.st_mtime, tuple(str((settings or {}).get(k)) for k in keys))
+    if key not in _layer_cache:
+        rate = layer_rate(path, settings)
+        x = read_span(path, 0.0, 1e12, rate)
+        while len(_layer_cache) >= LAYER_CACHE:
+            _layer_cache.pop(next(iter(_layer_cache)))
+        _layer_cache[key] = split_layers(x, settings, rate)
+    return _layer_cache[key]
 
 
 def read_span(path: str, start_ms: float, end_ms: float, sr: float) -> np.ndarray:
@@ -166,8 +434,14 @@ class Corpus:
             raise CorpusError(f"no database at {path}")
         self.path = os.path.abspath(path)
         self.name = os.path.splitext(os.path.basename(self.path))[0]   # "freesound": what unit keys say
-        self.db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
+        # read-write with query_only, not mode=ro: a read-only connection leaves the -wal and -shm files
+        # behind (it can't remove them), a read-write one removes them when it is the last
+        self.db = sqlite3.connect(f"file:{self.path}?mode=rw", uri=True, check_same_thread=False)
+        self.db.execute("PRAGMA query_only = 1")
         self.db.row_factory = sqlite3.Row
+        # bachmcp.database's momentary sounds of this database (add_momentary), when Max has some: read
+        # as its own sounds, at negative ids (audio_momentary)
+        self._momentary = self._attach_momentary()
         self._clap = None          # the loaded CLAP (listen.Clap)
         self._texts: Dict[str, np.ndarray] = {}
         self._generic: Optional[np.ndarray] = None
@@ -181,12 +455,20 @@ class Corpus:
         meta = {r["key"]: r["value"] for r in self.db.execute("SELECT key, value FROM meta")}
         self.settings: Dict[str, Any] = json.loads(meta.get("settings", "{}"))
         self.dtype = "<f2" if meta.get("vectors") == "float16" else "<f4"
+        # What the database was analysed with tells what can be asked of it: its levels (from the units it
+        # has, so an older database with phases or grid still offers them), its models, how its layers
+        # were made. Nothing is assumed of the analysis: a database made in Max alone is read the same.
+        self.levels: List[str] = [l for l in LEVELS if self.db.execute(
+            "SELECT 1 FROM units WHERE level = ? LIMIT 1", (l,)).fetchone()] or ["file"]
         # Only the files whose clap part is the database's (core 0.5.0, table parts): while a new CLAP is
         # half done, the other files' vectors are the old model's, in another space.
         parts = self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'parts'").fetchone()
         self.clap_files = (" AND u.file IN (SELECT file FROM parts WHERE part = 'clap' AND fingerprint = "
                            "(SELECT value FROM meta WHERE key = 'part_clap'))") if parts and meta.get("part_clap") else ""
         self._embeddings = None    # (file ids, unit embeddings of the file units)
+        self._own = None           # (size, {level: (unit ids, file ids, vectors, mean)}): units' own embeddings (_unit_space)
+        self._own_row: Optional[Dict[int, tuple]] = None   # unit id -> (level, row) in _own
+        self._fallback: Dict[tuple, tuple] = {}   # levels -> (unit ids, file ids) of their units without their own
         self._rows: Dict[int, int] = {}   # file id -> its row in _embeddings
         self._raw: Dict[int, Optional[np.ndarray]] = {}   # file id -> its CLAP embedding as stored, normalised
         self._lists: Optional[tuple] = None   # the instance's use/exclude lists as they apply here (_listed)
@@ -200,10 +482,28 @@ class Corpus:
     def refresh(self) -> bool:
         """Read the database again if it was written since (new sounds analysed while the worker
         runs): True when it was. find() and corpus() call it, so a run always sees every sound."""
-        if self.db.execute("PRAGMA data_version").fetchone()[0] == self._version:
+        momentary = self._momentary_generation()
+        if momentary != self._momentary:
+            self._momentary = self._attach_momentary()
+        elif self.db.execute("PRAGMA data_version").fetchone()[0] == self._version:
             return False
         self._read()
         return True
+
+    def _attach_momentary(self) -> int:
+        """The momentary sounds attached as they are now (their generation; -1: none)."""
+        try:
+            import audio_momentary
+            return audio_momentary.attach(self.db, self.path)
+        except Exception:   # no shared memory to read: the database alone
+            return -1
+
+    def _momentary_generation(self) -> int:
+        try:
+            import audio_momentary
+            return audio_momentary.generation(self.path)
+        except Exception:
+            return -1
 
     # ── Reading ── #
 
@@ -294,6 +594,19 @@ class Corpus:
             args += a
         return clauses, args
 
+    def analysis(self) -> Dict[str, Any]:
+        """What this database offers, from its own analysis: {"levels", "layer_method" (None: no layers),
+        "clap", "tagger", "pitch" (model names, or None), "clap_levels", "core"}."""
+        s = self.settings
+        model = lambda k: None if str(s.get(k, "none")) == "none" else str(s.get(k))   # noqa: E731
+        core = self.db.execute("SELECT value FROM meta WHERE key = 'core'").fetchone()
+        return {"levels": list(self.levels),
+                "layer_method": str(s.get("layer_method", "hpss")) if "layer" in self.levels else None,
+                "clap": model("clap") if "clap" in self.columns else None,
+                "tagger": model("tagger") if "tags" in self.columns else None,
+                "pitch": model("pitch") if "pitch" in self.columns else None,
+                "clap_levels": list(s.get("clap_levels", ["file"])), "core": core[0] if core else None}
+
     def _allowed_files(self) -> Optional[np.ndarray]:
         """The ids of the files the instance's scope leaves in this database (None: every file): a search
         by words or a sound ranks only these, so that its best files are ones it may take."""
@@ -306,19 +619,36 @@ class Corpus:
             self._allowed = (key, np.array(ids, dtype=np.int64))
         return self._allowed[1]
 
-    def _where(self, level, where: Optional[Dict[str, Any]]) -> tuple:
+    def _where(self, level, where: Optional[Dict[str, Any]], by_file: bool = False) -> tuple:
+        """The search's SQL (on u, f) and its arguments. by_file: the search names its files (by words):
+        SQLite then reads them by file, not every unit of the level."""
         clauses, args = ["f.state = 'ok'"], []
         scope, scope_args = self._scope_sql()
         clauses += scope
         args += scope_args
         if level:
             levels = [level] if isinstance(level, str) else list(level)
-            bad = [l for l in levels if l not in LEVELS]
+            # "event" where the database has whole attacks instead (core 0.8.0 on): its attacks, so that
+            # recipes written for events go on working
+            levels = ["attack" if l == "event" and "event" not in self.levels and "attack" in self.levels else l
+                      for l in levels]
+            bad = [l for l in levels if l not in self.levels]
             if bad:
-                raise CorpusError(f"no level {', '.join(bad)} ({' '.join(LEVELS)})")
-            clauses.append(f"u.level IN ({', '.join('?' * len(levels))})")
+                raise CorpusError(f"no level {', '.join(bad)} in {self.name} (it has {' '.join(self.levels)})")
+            clauses.append(f"{'+' if by_file else ''}u.level IN ({', '.join('?' * len(levels))})")
             args += levels
-        for key, cond in (where or {}).items():
+        where = dict(where or {})
+        tag_min = float(where.pop("tag_min", TAG_MIN))
+        for key, cond in where.items():
+            if key == "tag" and "tags" in self.columns:
+                # the file's tagger labels (on its file unit), any of them scored tag_min or more: not only
+                # its top label, and for units of every level (only file units carry tags)
+                labels = [cond] if isinstance(cond, str) else [str(c) for c in cond]
+                clauses.append("EXISTS (SELECT 1 FROM units t, json_each(t.tags) j WHERE t.file = u.file AND "
+                               "t.level = 'file' AND t.tags IS NOT NULL AND json_extract(j.value, '$.label') IN "
+                               f"({', '.join('?' * len(labels))}) AND json_extract(j.value, '$.score') >= ?)")
+                args += labels + [tag_min]
+                continue
             if key == "path":
                 clauses.append(f"f.path{LIKE}")
                 args.append(f"%{_esc(str(cond))}%")
@@ -393,6 +723,15 @@ class Corpus:
             v = None if row is None else np.frombuffer(row[0], dtype=self.dtype).astype(np.float32)
             self._raw[file_id] = None if v is None else v / max(float(np.linalg.norm(v)), 1e-12)
         return self._raw[file_id]
+
+    def raw_own_vector(self, unit_id: int) -> Optional[np.ndarray]:
+        """A unit's own CLAP embedding as stored, normalised (None: it has none; a file's: raw_vector)."""
+        row = self.db.execute("SELECT u.clap FROM units u WHERE u.id = ? AND u.level != 'file' AND u.clap IS NOT NULL"
+                              + self.clap_files, (int(unit_id),)).fetchone() if "clap" in self.columns else None
+        if row is None:
+            return None
+        v = np.frombuffer(row[0], dtype=self.dtype).astype(np.float32)
+        return v / max(float(np.linalg.norm(v)), 1e-12)
 
     def clap(self):
         """The database's CLAP (listen.Clap), which gave its files their embeddings."""
@@ -492,6 +831,129 @@ class Corpus:
         e = e - mean
         return e / max(float(np.linalg.norm(e)), 1e-12)
 
+    def _unit_space(self, size: int) -> Dict[str, tuple]:
+        """{level: (unit ids, file ids, their own CLAP embeddings centred on the level's mean and normalised,
+        float16, the level's mean)} of the units other than files that have one (clap_levels: core 0.9.0
+        embeds sections and attacks too, before only layers); {} when none has. Centred per level: what all
+        attacks share (being short, being struck) is taken out of each, as the files' mean is of files."""
+        if self._own is None or self._own[0] != size:
+            levels: Dict[str, tuple] = {}
+            if "clap" in self.columns:
+                width = size * np.dtype(self.dtype).itemsize
+                rows: Dict[str, tuple] = {}
+                for uid, fid, level, blob in self.db.execute(
+                        "SELECT u.id, u.file, u.level, u.clap FROM units u JOIN files f ON f.id = u.file WHERE "
+                        "u.level != 'file' AND u.clap IS NOT NULL AND f.state = 'ok'" + self.clap_files):
+                    if len(blob) == width:
+                        r = rows.setdefault(level, ([], [], []))
+                        r[0].append(uid)
+                        r[1].append(fid)
+                        r[2].append(blob)
+                for level, (ids, files, blobs) in rows.items():
+                    raw = np.frombuffer(b"".join(blobs), dtype=self.dtype).reshape(len(ids), size)
+                    mean = np.zeros(size, dtype=np.float64)
+                    for at in range(0, len(raw), OWN_CHUNK):
+                        mean += raw[at:at + OWN_CHUNK].astype(np.float64).sum(axis=0)
+                    mean = (mean / len(raw)).astype(np.float32)
+                    out = np.empty((len(raw), size), dtype=np.float16)
+                    for at in range(0, len(raw), OWN_CHUNK):
+                        c = raw[at:at + OWN_CHUNK].astype(np.float32) - mean
+                        out[at:at + OWN_CHUNK] = c / np.maximum(np.linalg.norm(c, axis=1, keepdims=True), 1e-12)
+                    levels[level] = (np.array(ids, dtype=np.int64), np.array(files, dtype=np.int64), out, mean)
+            self._own, self._own_row = (size, levels), None
+        return self._own[1]
+
+    def own_vector(self, unit_id: int) -> Optional[np.ndarray]:
+        """A unit's own CLAP embedding, centred on its level's mean and normalised (as the search compares
+        them), or None: a file, a unit too short for one, a database not analysed with its level."""
+        size = self._embedding_size()
+        if not size:
+            return None
+        space = self._unit_space(size)
+        if self._own_row is None:
+            self._own_row = {int(i): (level, k) for level, (ids, _, _, _) in space.items() for k, i in enumerate(ids)}
+        at = self._own_row.get(int(unit_id))
+        return None if at is None else space[at[0]][2][at[1]].astype(np.float32)
+
+    def _levels_of(self, level) -> List[str]:
+        """The levels a search names (None: every one the database has), "event" read as "attack" as _where does."""
+        levels = list(self.levels) if not level else ([level] if isinstance(level, str) else list(level))
+        return ["attack" if l == "event" and "event" not in self.levels and "attack" in self.levels else l for l in levels]
+
+    def _units_like(self, text, sound, level, terms: Sequence[str]) -> Optional[tuple]:
+        """(unit ids, scores), best first, of every unit of the levels asked for, each by its own CLAP
+        embedding where it has one (_unit_space) and by its file's match where it has none (files, units
+        too short, a level not embedded): the search by words or a sound at the units themselves, not only
+        at their files. The negative prompt, the tagger's labels and the scope as files_like. None: no unit
+        of these levels has its own embedding (the search goes by files, as before core 0.9.0)."""
+        given = [e for e in (None if text is None or isinstance(text, str) else text, sound) if e is not None]
+        size = len(self.text_embedding(text)) if isinstance(text, str) else len(given[0]) if given else 0
+        if not size:
+            return None
+        levels = [l for l in self._levels_of(level) if l in self.levels]
+        space = self._unit_space(size)
+        own = [l for l in levels if l in space]
+        if not own:
+            return None
+        files = dict(self.files_like(text, 1 << 30, sound=sound, avoid=terms))
+        if not files:
+            return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float32)
+        file_ids = np.fromiter(files, dtype=np.int64, count=len(files))
+        file_score = np.fromiter(files.values(), dtype=np.float32, count=len(files))
+        order = np.argsort(file_ids)
+        file_ids, file_score = file_ids[order], file_score[order]
+        # the files' own additions, by file: the tagger (boost and penalty)
+        extra = self.tag_boost(file_ids, text) - self.tag_penalty(file_ids, terms)
+        words = self._words(text) if isinstance(text, str) else None
+        negatives = [self._words(t) for t in terms]
+        ids_out, scores_out = [], []
+        for l in own:
+            ids, fids, M, mean = space[l]
+            q = np.zeros(size, dtype=np.float32) if words is None else words.copy()
+            for e in given:
+                a = np.asarray(e, dtype=np.float32) - mean
+                q += a / max(float(np.linalg.norm(a)), 1e-12)
+            q /= max(float(np.linalg.norm(q)), 1e-12)
+            at = np.searchsorted(file_ids, fids)
+            known = (at < len(file_ids)) & (file_ids[np.minimum(at, len(file_ids) - 1)] == fids)   # in scope
+            score = np.full(len(ids), -np.inf, dtype=np.float32)
+            for a in range(0, len(ids), OWN_CHUNK):
+                chunk = M[a:a + OWN_CHUNK].astype(np.float32)
+                v = chunk @ q
+                if negatives:
+                    v -= NEGATIVE_WEIGHT * np.maximum(0.0, np.max(np.stack([chunk @ n for n in negatives]), axis=0))
+                score[a:a + OWN_CHUNK] = v
+            score = np.where(known, score + extra[np.minimum(at, len(file_ids) - 1)], -np.inf)
+            ids_out.append(ids)
+            scores_out.append(score)
+        # the units with none of their own: their file's match
+        rest_ids, rest_files = self._without_own(tuple(levels), space)
+        at = np.searchsorted(file_ids, rest_files)
+        known = (at < len(file_ids)) & (file_ids[np.minimum(at, len(file_ids) - 1)] == rest_files)
+        ids_out.append(rest_ids[known])
+        scores_out.append(file_score[at[known]])
+        ids, scores = np.concatenate(ids_out), np.concatenate(scores_out)
+        keep = np.isfinite(scores)
+        ids, scores = ids[keep], scores[keep]
+        best = np.argsort(-scores, kind="stable")
+        return ids[best], scores[best]
+
+    def _without_own(self, levels: tuple, space: Dict[str, tuple]) -> tuple:
+        """(unit ids, file ids) of the units of these levels that have no embedding in `space`."""
+        if levels not in self._fallback:
+            rows = self.db.execute(f"SELECT u.id, u.file FROM units u WHERE u.level IN ({', '.join('?' * len(levels))})",
+                                   list(levels)).fetchall()
+            ids = np.fromiter((r[0] for r in rows), dtype=np.int64, count=len(rows))
+            files = np.fromiter((r[1] for r in rows), dtype=np.int64, count=len(rows))
+            embedded = [space[l][0] for l in levels if l in space]
+            if embedded:
+                keep = ~np.isin(ids, np.concatenate(embedded))
+                ids, files = ids[keep], files[keep]
+            if len(self._fallback) > 8:
+                self._fallback.clear()
+            self._fallback[levels] = (ids, files)
+        return self._fallback[levels]
+
     def _words(self, text: str) -> np.ndarray:
         """The words' embedding without what all words said of a sound share (GENERIC's mean)."""
         if self._generic is None:
@@ -537,8 +999,12 @@ class Corpus:
         """What the negative prompt takes off each file's score by the tagger: NEGATIVE_TAG_WEIGHT times the
         highest score of a label a term names (measured 2026-11-28 at 0.5: the files tagged so leave the
         top at about 5% of the match to the words)."""
-        out = np.zeros(len(file_ids), dtype=np.float32)
         labels = self.term_labels(terms) if terms else []
+        return NEGATIVE_TAG_WEIGHT * self._label_scores(file_ids, labels)
+
+    def _label_scores(self, file_ids: Sequence[int], labels: Sequence[str]) -> np.ndarray:
+        """Each file's highest tagger score among these labels (0 where it carries none of them)."""
+        out = np.zeros(len(file_ids), dtype=np.float32)
         if not labels:
             return out
         if getattr(self, "_tag_rows", None) is None:
@@ -551,7 +1017,37 @@ class Corpus:
         for i, f in enumerate(file_ids):
             row = self._tag_rows.get(int(f), {})
             out[i] = max(row.get(l, 0.0) for l in labels)
-        return NEGATIVE_TAG_WEIGHT * out
+        return out
+
+    def text_labels(self, text: str) -> List[str]:
+        """The tagger's labels the words of a search name: a label (or one of its comma-separated names)
+        written in the text as a word or phrase, plural or singular ("raindrops" names Raindrop, "a bell"
+        Bell), or a LABEL_ALIASES word."""
+        words = re.findall(r"[a-z]+", str(text).lower())
+        forms = set(words) | {w[:-1] for w in words if w.endswith("s") and len(w) > 3}
+        joined = " " + " ".join(words) + " "
+        out: List[str] = []
+        for low, label in self.labels().items():
+            for name in (n.strip() for n in low.split(",")):
+                if not name:
+                    continue
+                if (" " in name and f" {name} " in joined) or (" " not in name and name in forms):
+                    out.append(label)
+                    break
+        known = self.labels()
+        for w in words:
+            for alias in [LABEL_ALIASES.get(w, "")] + list(TEXT_LABEL_ALIASES.get(w, ())):
+                if alias and alias.lower() in known and known[alias.lower()] not in out:
+                    out.append(known[alias.lower()])
+        return out
+
+    def tag_boost(self, file_ids: Sequence[int], text) -> np.ndarray:
+        """What the tagger adds to each file's match to the words: TEXT_TAG_WEIGHT times its highest score
+        among the labels the words name (text_labels). CLAP's own match is flat (a metal strike and a broken
+        cable within a few hundredths); the tagger tells them apart."""
+        if not isinstance(text, str) or not text:
+            return np.zeros(len(file_ids), dtype=np.float32)
+        return TEXT_TAG_WEIGHT * self._label_scores(file_ids, self.text_labels(text))
 
     def files_like(self, text, limit: int = 200, sound=None, avoid: Sequence[str] = (), scoped: bool = True) -> List[tuple]:
         """[(file id, similarity), ...]: the files that sound most like the words (or like an embedding
@@ -572,7 +1068,7 @@ class Corpus:
             a = np.asarray(e, dtype=np.float32) - mean
             query += a / max(float(np.linalg.norm(a)), 1e-12)
         query /= max(float(np.linalg.norm(query)), 1e-12)
-        sims = matrix @ query - self.penalty(matrix, avoid) - self.tag_penalty(ids, avoid)
+        sims = matrix @ query - self.penalty(matrix, avoid) - self.tag_penalty(ids, avoid) + self.tag_boost(ids, text)
         allowed = self._allowed_files() if scoped else None
         if allowed is not None:
             sims = np.where(np.isin(ids, allowed), sims, -np.inf)
@@ -589,18 +1085,29 @@ class Corpus:
         Every search looks at every unit that matches (near, random: the whole database, not a part)."""
         self.refresh()
         terms = negative() + _terms(avoid)
-        clause, args = self._where(level, where)
         limit, per_file = int(limit), (int(per_file) if per_file else None)
 
         similarity: Dict[int, float] = {}
         sound = self.sound_embedding(like, sr) if like is not None else None
         words = text if text is not None and (not isinstance(text, str) or text) else None
+        if (words is not None or sound is not None) and not near and not order and limit > 0:
+            # by the units' own embeddings where the database has them: every unit of the levels asked for
+            ranked = self._units_like(words, sound, level, terms)
+            if ranked is not None:
+                clause, args = self._where(level, where, by_file=True)
+                named = [k for k in (where or {}) if k in self.columns]
+                chosen, score = self._ranked(clause, args, ranked, limit, per_file)
+                units = self._units(chosen, self._fields(fields, named))
+                for u in units:
+                    u.similarity = score[u.id]
+                return units
         if words is not None or sound is not None:   # the best files among those the scope leaves
             similarity = dict(self.files_like(words, text_files, sound=sound, avoid=terms))
             if not similarity:
                 return []
         if limit <= 0:
             return []
+        clause, args = self._where(level, where, by_file=bool(similarity))
         files_in = f" AND u.file IN ({', '.join(str(i) for i in similarity)})" if similarity else ""
         named = [k for k in (where or {}) if k in self.columns]
         base = f"FROM units u JOIN files f ON f.id = u.file WHERE {clause}{files_in}"
@@ -713,10 +1220,40 @@ class Corpus:
                     taken.append(i)
                     if len(taken) >= limit:
                         return taken
+                rate = len(taken) / drawn   # matches so rare that drawing would take longer than reading them
+                if not rate or (limit - len(taken)) / rate > RANDOM_DRAWS - drawn:
+                    break
                 batch *= 4
         rows = self.db.execute(f"SELECT u.id, u.file FROM units u JOIN files f ON f.id = u.file WHERE {clause}",
                                list(args)).fetchall()
         return [rows[i][0] for i in _spread(rng.permutation(len(rows)), lambda i: rows[i][1], limit, per_file)]
+
+    def _ranked(self, clause: str, args: Sequence[Any], ranked: tuple, limit: int,
+                per_file: Optional[int]) -> tuple:
+        """([unit id, ...], {unit id: score}): the ranked units (_units_like) the clause matches, best first,
+        at most per_file of a file, read a few at a time until there are `limit`."""
+        ids, scores = ranked
+        taken: List[int] = []
+        score: Dict[int, float] = {}
+        count: Dict[int, int] = {}
+        at, step = 0, max(64, 4 * limit)
+        while at < len(ids) and len(taken) < limit:
+            chunk = ids[at:at + step].tolist()
+            rank = {u: at + i for i, u in enumerate(chunk)}
+            at, step = at + step, min(step * 4, 20000)
+            rows = self.db.execute(
+                "SELECT u.id, u.file FROM json_each(?) AS pick CROSS JOIN units u ON u.id = pick.value "
+                f"JOIN files f ON f.id = u.file WHERE {clause}", [json.dumps(chunk), *args]).fetchall()
+            rows.sort(key=lambda r: rank[r[0]])
+            for i, f in rows:
+                if per_file and count.get(f, 0) >= per_file:
+                    continue
+                count[f] = count.get(f, 0) + 1
+                taken.append(i)
+                score[i] = float(scores[rank[i]])
+                if len(taken) >= limit:
+                    break
+        return taken, score
 
     def _by_similarity(self, clause: str, args: Sequence[Any], similarity: Dict[int, float], limit: int,
                        per_file: Optional[int]) -> List[int]:
@@ -784,6 +1321,13 @@ _KEY = re.compile(r"^[^/:]+:\d+$")   # "freesound:12": a unit of another databas
 _negative: List[str] = []   # the instance's negative prompt, its terms
 NEGATIVE_WEIGHT = 1.0       # score - this x the match to the nearest negative term (measured 2026-11-28: 0.5 too weak)
 NEGATIVE_TAG_WEIGHT = 0.5   # score - this x the tagger's score of a label a negative term names (Corpus.tag_penalty)
+TEXT_TAG_WEIGHT = 0.25      # score + this x the tagger's score of a label the search's words name (Corpus.tag_boost)
+# words of a search that name no tagger label themselves, and the labels that hear them (search only: a
+# negative term never takes these)
+TEXT_LABEL_ALIASES = {"metal": ("Clang", "Ding"), "metallic": ("Clang", "Ding"), "steel": ("Clang", "Ding"),
+                      "iron": ("Clang", "Ding"), "brass": ("Clang", "Gong"), "drops": ("Drip",), "dripping": ("Drip",),
+                      "droplets": ("Drip", "Raindrop"), "wooden": ("Wood", "Wood block"), "knock": ("Knock",)}
+TAG_MIN = 0.4               # where {"tag": ...}: a file carries the label when the tagger gives it this much (where "tag_min")
 LABEL_ALIASES = {"delay": "Echo", "echoes": "Echo", "reverb": "Reverberation", "voice": "Speech", "voices": "Speech",
                  "talking": "Speech", "talk": "Speech", "drums": "Drum kit", "song": "Music", "songs": "Music",
                  "singer": "Singing", "barking": "Bark", "traffic": "Traffic noise, roadway noise",
@@ -940,8 +1484,9 @@ def freesound_info(unit_or_path: Any) -> Dict[str, Any]:
     store = os.path.join(_playground_folder(), "freesound", "search.db")
     if not m or "freesound" not in str(path) or not os.path.isfile(store):
         return {}
-    db = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
+    db = sqlite3.connect(f"file:{store}?mode=rw", uri=True)   # not mode=ro: see Corpus.__init__
     try:
+        db.execute("PRAGMA query_only = 1")
         row = db.execute("SELECT id, name, username, license, url, original_path FROM sounds WHERE id = ?",
                          (int(m.group(1)),)).fetchone()
     finally:
@@ -999,14 +1544,31 @@ def corpora(names: Optional[Sequence[str]] = None) -> List[Corpus]:
         paths = [p for p in (_primary_path(), freesound_path()) if p and os.path.isfile(p)]
     first = _primary_path()
     paths = sorted(dict.fromkeys(paths), key=lambda p: p != first)
+    refs: List[Corpus] = []
     if names:
-        wanted = {str(n).lower().removesuffix(".db") for n in ([names] if isinstance(names, str) else names)}
+        named = [str(n) for n in ([names] if isinstance(names, str) else names)]
+        refs = _reference_corpora(named)   # a buffer_reference of the patch: its analysis (audio_reference)
+        taken = {c.name.lower() for c in refs}
+        wanted = {n.lower().removesuffix(".db") for n in named} - taken
         paths = [p for p in paths if (p == first and "database" in wanted)
                  or os.path.splitext(os.path.basename(p))[0].lower() in wanted]
-        if not paths:
+        if wanted and not paths:
+            import audio_reference
+            known = audio_reference.names()
             raise CorpusError(f"from {', '.join(sorted(wanted))}: none of this instance's databases "
-                              f"({', '.join(os.path.basename(p) for p in sorted(_scope or [first]) if p) or 'none'})")
-    return [corpus(p) for p in paths]
+                              f"({', '.join(os.path.basename(p) for p in sorted(_scope or [first]) if p) or 'none'})"
+                              + (f" or references ({', '.join(known)})" if known else ""))
+    return [corpus(p) for p in paths] + refs
+
+
+def _reference_corpora(named: Sequence[str]) -> List[Corpus]:
+    """The analyses of the named references of the patch (audio_reference), in the order named."""
+    try:
+        import audio_reference
+    except ImportError:
+        return []
+    known = set(audio_reference.names())
+    return [audio_reference.reference(n).corpus() for n in named if n in known]
 
 
 def unit(key: Union[int, str], fields: Union[str, Sequence[str], None] = None) -> Unit:
@@ -1020,6 +1582,9 @@ def unit(key: Union[int, str], fields: Union[str, Sequence[str], None] = None) -
         for c in known + [c for c in _open.values() if c not in known and (_scope is None or c.path in _scope)]:
             if c.name == name:
                 return c.unit(int(i), fields)
+        refs = _reference_corpora([name])
+        if refs:
+            return refs[0].unit(int(i), fields)
         raise CorpusError(f"unit {key}: no database {name} among this instance's sources")
     try:
         return corpus().unit(int(float(key)), fields)
@@ -1032,6 +1597,54 @@ def _ref_mean(ref: Corpus, size: int) -> Optional[np.ndarray]:
         return ref._space(size)[2]
     except CorpusError:
         return None
+
+
+def _ref_level_mean(ref: Corpus, level: str, size: int) -> Optional[np.ndarray]:
+    """The mean a unit of this level is centred on in ref's space: ref's own units of the level, else its files."""
+    try:
+        space = ref._unit_space(size)
+    except CorpusError:
+        space = {}
+    return space[level][3] if level in space else _ref_mean(ref, size)
+
+
+def _vector_in(u: Unit, ref: Corpus) -> Optional[np.ndarray]:
+    """A unit's CLAP embedding in ref's centred space: its own where it has one, else its file's."""
+    c = u.corpus
+    if c is ref:
+        own = c.own_vector(u.id) if u.level != "file" else None
+        return own if own is not None else c.vectors([u.file]).get(int(u.file))
+    if not _same_clap(c, ref):
+        return None
+    raw = c.raw_own_vector(u.id) if u.level != "file" else None
+    level = u.level if raw is not None else "file"
+    raw = raw if raw is not None else c.raw_vector(u.file)
+    if raw is None:
+        return None
+    mean = _ref_level_mean(ref, level, len(raw)) if level != "file" else _ref_mean(ref, len(raw))
+    if mean is None or len(mean) != len(raw):
+        return None
+    e = raw - mean
+    return e / max(float(np.linalg.norm(e)), 1e-12)
+
+
+def own_vectors(units: Sequence[Unit], ref: Optional[Corpus] = None) -> Dict[Any, np.ndarray]:
+    """{unit key: its CLAP embedding, centred and normalised}: each unit's own where it has one (a section, an
+    attack, a layer of a database analysed with them: clap_levels), else its file's, across databases in
+    one space (ref: the instance's own, else the first unit's). 1 - a @ b: how far apart two units sound."""
+    if not units:
+        return {}
+    first = _primary_path()
+    ref = ref or next((u.corpus for u in units if u.corpus.path == first), units[0].corpus)
+    out: Dict[Any, np.ndarray] = {}
+    for u in units:
+        try:
+            v = _vector_in(u, ref)
+        except CorpusError:
+            v = None
+        if v is not None:
+            out[u.key] = v
+    return out
 
 
 def _same_clap(a: Corpus, b: Corpus) -> bool:
@@ -1094,12 +1707,11 @@ def find_all(sources: Sequence[Corpus], **query: Any) -> List[Unit]:
             terms = negative() + _terms(query.get("avoid"))
             for u in merged:
                 if u.corpus is not ref:
-                    raw = u.corpus.raw_vector(u.file) if _same_clap(u.corpus, ref) else None
-                    if raw is not None and len(raw) == len(mean):
-                        e = raw - mean
-                        e = e / max(float(np.linalg.norm(e)), 1e-12)
+                    e = _vector_in(u, ref)   # its own embedding where it has one, else its file's
+                    if e is not None and len(e) == len(words):
                         u.similarity = float(e @ words - ref.penalty(e[None, :], terms)[0]
-                                             - u.corpus.tag_penalty([u.file], terms)[0])
+                                             - u.corpus.tag_penalty([u.file], terms)[0]
+                                             + u.corpus.tag_boost([u.file], text)[0])
                     else:
                         u.similarity = None
             compared = True
@@ -1133,4 +1745,4 @@ def apart(vectors: Sequence[np.ndarray]) -> float:
     return float((n * n - n - (sims.sum() - np.trace(sims))) / (n * n - n))
 
 
-__all__ = ["negative", "NEGATIVE_WEIGHT", "NEGATIVE_TAG_WEIGHT", "LABEL_ALIASES", "corpus", "corpora", "unit", "find_all", "unit_vectors", "freesound", "freesound_info", "freesound_path", "FREESOUND_DB", "set_originals", "Corpus", "Unit", "CorpusError", "read_span", "database_path", "set_scope", "LEVELS", "apart"]
+__all__ = ["own_vectors", "negative", "NEGATIVE_WEIGHT", "NEGATIVE_TAG_WEIGHT", "LABEL_ALIASES", "corpus", "corpora", "unit", "find_all", "unit_vectors", "freesound", "freesound_info", "freesound_path", "FREESOUND_DB", "set_originals", "Corpus", "Unit", "CorpusError", "read_span", "database_path", "set_scope", "LEVELS", "apart", "split_layers", "layers_of", "LAYER_KINDS"]

@@ -7,6 +7,7 @@ object: what Python adds, [bachmcp.database] and audio_corpus read.
     database_core.reanalyse(db, minutes=60)   # the stale parts, for an hour at most (the rest stays stale)
     database_core.remove(db, [path, ...])
     database_core.call({"op": "info", "db": db})
+    database_core.layers(path, db)            # the core's layers of a sound (to compare with audio_corpus's)
 
 The core loads its ONNX core (CLAP, CED, PENN) from bachmcp.onnxb~.mxo beside it, as in Max. One
 writer at a time per .db: SQLite waits (5 s) while [bachmcp.database] writes the same file.
@@ -122,7 +123,56 @@ def embed(text: Optional[str] = None, file: Optional[str] = None, clap: str = "l
     return call(request, isolated)["embedding"]
 
 
-__all__ = ["call", "add", "reanalyse", "remove", "embed", "CoreError", "CORE"]
+def layers(path: str, db: Optional[str] = None, settings: Optional[Dict[str, Any]] = None, gate: bool = False,
+           out: Optional[str] = None, isolated: bool = True) -> Dict[str, Any]:
+    """The sound at `path` taken apart by bachmcp.database's core, as its level `layer` is (layers.cpp),
+    with db's analysis settings (and `settings` over them), at the analysis rate. Not needed to read a
+    database (audio_corpus.split_layers does the same in Python); for comparing the two. gate: kept only
+    as the database would keep them. Answers {"kept", "why", "rate", "layers": [{"index", "name", "share",
+    "file"}]}. The wavs are kept in a cache (by the file, its date and size, and the settings)."""
+    import hashlib
+    import tempfile
+    path = os.path.abspath(path)
+    st = os.stat(path)
+    fingerprint = ""
+    if db:
+        import sqlite3
+        try:
+            # read-write with query_only, not mode=ro: a read-only connection leaves the -wal and -shm
+            # files behind (it can't remove them), a read-write one removes them when it is the last
+            c = sqlite3.connect(f"file:{os.path.abspath(db)}?mode=rw", uri=True)
+            try:
+                c.execute("PRAGMA query_only = 1")
+                row = c.execute("SELECT value FROM meta WHERE key = 'part_base'").fetchone()
+                fingerprint = row[0] if row else ""
+            finally:
+                c.close()
+        except sqlite3.Error:
+            pass
+    key = hashlib.sha1(json.dumps([path, st.st_size, st.st_mtime, fingerprint, db and os.path.abspath(db),
+                                   settings, gate], sort_keys=True).encode()).hexdigest()[:20]
+    out = out or os.path.join(tempfile.gettempdir(), "bachmcp-layers", key)
+    done = os.path.join(out, "answer.json")
+    if os.path.isfile(done):
+        try:
+            answer = json.load(open(done))
+            if all(os.path.isfile(l["file"]) for l in answer.get("layers", [])):
+                return answer
+        except (OSError, ValueError):
+            pass
+    os.makedirs(out, exist_ok=True)
+    request: Dict[str, Any] = {"op": "layers", "file": path, "out": out, "gate": gate}
+    if db:
+        request["db"] = os.path.abspath(db)
+    if settings:
+        request["settings"] = settings
+    answer = call(request, isolated)
+    with open(done, "w") as f:
+        json.dump(answer, f)
+    return answer
+
+
+__all__ = ["call", "add", "reanalyse", "remove", "embed", "layers", "CoreError", "CORE"]
 
 
 if __name__ == "__main__":   # the child of call(isolated=True): one request on stdin, its answer on stdout

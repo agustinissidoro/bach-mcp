@@ -64,6 +64,10 @@ A request:  {"listen": <as run, with "goal" and "models">}   the listen test: th
                         .2 .., when they are the batch's (the same variety); "members": one answer each.
                         Refused ("stale") when the file is not the code that was listened to.
 
+A request:  {"references": {"names": [...], "scope": ...}}   the prompt's REFERENCES block: each
+            buffer_reference (audio_reference) in a few lines, analysed first where it changed
+An answer:  {"ok": true, "text": ...}
+
 A description is kept for each memory and serial: the same sound is analysed once; only its
 CLAP similarity to a new goal is computed again (from the kept embedding).
 
@@ -161,20 +165,26 @@ _made: Dict[str, Any] = {}   # the manifest of the last result that had one
 
 
 def uses_corpus(path: str) -> bool:
-    """Whether the file reads the sound database: it then makes sound with no source at all."""
+    """Whether the file reads the sound database (or a reference): it then makes sound with no source at all."""
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
-        return "audio_corpus" in text or ".material(" in text   # audio_compose.material reads it too
+        return ("audio_corpus" in text or ".material(" in text   # audio_compose.material reads it too
+                or "audio_reference" in text)                    # a reference is sound from elsewhere too
     except OSError:
         return False
+
+
+_result: Dict[str, Any] = {}   # the last run's Canvas or Sound, as process returned it
 
 
 def output(result: Any, sr: float) -> Tuple[np.ndarray, float, List[str]]:
     """What process returned as (frames, channels) float32 and its rate, with warnings.
     Raises ProcessError when it is not samples."""
     _made.clear()
+    _result.clear()
     if type(result).__name__ in ("Canvas", "Sound") and type(result).__module__ == "audio_compose":
+        _result["made"] = result   # the listen test measures a Canvas's layers
         import audio_compose
         samples = result.render() if isinstance(result, audio_compose.Canvas) else result.samples
         if isinstance(result, audio_compose.Canvas) and not result.placed:
@@ -229,6 +239,8 @@ def start_chances(p: Dict[str, Any]) -> None:
 
 def call(fn: Callable[..., Any], path: str, x: np.ndarray, sr: float, p: Dict[str, Any]) -> Any:
     start_chances(p)
+    if "audio_compose" in sys.modules:   # each run takes its roles' units from the first again
+        sys.modules["audio_compose"].start_run()
     try:
         return fn(x, sr, dict(p))
     except ProcessError:
@@ -284,9 +296,13 @@ def set_materials(request: Dict[str, Any]) -> None:
     roles = request.get("materials")
     if roles is None:
         roles = _recipe_json(request["file"]).get("materials") or {}
-    if roles or "audio_compose" in sys.modules:
+    layers = request.get("layers")
+    if layers is None:
+        layers = _recipe_json(request["file"]).get("layers") or {}
+    if roles or layers or "audio_compose" in sys.modules:
         import audio_compose
         audio_compose.set_materials(roles, request.get("pins"))
+        audio_compose.set_layers(layers)
 
 
 def set_batch(request: Dict[str, Any]) -> None:
@@ -314,6 +330,9 @@ def set_scope(request: Dict[str, Any]) -> None:
     if "scope" in request:
         import audio_corpus
         audio_corpus.set_scope(request["scope"])
+        if "audio_compose" in sys.modules or (request["scope"] or {}).get("become") is False:
+            import audio_compose
+            audio_compose.set_become((request["scope"] or {}).get("become", True))
 
 
 def _process(request: Dict[str, Any], x: np.ndarray, sr: float,
@@ -334,6 +353,15 @@ def _process(request: Dict[str, Any], x: np.ndarray, sr: float,
         p["variation"] = int(request["variation"])
     if variation is not None:
         p["variation"] = variation
+    option = int(request.get("option") or 1)
+    if option > 1 and not request.get("no_spread"):   # the recipe's spread: options differ by more than material
+        spread = request.get("spread")
+        if spread is None:
+            spread = _recipe_json(path).get("spread") or {}
+        if spread:
+            from bach_mcp.audio_processing import space
+            import audio_core
+            p.update(space.spread_values(spread, request.get("spec") or {}, p, option, audio_core.seeds(p)))
     y, out_sr, warnings = output(call(fn, path, x, sr, p), sr)
     millis = (time.perf_counter() - start) * 1000.0
     if len(x) == 0 and not uses_corpus(path):
@@ -383,16 +411,27 @@ def _write(target: str, results: List[Tuple[np.ndarray, float]]) -> None:
         poly = PShmBuffer(target)
     except NoShmBuffer:
         poly = PShmBuffer.create(target)
+    told = False   # the Max object hears the index once per change: told already, no second touch
     while len(poly) > len(results):
         poly.pop()
+        told = True
     for n, (y, sr) in enumerate(results, 1):
         if n > len(poly):
             poly.append(y, sr=sr)
+            told = True
         else:
-            member = poly[n]
-            member.write(y, sr=sr)
-            member.close()
-    poly.touch()
+            _rewrite(poly, n, y, sr)
+            told = False
+    if not told:
+        poly.touch()
+
+
+def _rewrite(poly: PShmBuffer, n: int, y: np.ndarray, sr: float) -> None:
+    """New samples into member n without telling the index (poly[n].write would, and the caller then
+    touches it again: Max wrote each member twice, "python written" twice)."""
+    member = ShmBuffer(poly.member(n))
+    member.write(y, sr=sr)
+    member.close()
 
 
 def run_variations(request: Dict[str, Any]) -> Dict[str, Any]:
@@ -430,15 +469,17 @@ def _write_member(target: str, n: int, y: np.ndarray, sr: float, size: int = 0) 
         poly = PShmBuffer.create(target)
     while len(poly) < n - 1:   # members are numbered without gaps
         poly.append(np.zeros((1, y.shape[1]), dtype=np.float32), sr=sr)
+    told = False
     if n > len(poly):
-        poly.append(y, sr=sr)
+        poly.append(y, sr=sr)   # tells the index
+        told = True
     else:
-        member = poly[n]
-        member.write(y, sr=sr)
-        member.close()
+        _rewrite(poly, n, y, sr)
     while size and len(poly) > max(size, n):
-        poly.pop()
-    poly.touch()
+        poly.pop()              # tells the index
+        told = True
+    if not told:
+        poly.touch()
 
 
 def run(request: Dict[str, Any]) -> Dict[str, Any]:
@@ -534,6 +575,22 @@ def listen(request: Dict[str, Any]) -> Dict[str, Any]:
     ran = _ran(y, out_sr, warnings, millis, manifest)
     if checked:
         ran["checked"] = checked
+    made = _result.get("made")
+    try:   # how each role's units were chosen (before the other measures run the code again)
+        mod = sys.modules.get("audio_compose")
+        said = mod.selection_line() if mod is not None and hasattr(mod, "selection_line") else ""
+        if said:
+            ran["selection_line"] = said
+    except Exception as exc:  # noqa: BLE001
+        ran["selection_line"] = f"Selection: not said ({_why(exc)})."
+    try:   # each layer alone (before the other measures run the code again)
+        from bach_mcp.audio_processing import layers as layer_report
+        declared = request.get("layers")
+        if declared is None:
+            declared = _recipe_json(request["file"]).get("layers") or {}
+        ran["layers_line"] = layer_report.report(made, y, out_sr, declared)["line"]
+    except Exception as exc:  # noqa: BLE001
+        ran["layers_line"] = f"Layers: not measured (the measure failed: {_why(exc)})."
     # The code ran: from here on a failure is the measures', said as not measured, never a refusal.
     found = None
     if request.get("check_materials", True):
@@ -1095,6 +1152,14 @@ def describe(request: Dict[str, Any]) -> Dict[str, Any]:
     return _with_goal(kept[1], request.get("goal") or "", models)
 
 
+def references(request: Dict[str, Any]) -> Dict[str, Any]:
+    """The REFERENCES block of a prompt: each buffer_reference named, in a few lines (audio_reference.summaries);
+    a reference analysed for the first time, or changed, is analysed now (only what changed)."""
+    set_scope(request)
+    import audio_reference
+    return {"ok": True, "text": audio_reference.summaries(request.get("names"))}
+
+
 def test_sound(sr: float = TEST_SR, millis: int = TEST_MS) -> np.ndarray:
     """Two channels: a decaying harmonic tone, a noise burst and silence, like a short recording."""
     n = int(sr * millis / 1000)
@@ -1192,7 +1257,7 @@ def main(argv: List[str]) -> int:
             request = json.loads(text)
             kind = next(iter(request))
             _answer(out, {"run": run, "load": load_file, "describe": describe, "listen": listen, "commit": commit,
-                         "candidates": candidates, "forget": forget}[kind](request[kind]))
+                         "candidates": candidates, "forget": forget, "references": references}[kind](request[kind]))
         except BaseException as exc:  # noqa: BLE001 — answer, keep serving
             if isinstance(exc, KeyboardInterrupt):
                 raise

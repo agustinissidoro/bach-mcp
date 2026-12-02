@@ -421,9 +421,9 @@ def cross(a, b, sr: float, amount: float = 1.0, follow: bool = True, mode: str =
     gathered into b's partials (b's spectrum with its envelope flattened), so a sounds b's pitches and
     ringing frequencies, each moment as loud as a. b is read over a's length; follow=False uses b at
     its average instead of b at each moment. amount 0..1: how much of b (a curve: b comes and goes).
-    A stereo b on a mono a is mixed down. floor_db: in "envelope", a is raised at most to b's colour
-    where it is within floor_db of its loudest (its quiet tails and noise stay quiet); in "partials",
-    where b is silent a stays as it is."""
+    A stereo b on a mono a is mixed down. floor_db: in "envelope", the moments of a more than floor_db
+    under its loudest are lowered as much again (its quiet tails and noise stay quiet, not b-loud); in
+    "partials", where b is that far under its loudest, a stays as it is."""
     if mode not in CROSS_MODES:
         raise ValueError(f"cross: mode {mode!r}, one of {', '.join(CROSS_MODES)}")
     a, b = _f32(a), _f32(b)
@@ -447,8 +447,10 @@ def cross(a, b, sr: float, amount: float = 1.0, follow: bool = True, mode: str =
     env_b = _frames_like(env_b, A.shape[2]) if follow else np.repeat(env_b.mean(axis=2, keepdims=True), A.shape[2], axis=2)
     if env_b.shape[0] != env_a.shape[0]:
         env_b = np.repeat(env_b[:1], env_a.shape[0], axis=0)
-    floor = max(float(env_a.max()) * ac.db(-float(floor_db)), 1e-9) if env_a.size else 1e-9
-    gain = (env_b / np.maximum(env_a, floor)) ** k
+    gain = (env_b / np.maximum(env_a, 1e-9)) ** k
+    level = np.sqrt((np.abs(A) ** 2).sum(axis=(0, 1)))                              # a's level at each frame
+    floor = max(float(level.max()) if level.size else 0.0, 1e-12) * ac.db(-float(floor_db))
+    gain = gain * (level / np.maximum(level, floor))[None, None, :] ** k              # a's quiet moments stay quiet
     return _peak_safe(ac.istft(A * gain, sr, len(a)))
 
 

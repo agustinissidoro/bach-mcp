@@ -9,8 +9,41 @@
             "modernui": 1
         },
         "classnamespace": "box",
-        "rect": [ 34.0, 95.0, 1444.0, 853.0 ],
+        "rect": [ 34.0, 92.0, 1437.0, 954.0 ],
         "boxes": [
+            {
+                "box": {
+                    "embed": 0,
+                    "embedstate": [
+                        [ "restore", "{\"title\":\"complex_texture\",\"description\":\"Noise, home-made grains, a pitched drone and close ASMR strokes: focus passes between them as a spectral morph (out of focus = blurred and tinted by the focused one).\",\"path\":\"Macintosh HD:/Users/agustin/Documents/GitHub/bach-mcp/playground/recipes/complex_texture.json\",\"type\":\"\",\"params\":[{\"name\":\"length_ms\",\"type\":\"slider\",\"range\":[8000,60000],\"step\":1,\"unit\":\"ms\",\"description\":\"How long the texture lasts.\",\"options\":null,\"value\":30000,\"default\":30000,\"kind\":\"time\",\"grid\":500,\"display\":\"\"},{\"name\":\"depth_db\",\"type\":\"slider\",\"range\":[0,20],\"step\":1,\"unit\":\"dB\",\"description\":\"How much quieter a layer gets out of focus.\",\"options\":null,\"value\":6,\"default\":6,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"sharpness\",\"type\":\"slider\",\"range\":[0.3,5],\"step\":0,\"unit\":\"\",\"description\":\"Low: layers share focus. High: one at a time comes forward.\",\"options\":null,\"value\":1.5,\"default\":1.5,\"kind\":\"\",\"grid\":0.05,\"display\":\"\"},{\"name\":\"blur\",\"type\":\"slider\",\"range\":[0,1],\"step\":0,\"unit\":\"\",\"description\":\"How smeared and diffuse an out-of-focus layer becomes.\",\"options\":null,\"value\":0.7,\"default\":0.7,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"blur_ms\",\"type\":\"slider\",\"range\":[50,1500],\"step\":1,\"unit\":\"ms\",\"description\":\"How long the smear of an out-of-focus layer is.\",\"options\":null,\"value\":400,\"default\":400,\"kind\":\"time\",\"grid\":10,\"display\":\"\"},{\"name\":\"morph\",\"type\":\"slider\",\"range\":[0,1],\"step\":0,\"unit\":\"\",\"description\":\"How much an out-of-focus layer takes on the colour of the focused one.\",\"options\":null,\"value\":0.6,\"default\":0.6,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"changes\",\"type\":\"slider\",\"range\":[2,12],\"step\":1,\"unit\":\"\",\"description\":\"How many times focus moves over the length.\",\"options\":null,\"value\":5,\"default\":5,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"glide\",\"type\":\"slider\",\"range\":[0.5,3],\"step\":0,\"unit\":\"\",\"description\":\"How slow and soft each shift of focus is.\",\"options\":null,\"value\":1.5,\"default\":1.5,\"kind\":\"\",\"grid\":0.02,\"display\":\"\"},{\"name\":\"noise_db\",\"type\":\"slider\",\"range\":[-12,12],\"step\":1,\"unit\":\"dB\",\"description\":\"Balance: the noise layer's level.\",\"options\":null,\"value\":0,\"default\":0,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"grains_db\",\"type\":\"slider\",\"range\":[-12,12],\"step\":1,\"unit\":\"dB\",\"description\":\"Balance: the grain layer's level.\",\"options\":null,\"value\":-7,\"default\":0,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"pitch_db\",\"type\":\"slider\",\"range\":[-12,12],\"step\":1,\"unit\":\"dB\",\"description\":\"Balance: the drone's level.\",\"options\":null,\"value\":0,\"default\":0,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"asmr_db\",\"type\":\"slider\",\"range\":[-12,12],\"step\":1,\"unit\":\"dB\",\"description\":\"Balance: the ASMR layer's level.\",\"options\":null,\"value\":0,\"default\":0,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"grain_density\",\"type\":\"slider\",\"range\":[2,80],\"step\":1,\"unit\":\"\",\"description\":\"Grains per second at the texture's middle.\",\"options\":null,\"value\":18,\"default\":20,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"grain_ms\",\"type\":\"slider\",\"range\":[10,250],\"step\":1,\"unit\":\"ms\",\"description\":\"Grain length: short glitter to long soft blooms.\",\"options\":null,\"value\":33,\"default\":80,\"kind\":\"time\",\"grid\":2,\"display\":\"\"},{\"name\":\"grain_pitch\",\"type\":\"slider\",\"range\":[0,1],\"step\":0,\"unit\":\"\",\"description\":\"How many grains jump to fifths and octaves around the drone.\",\"options\":null,\"value\":0,\"default\":0.4,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"grain_source\",\"type\":\"menu\",\"range\":null,\"step\":0,\"unit\":\"\",\"description\":\"Which layer's material the grains are cut from.\",\"options\":[\"tonal\",\"noisy\",\"asmr\"],\"value\":\"tonal\",\"default\":\"tonal\",\"kind\":\"\",\"grid\":0,\"display\":\"\"},{\"name\":\"root_mc\",\"type\":\"slider\",\"range\":[1200,12700],\"step\":100,\"unit\":\"mc\",\"description\":\"Pitch of the drone (and the grains' tuning).\",\"options\":null,\"value\":5000,\"default\":5000,\"kind\":\"pitch\",\"grid\":100,\"display\":\"name\"},{\"name\":\"fifth\",\"type\":\"slider\",\"range\":[0,1],\"step\":0,\"unit\":\"\",\"description\":\"How much of a fifth above sounds in the drone.\",\"options\":null,\"value\":0.4,\"default\":0.4,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"pitch_colour\",\"type\":\"slider\",\"range\":[0,1],\"step\":0,\"unit\":\"\",\"description\":\"How much the drone takes the colour of a found tonal sound.\",\"options\":null,\"value\":0.5,\"default\":0.5,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"noise_hz\",\"type\":\"slider\",\"range\":[300,6000],\"step\":1,\"unit\":\"Hz\",\"description\":\"Centre of the noise band.\",\"options\":null,\"value\":1200,\"default\":1200,\"kind\":\"\",\"grid\":50,\"display\":\"\"},{\"name\":\"asmr_strokes\",\"type\":\"slider\",\"range\":[0.2,3],\"step\":0,\"unit\":\"\",\"description\":\"Brush strokes per second near the ears.\",\"options\":null,\"value\":1.2,\"default\":1.2,\"kind\":\"\",\"grid\":0.02,\"display\":\"\"},{\"name\":\"asmr_taps\",\"type\":\"slider\",\"range\":[0,1],\"step\":0,\"unit\":\"\",\"description\":\"How often little clusters of finger taps occur.\",\"options\":null,\"value\":0.4,\"default\":0.4,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"room_ms\",\"type\":\"slider\",\"range\":[300,5000],\"step\":1,\"unit\":\"ms\",\"description\":\"How long the shared room rings.\",\"options\":null,\"value\":1200,\"default\":1200,\"kind\":\"time\",\"grid\":50,\"display\":\"\"},{\"name\":\"room_wet\",\"type\":\"slider\",\"range\":[0,0.6],\"step\":0,\"unit\":\"\",\"description\":\"How much shared room is heard.\",\"options\":null,\"value\":0.33,\"default\":0.1,\"kind\":\"\",\"grid\":0.005,\"display\":\"\"},{\"name\":\"form\",\"type\":\"menu\",\"range\":null,\"step\":0,\"unit\":\"\",\"description\":\"The overall shape: one swell, waves, or a random drift.\",\"options\":[\"arch\",\"waves\",\"drift\"],\"value\":\"drift\",\"default\":\"arch\",\"kind\":\"\",\"grid\":0,\"display\":\"\"},{\"name\":\"variation\",\"type\":\"slider\",\"range\":[1,16],\"step\":1,\"unit\":\"\",\"description\":\"Another answer to the same request: other sounds, other chances.\",\"options\":null,\"value\":1,\"default\":1,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"seed\",\"type\":\"slider\",\"range\":[0,999],\"step\":1,\"unit\":\"\",\"options\":null,\"value\":0,\"default\":0,\"kind\":\"\",\"grid\":1,\"display\":\"\"}],\"snap\":true,\"sourceMode\":\"nondestructive\",\"involutive\":false,\"selectionOnly\":true,\"bypass\":false,\"autoDump\":true,\"mute\":false,\"withinSelection\":false,\"pitchSnap\":3,\"timeSnap\":0}" ]
+                    ],
+                    "filename": "bachmcp.gui.params.v8ui.js",
+                    "id": "obj-32",
+                    "maxclass": "v8ui",
+                    "numinlets": 1,
+                    "numoutlets": 1,
+                    "outlettype": [ "" ],
+                    "parameter_enable": 0,
+                    "patching_rect": [ 609.0, 364.0, 348.0, 1986.0 ],
+                    "textfile": {
+                        "filename": "bachmcp.gui.params.v8ui.js",
+                        "flags": 0,
+                        "embed": 0,
+                        "autowatch": 1
+                    }
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-30",
+                    "maxclass": "message",
+                    "numinlets": 2,
+                    "numoutlets": 1,
+                    "outlettype": [ "" ],
+                    "patching_rect": [ 557.0, 316.0, 49.0, 22.0 ],
+                    "text": "remove"
+                }
+            },
             {
                 "box": {
                     "id": "obj-29",
@@ -18,8 +51,8 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 1201.0, 1045.0, 120.0, 22.0 ],
-                    "text": "set metal_into_rain.2"
+                    "patching_rect": [ 1163.0, 1014.0, 126.0, 22.0 ],
+                    "text": "set complex_texture.2"
                 }
             },
             {
@@ -34,6 +67,10 @@
                         {
                             "number": 1,
                             "data": [ 5, "obj-7", "bachmcp.prompt", "set", "a struck metal sound whose resonance dissolves into rain" ]
+                        },
+                        {
+                            "number": 2,
+                            "data": [ 5, "obj-7", "bachmcp.prompt", "set", "a texture composed of various layers including something noisy. something granular, something with pitch and a asmr layer. layers go in and out of focus as the general texture changes shape. " ]
                         }
                     ]
                 }
@@ -66,7 +103,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 30.0, 50.0, 609.0, 221.0 ],
+                    "patching_rect": [ 30.0, 50.0, 616.0, 221.0 ],
                     "text": "The recipe's .json names qualities (meanings: distance, weight ...), each moving several parameters together, and material roles (its searches of the database). The view on the right is their space.\n\nqualities: a sphere, the space as a continuum: its middle is every quality halfway, its surface every quality at some end. Three qualities place the cursor in it, three more are how it looks (size, colour, shape). Drag the cursor (shift: in depth), or, with the pointer over the view, move with W A S D (along the view) and Q E (down, up), turn with the arrows, shift for faster. Let go: it renders there, into a member of the pshmbuffer metal_into_rain.N, and plays. Every point rendered stays: click one to go back to it. While you move, the nearest rendered point plays. The wheel or two fingers on a pad: up and down zoom towards the cursor (zoomed in, the view follows it), sideways turns, with option tilts. The strips below set each quality exactly; their square locks one.\n\nhit, rain: the candidates of each role, real units of your database placed by their descriptors. Click: hear it from its file (sfplay~). Shift-click: use it (rendered where the cursor is). Double-click: the units inside it.\n\nThe panel keeps working: a slider moved is a point too (marked with a dot: off the qualities). end (in the view) goes back to one run, one memory."
                 }
             },
@@ -127,7 +164,7 @@
                     "parameter_enable": 0,
                     "patching_rect": [ 663.0, 92.0, 420.0, 120.0 ],
                     "prompt_sent": 0,
-                    "prompt_text": "a struck metal sound whose resonance dissolves into rain"
+                    "prompt_text": "a texture composed of various layers including something noisy. something granular, something with pitch and a asmr layer. layers go in and out of focus as the general texture changes shape. "
                 }
             },
             {
@@ -137,30 +174,8 @@
                     "numinlets": 1,
                     "numoutlets": 3,
                     "outlettype": [ "", "", "" ],
-                    "patching_rect": [ 663.0, 232.0, 220.0, 22.0 ],
-                    "text": "bachmcp.soundrender~ metal_into_rain"
-                }
-            },
-            {
-                "box": {
-                    "embed": 0,
-                    "embedstate": [
-                        [ "restore", "{\"title\":\"metal_into_rain\",\"description\":\"A struck metal rings on in its own partials; its resonance breaks into drops, widens into hiss and becomes the rain.\",\"path\":\"Macintosh HD:/Users/agustin/Documents/GitHub/bach-mcp/playground/recipes/metal_into_rain.json\",\"type\":\"\",\"params\":[{\"name\":\"length_ms\",\"type\":\"slider\",\"range\":[5000,30000],\"step\":1,\"unit\":\"ms\",\"description\":\"How long the whole sound lasts, strike to rain.\",\"options\":null,\"value\":14000,\"default\":14000,\"kind\":\"time\",\"grid\":200,\"display\":\"\"},{\"name\":\"ring_ms\",\"type\":\"slider\",\"range\":[2000,25000],\"step\":1,\"unit\":\"ms\",\"description\":\"How long the metal would ring on its own: long keeps the bell full when it starts to dissolve.\",\"options\":null,\"value\":11374,\"default\":12000,\"kind\":\"time\",\"grid\":200,\"display\":\"\"},{\"name\":\"partials\",\"type\":\"slider\",\"range\":[4,40],\"step\":1,\"unit\":\"\",\"description\":\"How many of the metal's partials ring: few is a clear tone, many a rich gong.\",\"options\":null,\"value\":40,\"default\":20,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"begin\",\"type\":\"slider\",\"range\":[0.03,0.6],\"step\":0,\"unit\":\"\",\"description\":\"When the resonance starts to dissolve, as a share of the length.\",\"options\":null,\"value\":0.05,\"default\":0.12,\"kind\":\"\",\"grid\":0.005,\"display\":\"\"},{\"name\":\"span\",\"type\":\"slider\",\"range\":[0.2,0.9],\"step\":0,\"unit\":\"\",\"description\":\"How long the dissolution takes, as a share of the length: long is a slow transformation.\",\"options\":null,\"value\":0.9,\"default\":0.65,\"kind\":\"\",\"grid\":0.005,\"display\":\"\"},{\"name\":\"curve\",\"type\":\"slider\",\"range\":[0.4,2.5],\"step\":0,\"unit\":\"\",\"description\":\"Below 1 the bell gives way quickly at first; above 1 it holds and turns to rain late.\",\"options\":null,\"value\":1.12,\"default\":1,\"kind\":\"\",\"grid\":0.02,\"display\":\"\"},{\"name\":\"fragment\",\"type\":\"slider\",\"range\":[0,1.5],\"step\":0,\"unit\":\"\",\"description\":\"How much the ring breaks into drops: 0 it melts smoothly, high it shatters into droplets.\",\"options\":null,\"value\":0.14,\"default\":1,\"kind\":\"\",\"grid\":0.02,\"display\":\"\"},{\"name\":\"blur\",\"type\":\"slider\",\"range\":[0,1],\"step\":0,\"unit\":\"\",\"description\":\"How much the bell's partials widen into hiss on the way: 0 the tones stay sharp, 1 they spread into noise.\",\"options\":null,\"value\":1,\"default\":0.7,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"rain_db\",\"type\":\"slider\",\"range\":[-18,6],\"step\":1,\"unit\":\"dB\",\"description\":\"Loudness of the rain at the end, against the bell's.\",\"options\":null,\"value\":-7,\"default\":0,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"hit_db\",\"type\":\"slider\",\"range\":[-18,0],\"step\":1,\"unit\":\"dB\",\"description\":\"Level of the strike as recorded.\",\"options\":null,\"value\":-4,\"default\":-4,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"air_hz\",\"type\":\"slider\",\"range\":[1500,20000],\"step\":1,\"unit\":\"Hz\",\"description\":\"Highs kept: lower sounds farther and more muffled.\",\"options\":null,\"value\":16116,\"default\":20000,\"kind\":\"\",\"grid\":200,\"display\":\"\"},{\"name\":\"wet\",\"type\":\"slider\",\"range\":[0,0.8],\"step\":0,\"unit\":\"\",\"description\":\"How much room is heard.\",\"options\":null,\"value\":0.4,\"default\":0.08,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"room\",\"type\":\"slider\",\"range\":[0.2,0.95],\"step\":0,\"unit\":\"\",\"description\":\"Size of the room.\",\"options\":null,\"value\":0.72,\"default\":0.5,\"kind\":\"\",\"grid\":0.01,\"display\":\"\"},{\"name\":\"variation\",\"type\":\"slider\",\"range\":[1,16],\"step\":1,\"unit\":\"\",\"description\":\"Another metal and another rain.\",\"options\":null,\"value\":1,\"default\":1,\"kind\":\"\",\"grid\":1,\"display\":\"\"},{\"name\":\"seed\",\"type\":\"slider\",\"range\":[0,999],\"step\":1,\"unit\":\"\",\"options\":null,\"value\":329,\"default\":0,\"kind\":\"\",\"grid\":1,\"display\":\"\"}],\"snap\":true,\"sourceMode\":\"nondestructive\",\"involutive\":false,\"selectionOnly\":true,\"bypass\":false,\"autoDump\":true,\"mute\":false,\"withinSelection\":false,\"pitchSnap\":3,\"timeSnap\":0}" ]
-                    ],
-                    "filename": "bachmcp.gui.params.v8ui.js",
-                    "id": "obj-9",
-                    "maxclass": "v8ui",
-                    "numinlets": 1,
-                    "numoutlets": 1,
-                    "outlettype": [ "" ],
-                    "parameter_enable": 0,
-                    "patching_rect": [ 663.0, 282.0, 320.0, 1091.0 ],
-                    "textfile": {
-                        "filename": "bachmcp.gui.params.v8ui.js",
-                        "flags": 0,
-                        "embed": 0,
-                        "autowatch": 1
-                    }
+                    "patching_rect": [ 663.0, 232.0, 226.0, 22.0 ],
+                    "text": "bachmcp.soundrender~ complex_texture"
                 }
             },
             {
@@ -199,8 +214,8 @@
                     "numinlets": 1,
                     "numoutlets": 2,
                     "outlettype": [ "multichannelsignal", "bang" ],
-                    "patching_rect": [ 1099.0, 1084.0, 168.0, 22.0 ],
-                    "text": "mcs.play~ metal_into_rain.1 2"
+                    "patching_rect": [ 1099.0, 1084.0, 174.0, 22.0 ],
+                    "text": "mcs.play~ complex_texture.1 2"
                 }
             },
             {
@@ -282,7 +297,7 @@
             },
             {
                 "box": {
-                    "buffername": "metal_into_rain.1",
+                    "buffername": "complex_texture.1",
                     "id": "obj-19",
                     "maxclass": "waveform~",
                     "numinlets": 5,
@@ -462,6 +477,18 @@
             },
             {
                 "patchline": {
+                    "destination": [ "obj-8", 0 ],
+                    "source": [ "obj-30", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-8", 0 ],
+                    "source": [ "obj-32", 0 ]
+                }
+            },
+            {
+                "patchline": {
                     "destination": [ "obj-5", 0 ],
                     "source": [ "obj-4", 0 ]
                 }
@@ -487,15 +514,9 @@
             },
             {
                 "patchline": {
-                    "destination": [ "obj-9", 0 ],
+                    "destination": [ "obj-32", 0 ],
                     "order": 1,
                     "source": [ "obj-8", 1 ]
-                }
-            },
-            {
-                "patchline": {
-                    "destination": [ "obj-8", 0 ],
-                    "source": [ "obj-9", 0 ]
                 }
             }
         ],

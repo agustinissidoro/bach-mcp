@@ -32,11 +32,16 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterator, Optional, Protocol, Tuple
 
-TYPES = ("generator", "transformer", "selector", "score", "synth", "fx", "buffer", "receiver")
+TYPES = ("generator", "transformer", "selector", "score", "synth", "fx", "buffer", "receiver", "buffer_reference")
 # A receiver (a bachmcp.value wired to another bach.roll) is only read: read_score(source=<name>)
 # asks it `<name> write_buffer` and it answers `<name> buffer_done`, like any instance. It has no
 # conversation and is never the active instance; it is in the map so the model can name it.
 RECEIVER = "receiver"
+# A buffer_reference (bachmcp.soundref: a bachmcp.shmbuffer~ or, with @folder 1, a bachmcp.pshmbuffer~
+# under the instance's name) is a sound, or a group of sounds, the buffer instances' recipes read:
+# audio_processing/references.py. Like a receiver it is only read: no conversation, never active.
+BUFFER_REFERENCE = "buffer_reference"
+READ_ONLY = (RECEIVER, BUFFER_REFERENCE)
 
 _lock = threading.Lock()
 _number = 0
@@ -188,6 +193,6 @@ def instances() -> Instances:
     return _instances
 
 
-__all__ = ["TYPES", "RECEIVER", "Target", "NoTarget", "serve_targets", "target", "Instances", "serve_instances",
+__all__ = ["TYPES", "RECEIVER", "BUFFER_REFERENCE", "READ_ONLY", "Target", "NoTarget", "serve_targets", "target", "Instances", "serve_instances",
            "instances", "new_conversation", "use_conversation", "conversation", "new_turn", "turn",
            "calling_directly", "direct"]

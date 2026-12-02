@@ -14,6 +14,7 @@ The settings of a buffer instance, set from Max one at a time:
     <name> buffer_settings material_exclude none | [add | remove] <unit or path> ...
     <name> buffer_settings negative_prompt none | <words, words ...>
     <name> buffer_settings style_reference none | [add | remove] <unit, path or name> ...
+    <name> buffer_settings become_mode 1 | 0
 
 soundfile_sources   where the sound may come from, any of them together:
                       database               the database of bachmcp.toml (audio_corpus.corpus())
@@ -68,6 +69,13 @@ style_reference     the sounds whose style the results should have (audio_style)
                     "style": true draws the units closest to it. The same words as material_use
                     (add, remove, none). Saved with the recipe ("style_reference"). Default: none.
 
+become_mode         1 (the default): a material role that says what its sound becomes (its
+                    "becomes", the layer it feeds, material(..., becomes=...)) has its best
+                    candidates tried through that treatment and is chosen by the result
+                    (audio_compose: a few seconds per role the first time). 0: chosen as
+                    found, nothing tried: faster, but not for what the sound can become.
+                    unit.become(sr) still treats it. Saved with the instance's settings.
+
 They shape what the model is told (prompt_block), what send_buffer_process's check refuses
 (buffer_process_tools.static_check), what the freesound tool refuses, and how the runner runs.
 No numpy here: the hub reads it.
@@ -87,7 +95,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 KEYS = ("soundfile_sources", "soundfile_sources_exclude", "fx", "fx_exclude", "variations", "variety",
-        "freesound_candidates", "material_use", "material_exclude", "negative_prompt", "style_reference")
+        "freesound_candidates", "material_use", "material_exclude", "negative_prompt", "style_reference",
+        "become_mode")
 DEFAULT_DB = ""  # the database of bachmcp.toml, found by the worker (audio_corpus.database_path)
 MAX_VARIATIONS = 64
 FREESOUND_CANDIDATES = 15   # sounds per Freesound search, by default
@@ -164,7 +173,9 @@ RELATED = {"delay": {"echo", "stutter"}, "echo": {"delay", "stutter"}, "echoes":
            "pitch": {"tune", "glide", "varispeed", "pitchshift"}, "transposed": {"pitch", "tune", "varispeed", "pitchshift"},
            "stretch": {"fit", "varispeed"}, "slowed": {"stretch", "fit", "varispeed"}, "backwards": {"reverse"},
            "reversed": {"reverse"}, "lowpass": {"band", "lowpassfilter", "filter"}, "highpass": {"band", "highpassfilter", "filter"},
-           "muffled": {"band", "lowpassfilter", "filter"}}
+           "muffled": {"band", "lowpassfilter", "filter"}, "convolution": {"convolve", "imprint"},
+           "convolved": {"convolve", "imprint"}, "cross-synthesis": {"cross"}, "crossed": {"cross"},
+           "formants": {"formant"}, "formant": {"formant"}, "eq": {"filter", "band"}, "equalized": {"filter", "band"}}
 
 
 def negative_calls(terms: List[str]) -> FrozenSet[str]:
@@ -220,6 +231,7 @@ class BufferSettings:
     avoid: List[Any] = field(default_factory=list)     # material_exclude
     negative: str = ""                                  # negative_prompt
     reference: List[Any] = field(default_factory=list)  # style_reference: unit keys, paths, names
+    become: bool = True                                 # become_mode
 
     # ── What the sources come to ── #
 
@@ -262,7 +274,7 @@ class BufferSettings:
         """What the worker gives audio_corpus.set_scope."""
         return {"databases": self.databases(), "freesound": self.freesound, "use": list(self.use),
                 "exclude": list(self.avoid), "negative": self.negative,
-                "reference": list(self.reference)}
+                "reference": list(self.reference), "become": self.become}
 
     def negative_terms(self) -> List[str]:
         return negative_terms(self.negative)
@@ -335,6 +347,11 @@ class BufferSettings:
                 return f"freesound_candidates is 1 to {MAX_FREESOUND_CANDIDATES}"
             self.freesound_candidates = n
             return None
+        if key == "become_mode":
+            if len(low) != 1 or low[0] not in ("1", "0", "1.", "0.", "on", "off"):
+                return "become_mode is 1 or 0"
+            self.become = low[0] in ("1", "1.", "on")
+            return None
         if key == "negative_prompt":
             text = " ".join(words).strip()
             self.negative = "" if text.lower() in ("", "none") else ", ".join(negative_terms(text))
@@ -381,7 +398,8 @@ class BufferSettings:
                 "variations": self.variations, "variety": self.variety,
                 "freesound_candidates": self.freesound_candidates,
                 "material_use": list(self.use), "material_exclude": list(self.avoid),
-                "negative_prompt": self.negative, "style_reference": list(self.reference)}
+                "negative_prompt": self.negative, "style_reference": list(self.reference),
+                "become_mode": int(self.become)}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "BufferSettings":
@@ -415,6 +433,8 @@ class BufferSettings:
                 setattr(out, attr, list(d[key]))
         if isinstance(d.get("negative_prompt"), str):
             out.negative = d["negative_prompt"]
+        if d.get("become_mode") in (0, 1, True, False):
+            out.become = bool(d["become_mode"])
         return out
 
     def prompt_block(self) -> str:
@@ -463,6 +483,10 @@ class BufferSettings:
                         "the reference than the result, by part: kind of sound, spectrum and envelope, processing): "
                         "raise the part that is low, by the material (a role with \"style\": true draws the units closest "
                         "to the reference) or by the processing (spectrum, envelope, effects).")
+        if not self.become:
+            rows.append("become_mode is 0: material roles are chosen as found, nothing is tried through what they "
+                        "become (faster). Still write \"becomes\" where a sound is transformed: it is used when the "
+                        "user turns become_mode on, and unit.become(sr) treats it either way.")
         refused = sorted(self.refused_fx())
         if refused:
             rows.append("audio_treat functions you may NOT call: " + ", ".join(refused) + ".")

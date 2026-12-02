@@ -86,6 +86,18 @@ def fx_model() -> Any:
     return _fx_model
 
 
+def fx_model_id() -> str:
+    """The effects model's name as the sidecar keeps it beside each vector ([audio] fx_model without
+    "-onnx": "fxencoder-plusplus"); a vector of another model is heard again."""
+    try:
+        from bach_mcp.config import load_config
+        name = getattr(load_config().audio, "fx_model", "").strip()
+    except Exception:  # noqa: BLE001 — no config: the package's model
+        name = ""
+    name = name or "fxencoder-plusplus"
+    return name[:-len("-onnx")] if name.endswith("-onnx") else name
+
+
 def _fx(x: np.ndarray, sr: float) -> Optional[np.ndarray]:
     m = fx_model()
     return None if isinstance(m, str) else m.embed(x, sr)
@@ -147,6 +159,7 @@ class Space:
                 self.has_sound[i] = True
         self._version = c._version
         self._sample = None
+        self._fx_mean = None   # centred on the sample of this version
 
     def _mfcc_size(self) -> int:
         row = self.corpus.db.execute("SELECT mfcc_mean FROM units WHERE mfcc_mean IS NOT NULL LIMIT 1").fetchone()
@@ -236,14 +249,15 @@ class Space:
         if not want:
             return {}
         db, c, out = self._sidecar(), self.corpus, {}
+        model = fx_model_id()
         files = {}
         for at in range(0, len(want), 500):
             chunk = want[at:at + 500]
             q = ", ".join("?" * len(chunk))
             for r in c.db.execute(f"SELECT id, path, hash, duration_ms FROM files WHERE id IN ({q})", chunk):
                 files[int(r["id"])] = (r["path"], r["hash"] or "", float(r["duration_ms"] or 0.0))
-            for r in db.execute(f"SELECT file, hash, vector FROM fx WHERE file IN ({q})", chunk):
-                if int(r[0]) in files and files[int(r[0])][1] == (r[1] or ""):
+            for r in db.execute(f"SELECT file, hash, vector, model FROM fx WHERE file IN ({q})", chunk):
+                if int(r[0]) in files and files[int(r[0])][1] == (r[1] or "") and (r[3] or "") == model:
                     out[int(r[0])] = np.frombuffer(r[2], dtype="<f4").copy()
         todo = [f for f in want if f in files and f not in out]
         with _lock:
@@ -258,7 +272,7 @@ class Space:
                     continue
                 out[f] = v.astype(np.float32)
                 db.execute("INSERT OR REPLACE INTO fx(file, hash, model, vector) VALUES (?, ?, ?, ?)",
-                           (f, digest, "fxencoder-plusplus", out[f].astype("<f4").tobytes()))
+                           (f, digest, model, out[f].astype("<f4").tobytes()))
                 if k % 50 == 49:
                     db.commit()
                     if say:
@@ -323,9 +337,17 @@ def reference(entries: Optional[Sequence[Any]] = None) -> Optional["Reference"]:
         return Reference(list(entries))
     if not _reference_entries:
         return None
-    if _reference is None:
+    now = _state()
+    if _reference is None or _reference.state != now:   # another database, or its sounds changed
         _reference = Reference(_reference_entries)
+        _reference.state = now
     return _reference
+
+
+def _state() -> tuple:
+    """What a Reference is built on: the instance's database and every database it draws from, each at
+    its version (a database written since: its files may be the reference's now, its scales moved)."""
+    return (audio_corpus.corpus().path,) + tuple((c.path, c._version) for c in audio_corpus.corpora())
 
 
 def _members(entries: Sequence[Any]) -> Tuple[List[Tuple[Any, int]], List[str]]:
@@ -342,8 +364,12 @@ def _members(entries: Sequence[Any]) -> Tuple[List[Tuple[Any, int]], List[str]]:
             continue
         text = str(e).strip()
         hit = False
+        if os.path.isabs(text):   # a file or folder: it, or what is under it (whole path components)
+            sql, args = audio_corpus._under(text, "path")
+        else:                     # a name: the files whose path has it ("Otherworld")
+            sql, args = f"path{audio_corpus.LIKE}", [f"%{audio_corpus._esc(text)}%"]
         for c in sources:
-            for r in c.db.execute("SELECT id FROM files WHERE path LIKE ? AND state = 'ok'", (audio_corpus._path_like(text),)):
+            for r in c.db.execute(f"SELECT id FROM files WHERE {sql} AND state = 'ok'", args):
                 found[(c.path, int(r[0]))] = (c, int(r[0]))
                 hit = True
         if not hit and os.path.isfile(text):
@@ -356,6 +382,7 @@ def _members(entries: Sequence[Any]) -> Tuple[List[Tuple[Any, int]], List[str]]:
 class Reference:
     def __init__(self, entries: Sequence[Any]) -> None:
         self.entries = list(entries)
+        self.state: tuple = ()   # what it was built on (reference(): _state)
         self.space = space()
         members, outside = _members(entries)
         if not members and not outside:
@@ -542,4 +569,4 @@ def _rows_unit(m: np.ndarray) -> np.ndarray:
     return m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-12)
 
 
-__all__ = ["reference", "set_reference", "space", "fill", "kad", "Reference", "Space", "StyleError", "PARTS"]
+__all__ = ["reference", "set_reference", "space", "fill", "fx_model_id", "kad", "Reference", "Space", "StyleError", "PARTS"]

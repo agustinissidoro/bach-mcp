@@ -261,6 +261,8 @@ class ProcessRunner:
         self._lock = threading.Lock()
         self._saying = threading.Lock()   # one space state written and said at a time, in order
         self._instances: Dict[str, _Instance] = {}
+        self._listens_taken: Dict[str, str] = {}   # the last listen request each instance took (answer_listens)
+        self._listened: set = set()                 # instances with a listen test answered, not yet committed
 
     def _scope(self, instance: "_Instance") -> Dict[str, Any]:
         """What the worker gives audio_corpus.set_scope: the instance's databases, and the playground
@@ -434,6 +436,23 @@ class ProcessRunner:
         answer = self._ask(instance, {"describe": request})
         return answer if answer and answer.get("ok") else None
 
+    def references(self, name: str, names: List[str]) -> str:
+        """The REFERENCES block for a prompt of this instance: the buffer_reference instances of the patch,
+        each in a few lines, from their analysis in the instance's worker ("" when there are none)."""
+        if not names:
+            return ""
+        if not self.analysis:   # sound analysis off: named only
+            return ("REFERENCES (buffer_reference instances; read them with audio_reference.reference(\"<name>\")): "
+                    + ", ".join(names))
+        with self._lock:
+            instance = self._get(name)
+            request = {"names": list(names), "scope": self._scope(instance)}
+        answer = self._ask(instance, {"references": request})
+        if not answer or not answer.get("ok"):
+            said = (answer or {}).get("error") or "the worker ended"
+            return "REFERENCES: " + ", ".join(names) + f" (not described: {said})"
+        return answer.get("text") or ""
+
     def prompt_analysis(self, name: str) -> str:
         """What the hub adds to a prompt of this instance: its source described, and its result
         when there is one: written by a run here, or by Max's own runner (bachmcp.python), so
@@ -501,6 +520,38 @@ class ProcessRunner:
         folder = os.path.join(self.playground() or "", "recipes", ".history")
         return os.path.join(folder, f".{name}.listen.json"), os.path.join(folder, f".{name}.listened.json")
 
+    def listening_path(self, name: str) -> str:
+        """Where answer_listens says it took a request ({"id"}), at once: the tool waits for it."""
+        return os.path.join(self.playground() or "", "recipes", ".history", f".{name}.listening.json")
+
+    def answer_listens(self, name: str) -> bool:
+        """A listen request send_buffer_process wrote and nobody took yet: taken (.<name>.listening.json
+        with its id, at once), run by listen_request, its answer written. No message from Max is
+        needed: the runner looks for the request itself (max_runner polls this). True when it ran one."""
+        if not self.playground():
+            return False
+        asked, _ = self.listen_paths(name)
+        try:
+            with open(asked, encoding="utf-8") as f:
+                request_id = str(json.load(f).get("id", ""))
+        except (OSError, ValueError, AttributeError):
+            return False
+        if not request_id or self._listens_taken.get(name) == request_id:
+            return False
+        self._listens_taken[name] = request_id
+        taken = self.listening_path(name)
+        with open(taken + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"id": request_id}, f)
+        os.replace(taken + ".tmp", taken)
+        self.listen_request(name, request_id)
+        return True
+
+    def has_listened(self, name: str) -> bool:
+        """A listen test answered well and not yet committed (or forgotten): the next load + run of the
+        file commits it instead of rendering its first option again."""
+        with self._lock:
+            return name in self._listened
+
     def listen_request(self, name: str, request_id: str = "") -> Dict[str, Any]:
         """The listen test send_buffer_process asks for: its request (recipes/.history/.<name>.listen.json:
         {"id", "file", "spec", "materials", "qualities", "goal", "seed"}) run by listen, the answer with the
@@ -524,6 +575,11 @@ class ProcessRunner:
                 except Exception as exc:  # noqa: BLE001 — said in the answer: the tool is waiting for it
                     answer = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         answer = {**answer, "id": str(request_id or "")}
+        with self._lock:
+            if answer.get("ok"):
+                self._listened.add(name)
+            else:
+                self._listened.discard(name)
         if self.playground():
             os.makedirs(os.path.dirname(answered), exist_ok=True)
             with open(answered + ".tmp", "w", encoding="utf-8") as f:
@@ -538,6 +594,8 @@ class ProcessRunner:
         when there is nothing to commit: nothing listened to, the file is not the one listened to, or
         the panel moved since the load; the caller runs the recipe instead."""
         root = self.playground()
+        with self._lock:
+            self._listened.discard(name)   # one commit per listen test, whatever comes of it
         if not root:
             return False
         with self._lock:
@@ -752,8 +810,8 @@ class ProcessRunner:
                     sp.rendering, sp.batch = False, {}
             if mine:
                 self._space_said(name, error=error)
-        if failed is not None and failed.get("stopped") and instance.stopped:
-            self.send(name, "process_stopped")
+        if instance.stopped and done < len(members) and (failed is None or failed.get("stopped")):
+            self.send(name, "process_stopped")   # killed mid-option, or ended by the stop before the next one
         if first is None:
             return None if failed is None or failed.get("stopped") else failed
         if len(members) > 1:   # what was rendered is in the target, whatever ended the batch

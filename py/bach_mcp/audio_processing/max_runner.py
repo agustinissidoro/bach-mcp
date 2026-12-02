@@ -2,9 +2,10 @@
 
 runner.ProcessRunner (one worker process per instance, slider drags coalesced into one run),
 so a buffer instance's code iterates the same way whether the MCP server is running or not.
-With the server, send_buffer_process asks this runner for its listen test (listen, below) and
-the sound that test made becomes the first option in the target (commit): the recipe is
-rendered once, here, with this runner's settings. The settings are written to
+With the server, send_buffer_process asks this runner for its listen test through files (the
+runner looks for the request itself: below) and the sound that test made becomes the first option
+in the target when the patch then loads and runs the recipe: the recipe is rendered once, here,
+with this runner's settings. The patch needs nothing for it. The settings are written to
 <playground>/recipes/.settings/<name>.json whenever they change; the server reads them there
 (what the model is told, what its checks refuse).
 
@@ -73,26 +74,20 @@ the file was not loaded, or changed on disk since, the worker executes it first,
                                                      → <name> process_error <why>  (no file, a
                                                        syntax error, a failed import: with its line)
 
-What send_buffer_process asks (through the server, which sends Max <name> listen_buffer_process
-<id>, then <name> load_buffer_process <name>.json once the file passed and is saved):
+What send_buffer_process asks, without Max: it writes the draft and a request into
+recipes/.history/.<name>.listen.json; this runner looks for it every LISTEN_POLL_SECONDS
+(runner.answer_listens), says it took it in .<name>.listening.json ({"id"}) at once, runs the
+listen test (checked on the test sound, run on the real source with this runner's settings,
+described; nothing reaches the target) and writes its answer into .<name>.listened.json. Once the
+file passed and is saved the server sends Max <name> load_buffer_process <name>.json, and the patch
+does what it always did, load then buffer_process_run: the load keeps the listened sound, and that
+run puts it into <target>.1 as it is (and the options its material check made, when they are the
+batch's) and renders only the other options (runner.commit). Nothing is rendered twice. A run with
+nothing listened to (or another file, or the panel moved) runs as always.
 
-    call listen [<name>] <id>                        the listen test of the draft the server wrote
-                                                     (recipes/.history/.<name>.listen.json): checked
-                                                     on the test sound, run on the real source with
-                                                     this runner's settings, described; its answer
-                                                     into .<name>.listened.json. Nothing reaches the
-                                                     target yet.
-                                                     → <name> listening <id>   at once (to the server)
-                                                     → <name> listened <id>    when the answer is there
-                                                       (to the server)
-    call commit [<name>]                             in place of load + buffer_process_run after
-                                                     load_buffer_process: the recipe loaded (→ load
-                                                     <name>.py), then the sound the listen test made
-                                                     put into <target>.1 as it is (and the options its
-                                                     material check made, when they are the batch's),
-                                                     the other options rendered after it. With nothing
-                                                     listened to (or another file), it runs as
-                                                     buffer_process_run does.
+    call listen [<name>] <id>                        the same listen test, asked by a message
+                                                     → <name> listening <id>, <name> listened <id>
+    call commit [<name>]                             load + the run above, in one verb
     call try_load [<name>]                           the same, silent (as the algorithm runner's
                                                      try_load_algo): load <name>.py if it loads,
                                                      nothing otherwise (why: in the log). Before
@@ -127,6 +122,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))  # the bach_mcp package
@@ -245,15 +241,24 @@ def _bare(args: tuple) -> tuple:
     return args
 
 
+_loaded = threading.Event()   # no load in progress (a run after a listen test waits for the load before it)
+_loaded.set()
+
+
 def _load(who: str, quiet: bool) -> None:
     """recipes/<who>.py into its worker, on a thread of its own (a slow import never holds up a
     stop or a param): load <who>.py when it loaded; otherwise process_error, or with quiet only
-    the log (try_load)."""
+    the log (try_load). After a listen test, the sound it made stays in the worker for the run
+    that follows (buffer_process_run commits it)."""
     global _waiting
     _waiting = None  # a load of any kind: an earlier try_load waits no more
+    _loaded.clear()
 
     def work():
-        answer = runner.load(who)
+        try:
+            answer = runner.load(who, keep_listen=runner.has_listened(who))
+        finally:
+            _loaded.set()
         if answer.get("ok"):
             out("load", f"{who}.py")
             return
@@ -263,6 +268,22 @@ def _load(who: str, quiet: bool) -> None:
         else:
             out(who, "process_error", where + answer.get("error", "it failed"))
     threading.Thread(target=work, name=f"bach-load-{who}", daemon=True).start()
+
+
+LOAD_WAIT_SECONDS = 300.0     # a run after a listen test waits so long at most for the load sent before it
+LISTEN_POLL_SECONDS = 0.2     # how often the runner looks for a listen request of send_buffer_process
+
+
+def _watch_listens() -> None:
+    """send_buffer_process's listen tests, found by the runner itself in recipes/.history (runner.
+    answer_listens): nothing goes through the patch, which only loads and runs as it always did."""
+    while True:
+        try:
+            if name and playground:
+                runner.answer_listens(name)
+        except Exception as exc:  # noqa: BLE001 — said in the log; the watch goes on
+            print(f"listen: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        time.sleep(LISTEN_POLL_SECONDS)
 
 
 @on
@@ -295,6 +316,7 @@ def listen(*args):
     once, <name> listened <id> when its answer is in recipes/.history/.<name>.listened.json."""
     who, rest = _who("listen", args)
     request_id = str(rest[0]) if rest else ""
+    runner._listens_taken[who] = request_id   # taken here: the watch (_watch_listens) leaves it
     out(who, "listening", request_id)
 
     def work():
@@ -346,8 +368,19 @@ def buffer_process_target(*args):
 
 @on
 def buffer_process_run(*args):
+    """A run. Right after a listen test (the patch's load + run on load_buffer_process), the sound
+    that test made becomes the first option and only the others are rendered (runner.commit), once
+    the load sent before this run is done; otherwise, or when there is nothing to commit, a run."""
     who, _ = _who("buffer_process_run", args)
-    runner.run(who)
+    if not runner.has_listened(who):
+        runner.run(who)
+        return
+
+    def work():
+        _loaded.wait(LOAD_WAIT_SECONDS)
+        if not runner.commit(who):   # True also when stopped meanwhile: nothing run instead
+            runner.run(who)
+    threading.Thread(target=work, name=f"bach-commit-{who}", daemon=True).start()
 
 
 @on
@@ -442,6 +475,7 @@ if __name__ == "__main__":
         print("max_runner: terminated (SIGTERM)", file=sys.stderr, flush=True)
         raise SystemExit(128 + signal.SIGTERM)  # 143, as a shell says it
     signal.signal(signal.SIGTERM, _terminated)
+    threading.Thread(target=_watch_listens, name="bach-listen-watch", daemon=True).start()
     try:
         loop()
     finally:

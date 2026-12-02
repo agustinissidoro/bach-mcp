@@ -21,7 +21,7 @@ parameters no quality moves keep the panel's value.
 Materials are the recipe's searches of the database, named by their role:
 
     "materials": {
-      "hit": {"text": "a metal object struck, ringing", "level": "event", "per_file": 2, "limit": 30,
+      "hit": {"text": "a metal object struck, ringing", "level": "attack", "per_file": 2, "limit": 30,
               "where": {"duration_ms": [150, 2500]}, "fields": ["attack_ms"],
               "description": "the struck sound the piece starts from",
               "show": {"x": "pitch", "colour": "centroid_mean"}}}       optional: see SHOW

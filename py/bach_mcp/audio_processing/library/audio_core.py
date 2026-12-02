@@ -101,9 +101,20 @@ def mix(a, b, gain_b: float = 1.0, gain_a: float = 1.0) -> np.ndarray:
     return out
 
 
+def rate(sr) -> float:
+    """sr as a number of samples per second, or a TypeError that says what came instead: an array in
+    sr's place is mostly arguments in the wrong order (at.cross(a, b, sr, ...), not cross(a, sr, b, ...))."""
+    if isinstance(sr, (int, float, np.integer, np.floating)) and not isinstance(sr, bool) and float(sr) > 0:
+        return float(sr)
+    got = f"an array of shape {np.shape(sr)}" if np.ndim(sr) else repr(sr)
+    raise TypeError(f"sr must be a sample rate (a number above 0), got {got}: check the order of the arguments "
+                    "(two-sound treatments take (a, b, sr, ...): at.cross(a, b, sr, amount))")
+
+
 def stft(x, sr: float, n_fft: int = N_FFT, hop: int = HOP) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Complex spectra of every channel, shape (channels, n_fft // 2 + 1, frames), with a Hann
     window; the frequency of each bin (Hz) and the time of each frame (ms)."""
+    sr = rate(sr)
     x = as_frames(x)
     window = np.hanning(n_fft).astype(np.float32)
     padded = np.pad(x, ((n_fft // 2, n_fft // 2 + hop), (0, 0)))
@@ -188,7 +199,18 @@ def reverberation_of(power: np.ndarray, sr: float, hop: int = HOP) -> Optional[f
 # when given none. The same numbers give the same sound again; another variation, or another
 # recipe, other chances. Not in __all__: no method of a Sound.
 
-_chances: dict = {"recipe": 0, "rng": None}
+_chances: dict = {"recipe": 0, "rng": None, "run": [0]}
+_own_chances = __import__("threading").local()   # a thread's own (audio_compose tries candidates in threads)
+
+
+def set_thread_chances(key: Optional[list], rng_key: Optional[list] = None) -> None:
+    """This thread takes its chances from key (run_key gives it; chances a generator from rng_key, else
+    from key), not the run's; None: the run's again."""
+    if key is None:
+        _own_chances.__dict__.clear()
+    else:
+        _own_chances.run = list(key)
+        _own_chances.rng = np.random.default_rng(list(rng_key if rng_key is not None else key))
 
 
 def set_recipe_seed(seed) -> None:
@@ -205,15 +227,27 @@ def seeds(p=None) -> list:
 
 def start_chances(p=None) -> np.random.Generator:
     """The run's generator, started again from its seeds and p's variation (1 when p has none)."""
-    made = np.random.default_rng(seeds(p) + [abs(int((p or {}).get("variation", 1) or 0))])
-    _chances["rng"] = made
+    key = seeds(p) + [abs(int((p or {}).get("variation", 1) or 0))]
+    made = np.random.default_rng(key)
+    _chances["rng"], _chances["run"] = made, key
     return made
+
+
+def run_key() -> list:
+    """The numbers the run's chances started from (its seeds and variation; [0] outside a run): a
+    choice made from them is the same each time the run is made again, and another variation's
+    another one, however many chances the code took before it."""
+    own = getattr(_own_chances, "run", None)
+    return list(own if own is not None else _chances["run"])
 
 
 def chances(rng=None) -> np.random.Generator:
     """rng when given, else the run's generator (outside a run: a fixed one, the same each time)."""
     if rng is not None:
         return rng
+    own = getattr(_own_chances, "rng", None)
+    if own is not None:
+        return own
     return _chances["rng"] if _chances["rng"] is not None else np.random.default_rng(0)
 
 

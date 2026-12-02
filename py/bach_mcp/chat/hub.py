@@ -32,10 +32,13 @@ Into the hub:
                                               Answers `<name> skills ...`
     clear_instance_names_map                  empty the map
     add_instance_names_map <name> <type>      generator | transformer | selector | score | synth | fx | buffer
-                                              | receiver; an instance that changes type starts a new
-                                              conversation, as with `new`. A receiver (a bachmcp.value on
-                                              another roll) is only read (read_score source): it has no
-                                              conversation and is never the active instance
+                                              | receiver | buffer_reference; an instance that changes type
+                                              starts a new conversation, as with `new`. A receiver (a
+                                              bachmcp.value on another roll) is only read (read_score
+                                              source), and so is a buffer_reference (bachmcp.soundref: a
+                                              sound or a group of sounds in shared memory, read by the buffer
+                                              instances' recipes): neither has a conversation or is ever
+                                              the active instance
     set_active_instance <name> [<type>]       with the type, the instance joins the map if new
     instances <name> <type> ...               Max's answer to `server get_instances`: the whole map
     <name> prompt <text>                      to that instance's conversation
@@ -47,16 +50,19 @@ Into the hub:
                                               aside as with `new`: prompted later, it begins a new conversation
                                               (and its buffer process worker ends)
 
+The buffer_reference instances are written, whenever the map or the playground changes, to
+<playground>/references/index.json (audio_reference.names: the runners have no map), and every
+buffer prompt gets a REFERENCES block (each reference in a few lines, from its analysis).
+
 A buffer instance (offline audio in Python) is run by its own runner in Max ([bachmcp.python] with
 audio_processing/max_runner.py), the only one that renders; the hub renders nothing. Its prompts
 carry the instance's settings as that runner wrote them (recipes/.settings/<name>.json) and its
-sound described by the hub. send_buffer_process asks that runner for its listen test, through Max:
+sound described by the hub. send_buffer_process asks that runner for its listen test through files
+in recipes/.history (the runner looks for the request itself; nothing goes through the patch), then:
 
-    <name> listen_buffer_process <id>         to Max: the patch calls listen <id> on the runner
-    <name> listening <id>                     from Max, at once; not the hub's: kept for the tool
-    <name> listened <id>                      from Max, the answer written; kept for the tool
-    <name> load_buffer_process <name>.json    to Max: the file passed and is saved; the patch calls
-                                              commit (the listened sound becomes the first option)
+    <name> load_buffer_process <name>.json    to Max: the file passed and is saved; the patch loads
+                                              and runs it, and that run starts from the listened sound
+    <name> listening <id>  <name> listened <id>   from Max (call listen, by hand): not the hub's
 
 Out of the hub, to Max and to the page:
 
@@ -158,12 +164,13 @@ from ..prompt.skill import with_built_in, with_verbosity
 from ..prompt.skills import SkillError, build, estimate_tokens, remove_compiled
 from ..tools.playground import prepare
 from ..tools.buffer_process_tools import serve_runner
-from ..tools.session import RECEIVER, TYPES, NoTarget, Target, direct, serve_instances, serve_targets
+from ..tools.session import BUFFER_REFERENCE, READ_ONLY, RECEIVER, TYPES, NoTarget, Target, direct, serve_instances, serve_targets
 from .engine import Conversation
 
 INSTANCE_COMMANDS = ("prompt", "stop", "new", "remove", "set_profile", "set_skills", "get_skills")
 # First words that are not an instance: the hub's own commands, Max's requests (bridge/max.py),
 # the lines for the server object and the page's state line.
+MAP_CHANGES = ("set_playground", "clear_instance_names_map", "add_instance_names_map", "set_active_instance", "instances")
 RESERVED = ("set_playground", "set_profile", "set_skills", "get_skills", "clear_instance_names_map", "add_instance_names_map", "set_active_instance",
             "instances", "server", "bach", "state")
 HISTORY_SHOWN = 400  # messages of a saved conversation sent to a page that connects
@@ -340,7 +347,38 @@ class Hub:
                 self._new(name, echo)
         else:
             return False
+        if head in MAP_CHANGES:
+            self._write_references()
         return True
+
+    def _references(self) -> List[str]:
+        with self._lock:
+            return [name for name, instance_type in self.instances.items() if instance_type == BUFFER_REFERENCE]
+
+    def _write_references(self) -> None:
+        """<playground>/references/index.json: the buffer_reference instances, for the runners that read
+        them (audio_reference.names: Max's runner and the hub's workers have no map of their own)."""
+        if not self.playground:
+            return
+        where = os.path.join(self.playground, "references")
+        found = self._references()
+        path = os.path.join(where, "index.json")
+        if not found and not os.path.exists(path):
+            return   # no references, ever: no folder
+        text = json.dumps({"references": found}, indent=1)
+        try:
+            os.makedirs(where, exist_ok=True)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    if f.read() == text:
+                        return
+            except OSError:
+                pass
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(path + ".tmp", path)
+        except OSError as exc:
+            self._warn(f"references: cannot write {path}: {exc}")
 
     def _set_playground(self, path: str, echo: bool) -> None:
         try:
@@ -473,7 +511,7 @@ class Hub:
             if self.instances.get(name) not in (None, instance_type):
                 self._start_over(name)
             self.instances[name] = instance_type
-            first = not self.active and instance_type != RECEIVER  # so that Claude's tools always have an instance
+            first = not self.active and instance_type not in READ_ONLY  # so that Claude's tools always have an instance
             if first:
                 self.active = name
         self._send("add_instance_names_map", name, instance_type, to_max=echo)
@@ -502,11 +540,11 @@ class Hub:
                 self._histories([name])
         with self._lock:
             known = name in self.instances
-            receiver = self.instances.get(name) == RECEIVER
-            if known and not receiver:
+            read_only = self.instances.get(name) in READ_ONLY
+            if known and not read_only:
                 self.active = name
-        if receiver:
-            self._warn(f"set_active_instance: {name} is a receiver: it is only read, never active")
+        if read_only:
+            self._warn(f"set_active_instance: {name} is a {self.instances.get(name)}: it is only read, never active")
         elif known:
             self._send("set_active_instance", name, to_max=echo)
         else:
@@ -530,9 +568,9 @@ class Hub:
                 elif name not in fresh:
                     self._conversations.pop(name, None)  # gone from the patch: its file stays for its return
             self.instances = fresh
-            moved = fresh.get(self.active) in (None, RECEIVER)
+            moved = fresh.get(self.active) in (None, *READ_ONLY)
             if moved:
-                self.active = next((name for name, instance_type in fresh.items() if instance_type != RECEIVER), "")
+                self.active = next((name for name, instance_type in fresh.items() if instance_type not in READ_ONLY), "")
             active = self.active
         self._send("clear_instance_names_map", to_max=False)
         for name, instance_type in fresh.items():
@@ -563,6 +601,8 @@ class Hub:
             return f"no instance {name or '(no name)'} in the patch"
         if instance_type == RECEIVER:
             return f"{name} is a receiver: it is never active; read it with read_score(source=\"{name}\")"
+        if instance_type == BUFFER_REFERENCE:
+            return f"{name} is a buffer_reference: it is never active; a buffer instance's recipe reads it"
         self._set_active(name, "", echo=True)
         return ""
 
@@ -573,6 +613,8 @@ class Hub:
             return f"no instance {name} in the map"
         if instance_type == RECEIVER:
             return f"{name} is a receiver: it has no conversation (it is read from another instance's)"
+        if instance_type == BUFFER_REFERENCE:
+            return f"{name} is a buffer_reference: it has no conversation (a buffer instance's recipe reads it)"
         if not self.playground:
             return "no playground: the patch sends set_playground <folder>"
         if self.make is None:
@@ -832,6 +874,10 @@ class Hub:
             text = f"{text}\n\n{settings}"
         self._stage(name, "analysing")
         analysis = self.processes.prompt_analysis(name)
+        references = self.processes.references(name, self._references())   # the buffer_reference instances
+        if references:
+            analysis = f"{analysis}\n\n{references}" if analysis else \
+                "[Bach's analysis of the sound, made for you: the user did not write it]\n" + references
         if not analysis:
             return text
         self._send(name, "note", "sound analysis added", web_only=True)

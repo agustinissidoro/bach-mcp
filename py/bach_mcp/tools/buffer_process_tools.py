@@ -11,11 +11,9 @@ Before a file is kept it is checked:
     process(x, sr, p), imports only from ALLOWED, calls none of FORBIDDEN, uses only names
     audio_core and audio_treat have, reads only parameters it declares, and calls nothing the
     instance's settings exclude;
-  - in Max's runner, asked through the patch (the listen test): the draft is written with a
-    request (recipes/.history/.<name>.listen.json), and
-
-        <name> listen_buffer_process <id>                    to Max: the patch calls listen <id>
-        <name> listening <id>  ...  <name> listened <id>     from Max (the answer in .<name>.listened.json)
+  - in Max's runner (the listen test), through files only: the draft is written with a request
+    (recipes/.history/.<name>.listen.json); the runner looks for it, takes it at once
+    (.<name>.listening.json) and writes its answer (.<name>.listened.json).
 
     There it runs on a two-second test sound, at its declared values and at both ends of every
     slider (a file that reads the sound database: every slider low, then every slider high), then
@@ -26,8 +24,8 @@ Only a file that passes replaces the previous version (kept in recipes/.history)
 
     <name> load_buffer_process <name>.json                  to Max: the panel's file
 
-and the patch calls commit: the runner loads the recipe and puts the sound the listen test made
-into <target>.1 as it is, then renders the other options. Nothing is rendered twice, and what the
+and the patch loads and runs it as it always did: the runner keeps the sound the listen test made
+and that run puts it into <target>.1 as it is, then renders the other options. Nothing is rendered twice, and what the
 model read is what the user hears first.
 
 The instance's settings are its runner's: it writes them to recipes/.settings/<name>.json
@@ -82,11 +80,12 @@ BUFFER_PROCESS_TOOLS = ("send_buffer_process",)
 BUFFER_PROCESS_TYPES = ("buffer",)
 
 ALLOWED = ("numpy", "scipy", "math", "cmath", "random", "itertools", "functools", "collections", "statistics",
-           "dataclasses", "typing", "audio_core", "audio_treat", "audio_corpus", "audio_compose",
+           "dataclasses", "typing", "audio_core", "audio_treat", "audio_corpus", "audio_compose", "audio_reference",
            "pedalboard", "sklearn", "librosa", "soundfile")
 FORBIDDEN = ("open", "exec", "eval", "compile", "__import__", "input", "breakpoint", "globals", "locals", "vars")
 CHECK_TIMEOUT_SECONDS = 120.0
-ACK_SECONDS = 15.0                           # Max's runner says "listening" at once, or it is not there
+ACK_SECONDS = 15.0                           # Max's runner takes the request at once, or it is not there
+LISTEN_POLL_SECONDS = 0.1                    # how often the answer files are looked for
 LISTEN_SECONDS = TIMEOUT_SECONDS + 60.0      # its worker gives up after TIMEOUT_SECONDS, and answers
 
 
@@ -130,7 +129,17 @@ def _settings_refusal(tree: ast.AST, settings: BufferSettings) -> Optional[Dict[
                             if a.name != "*" else "from audio_treat import *: name the functions (some are excluded)"}
                 if node.module == "audio_corpus" and a.name in ("corpus", "*") and not settings.database:
                     return {"line": node.lineno, "error": "the sound database is not among this instance's soundfile_sources"}
+    modules = set(alias)
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update((a.asname or a.name).split(".")[0] for a in node.names)
+    treat = library_names("audio_treat")
+    for node in ast.walk(tree):
+        # a Sound's method is the audio_treat function of that name (s.stretch(2) is at.stretch)
+        if (refused and isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in refused
+                and node.func.attr in treat and not (isinstance(node.func.value, ast.Name) and node.func.value.id in modules)):
+            return {"line": node.lineno, "error": f".{node.func.attr}() is audio_treat's {node.func.attr}, excluded by this "
+                    f"instance's fx settings (not allowed: {', '.join(sorted(refused))})"}
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in alias:
             module = alias[node.value.id]
             if module == "audio_treat" and node.attr in refused:
@@ -165,10 +174,14 @@ def library_names(module: str) -> frozenset:
             names.add(node.name)
         elif isinstance(node, ast.Assign):
             for t in node.targets:
+                if isinstance(t, (ast.Tuple, ast.List)):   # N_FFT, HOP = 2048, 512
+                    names.update(e.id for e in t.elts if isinstance(e, ast.Name))
                 if isinstance(t, ast.Name):
                     names.add(t.id)
                     if t.id == "__all__" and isinstance(node.value, (ast.List, ast.Tuple)):
                         names.update(e.value for e in node.value.elts if isinstance(e, ast.Constant))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
     return frozenset(n for n in names if not n.startswith("_"))
 
 
@@ -214,9 +227,11 @@ def _roles_asked(tree: ast.AST) -> List[tuple]:
             continue
         fn = node.func
         name = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
-        if name == "material" and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) \
-                and isinstance(node.args[1].value, str):
-            out.append((node.args[1].value, node.lineno))
+        if name != "material":
+            continue
+        given = node.args[1] if len(node.args) >= 2 else next((k.value for k in node.keywords if k.arg == "name"), None)
+        if isinstance(given, ast.Constant) and isinstance(given.value, str):
+            out.append((given.value, node.lineno))
     return out
 
 
@@ -240,6 +255,20 @@ def negative_calls(code: str, settings: Optional[BufferSettings]) -> List[str]:
                 found[name] = node.lineno
     return [f"the code calls {name} (line {line}), which the user's negative prompt ({settings.negative}) asks not "
             "to make: take it out unless the user asked for it in this prompt" for name, line in found.items()]
+
+
+def negative_said(settings: Optional[BufferSettings]) -> str:
+    """The user's negative prompt said to the model in every answer (a model that reaches the tool
+    without the hub's prompt learns it here): what not to make, in the material and in the processing."""
+    from ..audio_processing.settings import negative_calls as calls_of, treatments
+    if settings is None or not settings.negative:
+        return ""
+    terms = settings.negative_terms()
+    named = sorted(set(treatments()) & calls_of(terms))
+    return ("The user does NOT want: " + "; ".join(terms) + ". Keep it out of the material (the searches already rank "
+            "away from it; never write \"no ...\" in a text) and out of the processing: no treatment, plugin, layer or "
+            "spread choice that makes it" + (f" (audio_treat {', '.join(named)} would)" if named else "")
+            + ". audio_compose.toward already leaves those ways out and holds back tries that come closer to it.")
 
 
 def static_check(code: str, declared: Set[str], settings: Optional[BufferSettings] = None,
@@ -275,6 +304,11 @@ def static_check(code: str, declared: Set[str], settings: Optional[BufferSetting
                             "error": f"import {name}: only {', '.join(ALLOWED)} may be imported"}
         elif isinstance(node, ast.Name) and node.id in FORBIDDEN:
             return {"ok": False, "error": f"{node.id} is not allowed in a process file", "line": node.lineno}
+        elif isinstance(node, ast.ExceptHandler) and all(
+                isinstance(b, ast.Pass) or (isinstance(b, ast.Expr) and isinstance(b.value, ast.Constant)) for b in node.body):
+            return {"ok": False, "line": node.lineno, "error": "an except that only passes hides the failure: the listen "
+                    "test then measures a sound without that step and never says why. Let it raise (the error comes "
+                    "back with its line), or do something in its place (another treatment, another material)"}
         elif isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr not in ("__name__", "__doc__"):
             return {"ok": False, "error": f"{node.attr} is not allowed in a process file", "line": node.lineno}
     unknown = _unknown_library_call(tree)
@@ -297,9 +331,9 @@ def static_check(code: str, declared: Set[str], settings: Optional[BufferSetting
     if refused:
         return {"ok": False, **refused}
     asked = _roles_asked(tree)
-    if asked and settings is not None and not settings.database:
-        return {"ok": False, "line": asked[0][1], "error": "material() reads the sound database, which is not among "
-                "this instance's soundfile_sources"}
+    if asked and settings is not None and not settings.database and not settings.freesound:
+        return {"ok": False, "line": asked[0][1], "error": "material() reads the sound databases, and none (neither the "
+                "user's nor Freesound's) is among this instance's soundfile_sources"}
     if roles is not None:
         for role, where in asked:
             if role not in roles:
@@ -380,6 +414,10 @@ _DOC = """ONLY for a buffer instance: offline processing of a recorded sound, as
           rooms ...) and `audio_compose` (Sounds
           that keep their sources, a Canvas to place them on; return the Canvas or a Sound).
           Then x may be empty: the file runs all the same.
+          `audio_reference` reads the patch's references (the prompt's REFERENCES: a sound or a group
+          of sounds the user holds in Max): reference("<name>").sound(sr) / .sounds(sr) / .first(sr) /
+          .last(sr), and .corpus(), its analysis with the database's find(); a material role takes
+          from one with "from": ["<name>"]. Only when the prompt names one.
         params: the panel, one entry for each parameter the code reads, with its starting value:
           {"mix": {"type": "slider", "range": [0, 1], "value": 0.3},
            "size_ms": {"type": "slider", "range": [10, 2000], "value": 400, "unit": "ms"},
@@ -395,10 +433,22 @@ _DOC = """ONLY for a buffer instance: offline processing of a recorded sound, as
           quality. show: x, y, z, size, colour or shape. Sent again, they replace the old ones; not
           sent, the old ones stay only while the params are the same.
         materials: optional, the roles the code takes its sounds by, as audio_corpus.find's
-          arguments: {"<role>": {"text": "<one sound, as a caption>", "level": "event",
+          arguments: {"<role>": {"text": "<one sound, as a caption>", "level": "attack",
           "where": {"duration_ms": [<shortest>, <longest>]}, "per_file": 2, "limit": 30}}; the code
           calls audio_compose.material(p, "<role>") (one unit) or material(p, "<role>", 12) (a list),
           and the user browses and chooses the candidates. Not sent: the old roles the code still names stay.
+          A role may say which layer it feeds: "layer": "<a layer>".
+        layers: optional but usual, the layers this sound is made of, which depend entirely on the sound
+          (a hit may be three, a dense texture seven), each said as it sounds alone:
+          {"<a layer>": {"text": "<what it sounds like alone, as a caption>", "description": "<its part>"}};
+          the code places each layer's sounds on canvas.layer("<a layer>") (its own chain with
+          layer.master). The listen test measures each layer alone: its share, its register, what the
+          mix loses without it, and how close it is to its text, as found and as treated.
+          Not sent: the old layers the code still names stay.
+        spread: optional, what else changes from one option of a run to the next besides the
+          material: {"<a slider>": [<low>, <high>]} (each option another value), {"<a menu>":
+          ["<choice>", "<choice>"]} (each option the next choice: another way to the sound), {"<a
+          toggle>": [false, true]}. Option 1 keeps the panel's values; never a parameter a quality moves.
         The answer describes the result next to the source (levels, spectrum, a text spectrogram,
         what it sounds like, how close to the prompt), and what each quality does between its
         ends: call again only if that shows the result missed what was asked.
@@ -420,8 +470,10 @@ def _names_in(code: str) -> Optional[Set[str]]:
             fn = node.func
             name = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
             at = 1 if name == "material" else 0 if name == "candidates" else None
-            if at is not None and (len(node.args) <= at or not isinstance(node.args[at], ast.Constant)):
-                return None
+            if at is not None:
+                given = node.args[at] if len(node.args) > at else next((k.value for k in node.keywords if k.arg == "name"), None)
+                if not isinstance(given, ast.Constant):
+                    return None
     return found
 
 
@@ -444,12 +496,13 @@ def _kept(panel: str, declared: Dict[str, Any], code: str = "",
         kept["spread"] = {k: v for k, v in kept["spread"].items() if k in declared}
         if not kept["spread"]:
             del kept["spread"]
-    if isinstance(kept.get("materials"), dict) and code:
-        named = _names_in(code)
-        if named is not None:
-            kept["materials"] = {role: v for role, v in kept["materials"].items() if role in named}
-            if not kept["materials"]:
-                del kept["materials"]
+    for key in ("materials", "layers"):   # only the roles and the layers the new code still names
+        if isinstance(kept.get(key), dict) and code:
+            named = _names_in(code)
+            if named is not None:
+                kept[key] = {k: v for k, v in kept[key].items() if k in named or k.split("/")[-1] in named}
+                if not kept[key]:
+                    del kept[key]
     if "qualities" in kept:
         before = old.get("params") if isinstance(old.get("params"), dict) else {}
         try:
@@ -468,7 +521,9 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
 
     def send_buffer_process(code: str, params: Union[Dict[str, Any], str, None] = None,
                             qualities: Union[Dict[str, Any], str, None] = None,
-                            materials: Union[Dict[str, Any], str, None] = None) -> str:
+                            materials: Union[Dict[str, Any], str, None] = None,
+                            layers: Union[Dict[str, Any], str, None] = None,
+                            spread: Union[Dict[str, Any], str, None] = None) -> str:
         try:
             t = target()
         except NoTarget as exc:
@@ -481,6 +536,7 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
         try:
             declared = _params(params)
             new_qualities, new_materials = _object(qualities, "qualities"), _object(materials, "materials")
+            new_layers, new_spread = _object(layers, "layers"), _object(spread, "spread")
         except ValueError as exc:
             return f"ERROR: {exc}. Nothing was loaded."
 
@@ -491,16 +547,36 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
         kept = _kept(panel, declared, code or "", left)
         if new_qualities is not None:
             kept["qualities"], left = new_qualities, []
+        left_qualities = list(left)
         if new_materials is not None:
             kept["materials"] = new_materials
+        if new_layers is not None:
+            kept["layers"] = new_layers
+        if new_spread is not None:
+            kept["spread"] = new_spread
+        elif kept.get("spread"):   # an old spread that no longer fits (a quality moves it now): dropped
+            try:
+                space.spread_of(kept, declared)
+            except space.SpaceError:
+                left_spread = list(kept.pop("spread"))
+                left.append(f"the spread of the previous version ({', '.join(left_spread)}) was dropped: it no longer "
+                            "fits the parameters and qualities. Send spread again if the options should differ by more "
+                            "than their material")
         try:
             roles = space.materials_of(kept)
             qualities_kept = space.qualities_of(kept, declared)
+            layers_kept = space.layers_of(kept)
+            spread_kept = space.spread_of(kept, declared)
         except space.SpaceError as exc:
             return f"ERROR: {exc}. Nothing was loaded. Fix it and call send_buffer_process again."
+        if layers_kept:
+            kept["layers"] = layers_kept
         text = code.rstrip() + "\n"
         found = static_check(text, set(declared), settings, set(roles))
         again = "Fix this and call send_buffer_process again with the whole file and its params."
+        negative = negative_said(settings)
+        if negative:
+            again += f"\n{negative}"
         if not found["ok"]:
             where = f"{name}.py" + (f" line {found['line']}" if found.get("line") else "")
             return f"ERROR in {where}: {found['error']}. Nothing was loaded. {again}"
@@ -513,8 +589,8 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
             f.write(text)
         seed = secrets.randbelow(999_999) + 1   # the recipe's own: another recipe never repeats this one's chances
         request = {"id": str(time.time_ns() % 1_000_000_000), "file": draft, "spec": declared, "materials": roles,
-                   "qualities": qualities_kept, "goal": _runner.goal(name) if _runner is not None else "",
-                   "seed": seed}
+                   "qualities": qualities_kept, "layers": layers_kept, "spread": spread_kept,
+                   "goal": _runner.goal(name) if _runner is not None else "", "seed": seed}
         heard = listen_in_max(bridge, name, history, request)
         if not heard.get("ok"):
             os.remove(draft)
@@ -532,9 +608,15 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
             if previous != text:
                 shutil.copy2(final, os.path.join(history, f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.py"))
         os.replace(draft, final)
-        about = {"description": found["description"], "params": declared, **kept, "seed": seed}
-        with open(panel, "w", encoding="utf-8") as f:
+        # what the runner wrote into the .json while the listen test ran (the user's lists, negative prompt,
+        # style reference ...) is read again: only what this call decides comes from before the test
+        ours = ("qualities", "materials", "layers", "spread")
+        now = {k: v for k, v in _kept(panel, declared, text).items() if k not in ours}
+        about = {"description": found["description"], "params": declared, **now,
+                 **{k: kept[k] for k in ours if k in kept}, "seed": seed}
+        with open(panel + ".tmp", "w", encoding="utf-8") as f:
             json.dump(about, f, indent=1)
+        os.replace(panel + ".tmp", panel)
 
         bridge.flush()
         status = (f"and sent to Max ({name})" if bridge.send(line(name, "load_buffer_process", f"{name}.json"))
@@ -554,33 +636,39 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
             made_of = (f"\nMade of {made['sounds']} sounds placed, from {made['units']} units of {made['files']} files "
                        f"of the database (recipes/{name}.manifest.json lists them once Max has run it)." if made else "")
             ends = heard.get("qualities") or []
+            layered = "\n".join(x for x in (heard.get("selection_line"), heard.get("layers_line")) if x)
             check = (heard.get("materials_check") or {}).get("line")
             options = heard.get("options_check")
             listened = (f"\n\nListen test on the real sound: {heard['frames']} frames, {heard['channels']} ch at "
                         f"{heard['sr']:g} Hz in {heard['ms']} ms; {in_max}.{notes_heard}{made_of}"
+                        + (f"\n{layered}" if layered else "")
                         + (f"\n{check}" if check else "") + (f"\n{options}" if options else "")
                         + ("\nSource -> result:\n" + "\n".join(changes) if changes else "")
                         + ("\nEach quality from 0 to 1 (the others where they start)" + (
                             f"; CLAP distances, for scale: {clap_scale()}" if any("in CLAP" in e for e in ends) else "")
                            + ":\n" + "\n".join(ends) if ends else "")
                         + f"\n\n{heard['text']}")
-        if left:
-            left = [f"the qualities of the previous version ({', '.join(left)}) were dropped: this version declares "
-                    "other parameters. Send qualities again to give it a space"]
+        if left_qualities:
+            left = [f"the qualities of the previous version ({', '.join(left_qualities)}) were dropped: this version "
+                    "declares other parameters. Send qualities again to give it a space"] + left[len(left_qualities):]
         notes = "".join(f"Note: {w}.\n" for w in list(result.get("warnings") or [])
                         + negative_calls(text, settings) + left)
         names = ", ".join(declared) or "(none)"
         spaces = ""
         if qualities_kept:
             spaces += f"Qualities (the space view): {', '.join(qualities_kept)}\n"
+        if layers_kept:
+            spaces += f"Layers (each measured alone in the listen test): {', '.join(layers_kept)}\n"
         if roles:
             spaces += f"Material roles (browsed and chosen in the space view): {', '.join(roles)}\n"
+        if spread_kept:
+            spaces += f"Spread over a run's options besides the material: {', '.join(spread_kept)}\n"
         runs = f"{result['runs']} runs" if result.get("runs") else "Runs"
         return (f"OK. Saved as recipes/{name}.py {status}.\n"
                 f'Shown above its panel: "{found["description"]}"\n'
                 f"Parameters (now a panel in Max): {names}\n{spaces}"
                 f"Checked: {runs} on a two-second stereo test sound at 48000 Hz (declared values and "
-                f"both ends of every slider).\n{notes}"
+                f"both ends of every slider).\n{notes}" + (f"{negative}\n" if negative else "") +
                 f"Measured, not heard: the listen test below describes the result.{listened}")
 
     send_buffer_process.__doc__ = _DOC
@@ -588,12 +676,14 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
 
 
 def listen_in_max(bridge: Any, name: str, history: str, request: Dict[str, Any]) -> Dict[str, Any]:
-    """The listen test, asked of the instance's runner in Max: the request into
-    <history>/.<name>.listen.json, `<name> listen_buffer_process <id>` to Max, then its answer from
-    .<name>.listened.json once Max says `<name> listened <id>` (it says `<name> listening <id>` at once,
-    within ACK_SECONDS, or it is not there). The two files are removed. {"ok": False, "max": True,
-    "error"} when Max does not answer; else the runner's answer (runner.listen)."""
+    """The listen test, asked of the instance's runner in Max through files only (the patch is not
+    involved): the request into <history>/.<name>.listen.json; the runner, which looks for it
+    (max_runner's watch), writes .<name>.listening.json with its id at once (within ACK_SECONDS, or it
+    is not there), then its answer into .<name>.listened.json. The three files are removed. {"ok":
+    False, "max": True, "error"} when the runner does not answer; else its answer (runner.listen).
+    bridge is not used: kept for the callers."""
     asked = os.path.join(history, f".{name}.listen.json")
+    taken = os.path.join(history, f".{name}.listening.json")
     answered = os.path.join(history, f".{name}.listened.json")
     request_id = str(request["id"])
 
@@ -604,38 +694,34 @@ def listen_in_max(bridge: Any, name: str, history: str, request: Dict[str, Any])
             except OSError:
                 pass
 
-    gone(answered)
+    def has_id(path: str) -> Optional[Dict[str, Any]]:
+        try:
+            with open(path, encoding="utf-8") as f:
+                found = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return found if isinstance(found, dict) and str(found.get("id")) == request_id else None
+
+    gone(taken, answered)
     with open(asked + ".tmp", "w", encoding="utf-8") as f:
         json.dump(request, f)
     os.replace(asked + ".tmp", asked)
     try:
-        bridge.flush()
-        if not bridge.send(line(name, "listen_buffer_process", request_id)):
-            return {"ok": False, "max": True, "error": "Max could not be reached (is the patch open?)"}
         acked, start = False, time.monotonic()
         while True:
-            left = start + (LISTEN_SECONDS if acked else ACK_SECONDS) - time.monotonic()
-            if left <= 0:
+            answer = has_id(answered)
+            if answer is not None:
+                return answer
+            if not acked and has_id(taken) is not None:
+                acked, start = True, time.monotonic()
+            if time.monotonic() - start > (LISTEN_SECONDS if acked else ACK_SECONDS):
                 return {"ok": False, "max": True, "error":
                         f"Max's runner for {name} did not finish the listen test within {LISTEN_SECONDS:.0f} s" if acked
                         else f"Max's runner for {name} did not answer (is the patch open, with its [bachmcp.python] "
                              "running?)"}
-            said = bridge.receive(min(left, 1.0))
-            w = [str(v) for v in words(said)] if said else []
-            if len(w) < 3 or w[0] != name or w[2] != request_id:
-                continue   # another line, or an answer to an earlier request
-            if w[1] == "listening":
-                acked = True
-            elif w[1] == "listened":
-                try:
-                    with open(answered, encoding="utf-8") as f:
-                        answer = json.load(f)
-                except (OSError, ValueError) as exc:
-                    return {"ok": False, "max": True, "error": f"the listen test's answer could not be read ({exc})"}
-                if str(answer.get("id")) == request_id:
-                    return answer
+            time.sleep(LISTEN_POLL_SECONDS)
     finally:
-        gone(asked, answered)
+        gone(asked, taken, answered)
 
 
 __all__ = ["register_buffer_process_tools", "static_check", "run_check", "serve_runner", "BUFFER_PROCESS_TOOLS", "BUFFER_PROCESS_TYPES",

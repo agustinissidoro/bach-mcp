@@ -9,7 +9,7 @@
             "modernui": 1
         },
         "classnamespace": "box",
-        "rect": [ 478.0, 123.0, 810.0, 853.0 ],
+        "rect": [ 98.0, 95.0, 843.0, 908.0 ],
         "showrootpatcherontab": 0,
         "boxes": [
             {
@@ -58,9 +58,31 @@
                             "modernui": 1
                         },
                         "classnamespace": "box",
-                        "rect": [ 478.0, 149.0, 810.0, 827.0 ],
+                        "rect": [ 98.0, 121.0, 843.0, 882.0 ],
                         "showontab": 1,
                         "boxes": [
+                            {
+                                "box": {
+                                    "id": "obj-3",
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 631.0, 260.5, 61.0, 22.0 ],
+                                    "text": "reanalyse"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "id": "obj-21",
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 314.0, 261.0, 33.0, 22.0 ],
+                                    "text": "read"
+                                }
+                            },
                             {
                                 "box": {
                                     "id": "obj-24",
@@ -186,7 +208,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 260.0, 247.0, 23.0 ],
-                                    "text": "query level: event order: -peak_db limit: 5"
+                                    "text": "query level: attack order: -peak_db limit: 5"
                                 }
                             },
                             {
@@ -273,12 +295,13 @@
                                 "box": {
                                     "fontsize": 13.0,
                                     "id": "obj-18",
+                                    "linecount": 3,
                                     "maxclass": "message",
                                     "numinlets": 2,
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
-                                    "patching_rect": [ 490.0, 500.0, 420.0, 23.0 ],
-                                    "text": "stale 18574."
+                                    "patching_rect": [ 490.0, 500.0, 420.0, 52.0 ],
+                                    "text": "open /Users/agustin/Documents/GitHub/bach-mcp/playground/databases/mydatabase.db"
                                 }
                             },
                             {
@@ -289,8 +312,8 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 490.5, 628.0, 488.0, 50.0 ],
-                                    "text": "right outlet: progress <index> <total> <status> <path>,\ndone <analysed> <changed> <moved> <missing> <removed> <failed> <seconds>,\nopen <path>, stale <n>, error <words>"
+                                    "patching_rect": [ 490.5, 628.0, 524.0, 50.0 ],
+                                    "text": "right outlet: progress <index> <total> <status> <path>,\ndone <analysed> <changed> <moved> <missing> <removed> <failed> <seconds> <left>,\nopen <path>, stale <n>, error <words>"
                                 }
                             },
                             {
@@ -364,6 +387,13 @@
                             {
                                 "patchline": {
                                     "destination": [ "obj-14", 0 ],
+                                    "midpoints": [ 323.5, 312.0, 39.5, 312.0 ],
+                                    "source": [ "obj-21", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-14", 0 ],
                                     "source": [ "obj-22", 0 ]
                                 }
                             },
@@ -371,6 +401,13 @@
                                 "patchline": {
                                     "destination": [ "obj-14", 0 ],
                                     "source": [ "obj-24", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-14", 0 ],
+                                    "midpoints": [ 640.5, 312.0, 39.5, 312.0 ],
+                                    "source": [ "obj-3", 0 ]
                                 }
                             },
                             {
@@ -421,7 +458,7 @@
                             "modernui": 1
                         },
                         "classnamespace": "box",
-                        "rect": [ 0.0, 26.0, 810.0, 827.0 ],
+                        "rect": [ 0.0, 26.0, 843.0, 882.0 ],
                         "showontab": 1,
                         "boxes": [
                             {
@@ -459,7 +496,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 130.0, 319.0, 23.0 ],
-                                    "text": "query level: event where: { envelope: impulse } limit: 5"
+                                    "text": "query level: attack where: { envelope: impulse } limit: 5"
                                 }
                             },
                             {
@@ -482,7 +519,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 160.0, 506.0, 23.0 ],
-                                    "text": "query level: event where: { centroid_mean: [ 3000 null ] } order: -centroid_mean limit: 5"
+                                    "text": "query level: attack where: { centroid_mean: [ 3000 null ] } order: -centroid_mean limit: 5"
                                 }
                             },
                             {
@@ -493,7 +530,7 @@
                                     "numinlets": 1,
                                     "numoutlets": 0,
                                     "patching_rect": [ 542.0, 161.0, 320.0, 21.0 ],
-                                    "text": "bright events, brightest first"
+                                    "text": "bright attacks, brightest first"
                                 }
                             },
                             {
@@ -505,7 +542,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 190.0, 452.0, 23.0 ],
-                                    "text": "query level: event where: { attack_ms: [ null 20 ] envelope: sustained } limit: 5"
+                                    "text": "query level: attack where: { attack_ms: [ null 20 ] envelope: sustained } limit: 5"
                                 }
                             },
                             {
@@ -528,7 +565,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 220.0, 444.0, 23.0 ],
-                                    "text": "query level: phase where: { phase: sustain duration_ms: [ 500 null ] } limit: 5"
+                                    "text": "query level: file where: { layers: [ 3 null ] } order: -layers limit: 5"
                                 }
                             },
                             {
@@ -538,8 +575,8 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 484.0, 221.0, 320.0, 21.0 ],
-                                    "text": "sustains of at least half a second"
+                                    "patching_rect": [ 484.0, 221.0, 366.0, 21.0 ],
+                                    "text": "sounds with three layers or more (layers: how many a file has)"
                                 }
                             },
                             {
@@ -574,7 +611,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 280.0, 425.0, 23.0 ],
-                                    "text": "query level: grid where: { name: drumLoop.aif } order: -flux_mean limit: 5"
+                                    "text": "query level: layer near: { text: \"a bowed string\" } limit: 5"
                                 }
                             },
                             {
@@ -585,7 +622,7 @@
                                     "numinlets": 1,
                                     "numoutlets": 0,
                                     "patching_rect": [ 462.0, 281.0, 320.0, 21.0 ],
-                                    "text": "the busiest 100 ms of one sound"
+                                    "text": "layers like these words (CLAP of each layer)"
                                 }
                             },
                             {
@@ -597,7 +634,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 310.0, 376.0, 23.0 ],
-                                    "text": "query level: event near: { centroid_mean: 1500 lufs: -20 } limit: 5"
+                                    "text": "query level: attack near: { centroid_mean: 1500 lufs: -20 } limit: 5"
                                 }
                             },
                             {
@@ -608,7 +645,7 @@
                                     "numinlets": 1,
                                     "numoutlets": 0,
                                     "patching_rect": [ 415.0, 311.0, 320.0, 21.0 ],
-                                    "text": "events nearest these values"
+                                    "text": "attacks nearest these values"
                                 }
                             },
                             {
@@ -620,7 +657,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 340.0, 353.0, 23.0 ],
-                                    "text": "query level: event near: { unit: 20 by: [ mfcc_mean ] } limit: 5"
+                                    "text": "query level: attack near: { unit: 20 by: [ mfcc_mean ] } limit: 5"
                                 }
                             },
                             {
@@ -631,7 +668,7 @@
                                     "numinlets": 1,
                                     "numoutlets": 0,
                                     "patching_rect": [ 393.0, 341.0, 320.0, 21.0 ],
-                                    "text": "events whose timbre is like unit 20's"
+                                    "text": "attacks whose timbre is like unit 20's"
                                 }
                             },
                             {
@@ -643,7 +680,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 370.0, 237.0, 23.0 ],
-                                    "text": "query level: event order: random limit: 1"
+                                    "text": "query level: attack order: random limit: 1"
                                 }
                             },
                             {
@@ -654,7 +691,7 @@
                                     "numinlets": 1,
                                     "numoutlets": 0,
                                     "patching_rect": [ 278.0, 371.0, 320.0, 21.0 ],
-                                    "text": "any event"
+                                    "text": "any attack"
                                 }
                             },
                             {
@@ -1041,7 +1078,7 @@
                             "modernui": 1
                         },
                         "classnamespace": "box",
-                        "rect": [ 0.0, 26.0, 810.0, 827.0 ],
+                        "rect": [ 0.0, 26.0, 843.0, 882.0 ],
                         "showontab": 1,
                         "boxes": [
                             {
@@ -1178,11 +1215,12 @@
                                 "box": {
                                     "fontsize": 13.0,
                                     "id": "obj-12",
+                                    "linecount": 4,
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 128.6, 250.0, 256.0, 21.0 ],
-                                    "text": "the sounds made with other settings (stale)"
+                                    "patching_rect": [ 128.6, 250.0, 256.0, 65.0 ],
+                                    "text": "the parts made with other settings (stale): a new CLAP redoes only the CLAP;\nadd @for <minutes> or @files <n> to stop by itself and go on another day"
                                 }
                             },
                             {
@@ -1604,7 +1642,7 @@
                             "modernui": 1
                         },
                         "classnamespace": "box",
-                        "rect": [ 0.0, 26.0, 810.0, 827.0 ],
+                        "rect": [ 0.0, 26.0, 843.0, 882.0 ],
                         "showontab": 1,
                         "boxes": [
                             {
@@ -1665,7 +1703,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 160.0, 288.4, 23.0 ],
-                                    "text": "analysis grid_ms 200 grid_hop_ms 200"
+                                    "text": "analysis levels section attack layer event phase grid"
                                 }
                             },
                             {
@@ -1676,7 +1714,7 @@
                                     "numinlets": 1,
                                     "numoutlets": 0,
                                     "patching_rect": [ 328.4, 160.0, 560.0, 21.0 ],
-                                    "text": "longer grid slices (default 100 every 100 ms)"
+                                    "text": "events, phases and grid slices too (off by default)"
                                 }
                             },
                             {
@@ -1688,7 +1726,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 30.0, 190.0, 281.0, 23.0 ],
-                                    "text": "analysis levels section event phase"
+                                    "text": "analysis levels section attack"
                                 }
                             },
                             {
@@ -1699,7 +1737,7 @@
                                     "numinlets": 1,
                                     "numoutlets": 0,
                                     "patching_rect": [ 321.0, 190.0, 560.0, 21.0 ],
-                                    "text": "no grid (file is always there)"
+                                    "text": "no layers (file is always there)"
                                 }
                             },
                             {
@@ -1853,12 +1891,12 @@
                                 "box": {
                                     "fontsize": 13.0,
                                     "id": "obj-22",
-                                    "linecount": 3,
+                                    "linecount": 7,
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 490.0, 580.0, 326.0, 50.0 ],
-                                    "text": "The levels: file; section (where the material changes);\nevent (onset to onset); phase (attack, sustain, release);\ngrid (fixed slices). Every key is in the reference."
+                                    "patching_rect": [ 490.0, 580.0, 326.0, 108.0 ],
+                                    "text": "The levels: file; section (where the material changes);\nattack (a whole attack to the next; event: every onset, on request); layer (the sound taken apart into the content\nlayers it has, 2 to 6, each the whole length; one thing: stays whole);\nphase and grid only when asked. Every key is in the reference."
                                 }
                             },
                             {
@@ -1927,7 +1965,7 @@
                                     "numinlets": 1,
                                     "numoutlets": 0,
                                     "patching_rect": [ 306.2, 430.0, 420.0, 21.0 ],
-                                    "text": "CLAP of sections and events too (default: files only; slower)"
+                                    "text": "CLAP of sections and events too (default: files and layers; slower)"
                                 }
                             },
                             {
@@ -2061,7 +2099,7 @@
                             "modernui": 1
                         },
                         "classnamespace": "box",
-                        "rect": [ 0.0, 26.0, 810.0, 827.0 ],
+                        "rect": [ 0.0, 26.0, 843.0, 882.0 ],
                         "showontab": 1,
                         "boxes": [
                             {
@@ -2260,7 +2298,7 @@
                             "modernui": 1
                         },
                         "classnamespace": "box",
-                        "rect": [ 0.0, 26.0, 810.0, 827.0 ],
+                        "rect": [ 0.0, 26.0, 843.0, 882.0 ],
                         "showontab": 1,
                         "boxes": [],
                         "lines": []

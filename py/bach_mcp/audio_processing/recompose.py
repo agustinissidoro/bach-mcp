@@ -101,6 +101,29 @@ def recipe_json(path: str) -> Dict[str, Any]:
     return found
 
 
+def apply_scope(recipe: str, about: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """What the instance's worker gives audio_corpus.set_scope, for this recipe: the material_use /
+    material_exclude lists ("material_lists"), the negative prompt and the style reference its .json
+    keeps (as runner.load reads them), over the instance's sources when its runner wrote them
+    (<playground>/recipes/.settings/<name>.json, for a recipe in <playground>/recipes/; else, or with
+    --db, every database). Returns the scope set."""
+    from bach_mcp.audio_processing.settings import read_settings, settings_path
+    about = recipe_json(recipe) if about is None else about
+    lists = about.get("material_lists") if isinstance(about.get("material_lists"), dict) else {}
+    scope: Dict[str, Any] = {"use": list(lists.get("use") or []), "exclude": list(lists.get("exclude") or []),
+                             "negative": str(about.get("negative_prompt") or ""),
+                             "reference": list(about.get("style_reference") or [])}
+    folder = os.path.dirname(os.path.abspath(recipe))
+    name = os.path.splitext(os.path.basename(recipe))[0]
+    playground = os.path.dirname(folder)
+    if (os.path.basename(folder) == "recipes" and not os.environ.get("BACHMCP_DATABASE")
+            and os.path.isfile(settings_path(playground, name))):
+        sources = read_settings(playground, name).scope()
+        scope.update(databases=sources["databases"], freesound=sources["freesound"], playground=playground)
+    audio_corpus.set_scope(scope)
+    return scope
+
+
 def declared(path: str, fn: Callable[..., Any]) -> Dict[str, Any]:
     """The file's parameters: "params" of the .json next to it (none: no parameters)."""
     return dict(recipe_json(path).get("params") or {})
@@ -109,7 +132,13 @@ def declared(path: str, fn: Callable[..., Any]) -> Dict[str, Any]:
 def values_for(params: Dict[str, Any], spread: Dict[str, Any], fixed: Dict[str, Any], rng: np.random.Generator) -> Dict[str, Any]:
     """What one variation sets: the fixed values, and a value in its range for each spread parameter."""
     out: Dict[str, Any] = {}
-    for name, (low, high) in spread.items():
+    for name, choices in spread.items():
+        kind = (params.get(name) or {}).get("type")
+        if kind in ("menu", "toggle") or len(choices) != 2 or not all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                                                                    for c in choices):
+            out[name] = choices[int(rng.integers(len(choices)))]   # a menu: one of its ways
+            continue
+        low, high = choices
         value = float(rng.uniform(low, high))
         whole = isinstance(params.get(name, {}).get("value"), int) and not isinstance(params.get(name, {}).get("value"), bool)
         out[name] = int(round(value)) if whole else round(value, 4)
@@ -199,6 +228,7 @@ def render(recipe: str, out: str, n: int = 8, seed: int = 0, fixed: Optional[Dic
     fn = worker.load(recipe)
     params = declared(recipe, fn)
     about = recipe_json(recipe)
+    apply_scope(recipe, about)
     worker.set_seed({"file": recipe, "seed": about.get("seed", 0)})
     spread = dict(about.get("spread") or {})
     prompt = str(about.get("prompt") or "")
@@ -259,6 +289,7 @@ def render_points(recipe: str, out: str, points: List[Dict[str, Any]], seed: int
     fn = worker.load(recipe)
     params = declared(recipe, fn)
     about = recipe_json(recipe)
+    apply_scope(recipe, about)
     worker.set_seed({"file": recipe, "seed": about.get("seed", 0)})
     prompt = str(about.get("prompt") or "")
     qualities = space.qualities_of(about, params)
@@ -322,6 +353,7 @@ def candidates(recipe: str, role: str, out: str, sounds: bool = True,
     import soundfile
     recipe = os.path.abspath(recipe)
     about = recipe_json(recipe)
+    apply_scope(recipe, about)
     roles = space.materials_of(about)
     if role not in roles:
         raise RecipeError(f"no material {role} in the recipe's .json (it has: {', '.join(roles) or 'none'})")
@@ -485,7 +517,9 @@ def plan_points(recipe: str, at: Dict[str, float], explicit: List[Dict[str, floa
     if not swap:
         return [{"point": pt, "pins": dict(pins)} for pt in base]
     role, k = swap
-    roles = space.materials_of(recipe_json(os.path.abspath(recipe)))
+    about = recipe_json(os.path.abspath(recipe))
+    apply_scope(recipe, about)
+    roles = space.materials_of(about)
     if role not in roles:
         raise RecipeError(f"no material {role} in the recipe's .json (it has: {', '.join(roles) or 'none'})")
     audio_compose.set_materials(roles)
@@ -553,7 +587,7 @@ def main(argv=None) -> int:
     return 0 if any("file" in m for m in result.get("points", result.get("variations", []))) else 1
 
 
-__all__ = ["render", "render_points", "candidates", "plan_points", "follows", "measure", "declared", "values_for", "table",
+__all__ = ["render", "render_points", "apply_scope", "candidates", "plan_points", "follows", "measure", "declared", "values_for", "table",
            "candidates_table", "RecipeError", "MEASURES"]
 
 
