@@ -1,7 +1,7 @@
 """
 build.py
 --------
-Builds `Bach Installer.app` and the .dmg that carries it (macOS, Apple Silicon, unsigned).
+Builds `bachmcp Installer.app` and the .dmg that carries it (macOS, Apple Silicon, unsigned).
 
     python packaging/build.py                      a release: from a clean tree, Python fetched and checked
     python packaging/build.py --python-archive F   use this python-build-standalone archive (no download)
@@ -47,24 +47,24 @@ exec "$R/python/bin/python3" "$R/installer/installer.py"
 INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>Bach Installer</string>
-<key>CFBundleDisplayName</key><string>Bach Installer</string>
+<key>CFBundleName</key><string>bachmcp Installer</string>
+<key>CFBundleDisplayName</key><string>bachmcp Installer</string>
 <key>CFBundleIdentifier</key><string>org.bachmcp.installer</string>
 <key>CFBundleVersion</key><string>{version}</string>
 <key>CFBundleShortVersionString</key><string>{version}</string>
-<key>CFBundleExecutable</key><string>BachInstaller</string>
+<key>CFBundleExecutable</key><string>bachmcpInstaller</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSArchitecturePriority</key><array><string>arm64</string></array>
 </dict></plist>
 """
 
-READ_ME = """Bach Installer (unsigned)
+READ_ME = """bachmcp Installer (unsigned)
 
-1. Drag "Bach Installer" to your Applications folder (or anywhere), then open it.
+1. Drag "bachmcp Installer" to your Applications folder (or anywhere), then open it.
 2. macOS will say it cannot verify the app. That is expected: it is not signed.
    Click Done, then open System Settings > Privacy & Security, scroll down to
-   "Bach Installer was blocked", click Open Anyway, and confirm.
+   "bachmcp Installer was blocked", click Open Anyway, and confirm.
    You only do this once.
 3. Your browser opens with the installer. Choose what you want and click Install.
 
@@ -113,7 +113,7 @@ def build_app(app: str, files: list[str], archive: str | None, version: str) -> 
     os.makedirs(os.path.join(resources, "installer"))
     with open(os.path.join(app, "Contents", "Info.plist"), "w") as f:
         f.write(INFO_PLIST.format(version=version))
-    launcher = os.path.join(macos, "BachInstaller")
+    launcher = os.path.join(macos, "bachmcpInstaller")
     with open(launcher, "w") as f:
         f.write(LAUNCHER)
     os.chmod(launcher, 0o755)
@@ -147,17 +147,17 @@ def main() -> int:
     stage = os.path.join(DIST, "stage")
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
-    app = os.path.join(stage, "Bach Installer.app")
+    app = os.path.join(stage, "bachmcp Installer.app")
     build_app(app, files, archive, version)
     with open(os.path.join(stage, "READ ME FIRST.txt"), "w") as f:
         f.write(READ_ME)
     print(f"app: {app} ({len(files)} package files)")
     if args.no_dmg:
         return 0
-    dmg = os.path.join(DIST, f"Bach-Installer-{version}.dmg")
+    dmg = os.path.join(DIST, f"bachmcp-Installer-{version}.dmg")
     if os.path.exists(dmg):
         os.remove(dmg)
-    subprocess.run(["hdiutil", "create", "-volname", "Bach Installer", "-srcfolder", stage, "-ov", "-format", "UDZO", dmg],
+    subprocess.run(["hdiutil", "create", "-volname", "bachmcp Installer", "-srcfolder", stage, "-ov", "-format", "UDZO", dmg],
                    check=True, capture_output=True)
     print(f"dmg: {dmg} ({os.path.getsize(dmg) / 1e6:.0f} MB)")
     return 0

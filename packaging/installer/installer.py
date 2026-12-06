@@ -1,7 +1,7 @@
 """
 installer.py
 ------------
-The one-click installer: what `Bach Installer.app` runs, with the Python it carries (standard library only).
+The one-click installer: what `bachmcp Installer.app` runs, with the Python it carries (standard library only).
 
 It adds only what a shell-free install needs around the repository's own `install.py`, which does the setup
 itself, the same as `python py/main.py install` does for someone who cloned the repository:
@@ -230,7 +230,7 @@ def catalog_models(payload: str) -> List[Dict[str, str]]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "BachInstaller"
+    server_version = "bachmcpInstaller"
 
     def log_message(self, *args: Any) -> None:
         pass
@@ -363,7 +363,7 @@ def serve(payload: Optional[str] = None, python: Optional[str] = None, open_brow
 
 def main() -> int:
     server = serve()
-    print(f"Bach Installer: http://127.0.0.1:{server.server_address[1]}/", flush=True)
+    print(f"bachmcp Installer: http://127.0.0.1:{server.server_address[1]}/", flush=True)
 
     def watch() -> None:
         while not server.app.idle():  # type: ignore[attr-defined]
