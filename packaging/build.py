@@ -89,6 +89,9 @@ def python_archive(given: str | None) -> str:
         print(f"downloading {PYTHON_URL}", flush=True)
         with urllib.request.urlopen(PYTHON_URL, timeout=120) as r, open(path + ".part", "wb") as f:
             shutil.copyfileobj(r, f)
+        if sha256(path + ".part") != PYTHON_SHA256:
+            os.remove(path + ".part")
+            raise SystemExit("the downloaded Python is not the archive expected (its SHA-256 differs)")
         os.replace(path + ".part", path)
     return path
 
