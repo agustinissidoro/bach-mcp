@@ -232,3 +232,6 @@ databases/*
 freesound_token.json
 bachmcp.local.toml
 sounds/freesound/
+
+packaging/dist/
+packaging/cache/
