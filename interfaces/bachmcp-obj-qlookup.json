@@ -249,5 +249,63 @@
       "python",
       "samples"
     ]
+  },
+  "bachmcp.database.render~": {
+    "digest": "Play the units a bachmcp.database query or match found",
+    "module": "bachmcp",
+    "category": [
+      "bachmcp"
+    ],
+    "keywords": [
+      "audio",
+      "database",
+      "play",
+      "units",
+      "query",
+      "match"
+    ]
+  },
+  "bachmcp.soundref~": {
+    "digest": "A reference sound or group of sounds in shared memory",
+    "module": "bachmcp",
+    "category": [
+      "bachmcp"
+    ],
+    "keywords": [
+      "audio",
+      "reference",
+      "buffer",
+      "shared memory",
+      "sound"
+    ]
+  },
+  "bachmcp.soundrender~": {
+    "digest": "A sound instance the model writes a recipe for, rendered from a database",
+    "module": "bachmcp",
+    "category": [
+      "bachmcp"
+    ],
+    "keywords": [
+      "audio",
+      "buffer",
+      "sound",
+      "database",
+      "recipe",
+      "render"
+    ]
+  },
+  "bachmcp.value": {
+    "digest": "A named place where the model can read a bach.roll",
+    "module": "bachmcp",
+    "category": [
+      "bachmcp"
+    ],
+    "keywords": [
+      "receiver",
+      "score",
+      "read",
+      "roll",
+      "value"
+    ]
   }
 }

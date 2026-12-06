@@ -578,6 +578,471 @@
             },
             {
                 "box": {
+                    "id": "obj-7",
+                    "maxclass": "newobj",
+                    "numinlets": 0,
+                    "numoutlets": 0,
+                    "patching_rect": [ 570.0, 205.0, 86.5, 22.0 ],
+                    "text": "p options",
+                    "patcher": {
+                        "fileversion": 1,
+                        "appversion": {
+                            "major": 9,
+                            "minor": 2,
+                            "revision": 0,
+                            "architecture": "x64",
+                            "modernui": 1
+                        },
+                        "classnamespace": "box",
+                        "rect": [ 0.0, 26.0, 1069.0, 827.0 ],
+                        "showontab": 1,
+                        "boxes": [
+                            {
+                                "box": {
+                                    "border": 0,
+                                    "filename": "helpdetails.js",
+                                    "ignoreclick": 1,
+                                    "jsarguments": [ "bachmcp.translate" ],
+                                    "maxclass": "jsui",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [ 10.0, 10.0, 620.0, 76.0 ],
+                                    "id": "obj-1"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 100.0, 1040.0, 21.0 ],
+                                    "text": "The attributes besides @from and @to. Below, the same roll through two translates: with and without @merge_onset_chords.",
+                                    "id": "obj-2"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 127.0, 225.0, 21.0 ],
+                                    "text": "@transparent",
+                                    "fontface": 1,
+                                    "id": "obj-3"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 127.0, 799.0, 36.0 ],
+                                    "text": "1 (default): a message that is not an llll or a dictionary (bang, a number, dump...) goes out of the outlet unchanged. 0: only lllls and dictionaries are taken, anything else is an error.",
+                                    "linecount": 2,
+                                    "id": "obj-4"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 169.0, 225.0, 21.0 ],
+                                    "text": "@merge_onset_chords",
+                                    "fontface": 1,
+                                    "id": "obj-5"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 169.0, 799.0, 36.0 ],
+                                    "text": "1: in each voice the chords with the same onset go out as one chord (the first one's notes, then the others'). 0 (default): as they came. Applies to every output, read and readwrite too.",
+                                    "linecount": 2,
+                                    "id": "obj-6"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 211.0, 225.0, 21.0 ],
+                                    "text": "@force_json_as_txt",
+                                    "fontface": 1,
+                                    "id": "obj-7"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 211.0, 799.0, 21.0 ],
+                                    "text": "readwrite: 1 writes JSON into .txt names, so a bach .txt file is replaced by its JSON (without out, <name>.txt).",
+                                    "id": "obj-8"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 238.0, 225.0, 21.0 ],
+                                    "text": "read <path>",
+                                    "fontface": 1,
+                                    "id": "obj-9"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 238.0, 799.0, 21.0 ],
+                                    "text": "A file, translated out of the outlet to the @to format (JSON if it starts with {, else bach text).",
+                                    "id": "obj-10"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 265.0, 225.0, 21.0 ],
+                                    "text": "readwrite <in> [<out>]",
+                                    "fontface": 1,
+                                    "id": "obj-11"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 265.0, 799.0, 21.0 ],
+                                    "text": "A file into a file: JSON to bach text or the other way; then readwrite done out of the right outlet.",
+                                    "id": "obj-12"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 292.0, 225.0, 21.0 ],
+                                    "text": "addchords [mode] ...",
+                                    "fontface": 1,
+                                    "id": "obj-13"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 292.0, 799.0, 21.0 ],
+                                    "text": "Voices only, for bach.roll's addchords (fromscratch, add, addsel, replacesel), translated like a score.",
+                                    "id": "obj-14"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 319.0, 225.0, 21.0 ],
+                                    "text": "dictionary <name>",
+                                    "fontface": 1,
+                                    "id": "obj-15"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 319.0, 799.0, 21.0 ],
+                                    "text": "A score as a dictionary, when @from json.",
+                                    "id": "obj-16"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "bwcompatibility": 80300,
+                                    "defaultnoteslots": [ "null" ],
+                                    "fontface": 0,
+                                    "fontname": "Arial",
+                                    "fontsize": 12.0,
+                                    "loop": [ 0.0, 1000.0 ],
+                                    "maxclass": "bach.roll",
+                                    "numinlets": 6,
+                                    "numoutlets": 8,
+                                    "numvoices": 1,
+                                    "out": "nnnnnnn",
+                                    "outlettype": [ "", "", "", "", "", "", "", "bang" ],
+                                    "patching_rect": [ 30.0, 398.0, 420.0, 110.0 ],
+                                    "pitcheditrange": [ "null" ],
+                                    "id": "obj-17"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 30.0, 358.0, 717.0, 23.0 ],
+                                    "text": "clear, addchord [0 [6000 500 100]], addchord [0 [6400 500 100]], addchord [500 [6700 500 100]]",
+                                    "id": "obj-18"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 30.0, 518.0, 42.0, 23.0 ],
+                                    "text": "dump",
+                                    "id": "obj-19"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "newobj",
+                                    "numinlets": 1,
+                                    "numoutlets": 2,
+                                    "patching_rect": [ 480.0, 398.0, 446.8, 23.0 ],
+                                    "text": "bachmcp.translate @from llll @to t @merge_onset_chords 0",
+                                    "outlettype": [ "", "" ],
+                                    "id": "obj-20"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "newobj",
+                                    "numinlets": 1,
+                                    "numoutlets": 2,
+                                    "patching_rect": [ 480.0, 453.0, 446.8, 23.0 ],
+                                    "text": "bachmcp.translate @from llll @to t @merge_onset_chords 1",
+                                    "outlettype": [ "", "" ],
+                                    "id": "obj-21"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "newobj",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 480.0, 488.0, 111.4, 23.0 ],
+                                    "text": "print merge_0",
+                                    "id": "obj-22"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "newobj",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 480.0, 518.0, 111.4, 23.0 ],
+                                    "text": "print merge_1",
+                                    "id": "obj-23"
+                                }
+                            }
+                        ],
+                        "lines": [
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-17", 0 ],
+                                    "source": [ "obj-18", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-17", 0 ],
+                                    "source": [ "obj-19", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-20", 0 ],
+                                    "source": [ "obj-17", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-21", 0 ],
+                                    "source": [ "obj-17", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-22", 0 ],
+                                    "source": [ "obj-20", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-23", 0 ],
+                                    "source": [ "obj-21", 0 ]
+                                }
+                            }
+                        ]
+                    },
+                    "varname": "options_tab"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-8",
+                    "maxclass": "newobj",
+                    "numinlets": 0,
+                    "numoutlets": 0,
+                    "patching_rect": [ 710.0, 205.0, 86.5, 22.0 ],
+                    "text": "p related",
+                    "patcher": {
+                        "fileversion": 1,
+                        "appversion": {
+                            "major": 9,
+                            "minor": 2,
+                            "revision": 0,
+                            "architecture": "x64",
+                            "modernui": 1
+                        },
+                        "classnamespace": "box",
+                        "rect": [ 0.0, 26.0, 1069.0, 827.0 ],
+                        "showontab": 1,
+                        "boxes": [
+                            {
+                                "box": {
+                                    "border": 0,
+                                    "filename": "helpdetails.js",
+                                    "ignoreclick": 1,
+                                    "jsarguments": [ "bachmcp.translate" ],
+                                    "maxclass": "jsui",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [ 10.0, 10.0, 620.0, 76.0 ],
+                                    "id": "obj-1"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 100.0, 1040.0, 21.0 ],
+                                    "text": "Other bachmcp objects that work with it, and the tutorials (Extras menu, bachmcp folder) that use it. Tutorials are named here by title only.",
+                                    "id": "obj-2"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 131.0, 225.0, 21.0 ],
+                                    "text": "objects",
+                                    "fontface": 1,
+                                    "id": "obj-3"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 131.0, 799.0, 36.0 ],
+                                    "text": "bach.roll (the other side), bachmcp.algorithm, bachmcp.generator, bachmcp.selector, bachmcp.transformer (they have one on each side), bachmcp.score",
+                                    "linecount": 2,
+                                    "id": "obj-4"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 173.0, 225.0, 21.0 ],
+                                    "text": "tutorials",
+                                    "fontface": 1,
+                                    "id": "obj-5"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 173.0, 799.0, 21.0 ],
+                                    "text": "generating a score; preparing measures; the model reading a score; operating on selection",
+                                    "id": "obj-6"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 200.0, 225.0, 21.0 ],
+                                    "text": "also",
+                                    "fontface": 1,
+                                    "id": "obj-7"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 200.0, 799.0, 21.0 ],
+                                    "text": "bachjson-syntax-specification.md in the package: the JSON syntax, with names and units.",
+                                    "id": "obj-8"
+                                }
+                            }
+                        ],
+                        "lines": []
+                    },
+                    "varname": "related_tab"
+                }
+            },
+            {
+                "box": {
                     "id": "obj-6",
                     "maxclass": "newobj",
                     "numinlets": 0,

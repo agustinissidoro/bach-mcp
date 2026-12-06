@@ -3,7 +3,9 @@ bachmcp.bpatcher.replace.js
 ---------------------------
 Inside a small abstraction (bachmcp.transformer, .selector, .generator): replaces
 that abstraction's box, once the patch has loaded, with a bpatcher of the real
-thing, at the same place.
+thing, at the same place. Typed @attributes (@skills, @profile, @source_mode, @auto_dump,
+@input_mode, @dump_replacesel) go along after the name and are applied by
+bachmcp.bpatcher.algorithm's own patcherargs.
 
     [v8 bachmcp.bpatcher.replace.js <bpatcher file> <width> <height> [fixed args...]]
     [patcherargs] -> its inlet
@@ -49,11 +51,24 @@ function argsFor(args) {
 }
 argsFor.local = 1;
 
+/**
+ * What was typed after the class name, from the box's own text. patcherargs here declares no
+ * attributes, so it may not hand @attributes on; the box text always has them. Empty when the
+ * box cannot say (then patcherargs' list is used).
+ */
+function typedWords(box) {
+  const text = typeof box.boxtext === "string" ? box.boxtext.trim() : "";
+  return text ? text.split(/\s+/).slice(1) : [];
+}
+typedWords.local = 1;
+
 function replace(args) {
   const box = me.box;
   const parent = me.parentpatcher;
   if (!box || !parent || !target) return;
-  if (fixed.length && !args.length) {
+  const typed = typedWords(box);
+  if (typed.some((w) => w.startsWith("@"))) args = typed;  // attributes typed: keep them all
+  if (fixed.length && (!args.length || String(args[0]).startsWith("@"))) {
     error(`bachmcp.${fixed[0]}: give the instance a name, e.g. [bachmcp.${fixed[0]} t1]\n`);
     return;
   }

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<?xml-stylesheet href="./_c74_ref.xsl" type="text/xsl"?>
+
+<c74object name="bachmcp.value" module="bachmcp" category="bachmcp">
+	<digest>A named place where a model can read a bach.roll</digest>
+	<description>An instance of type <m>receiver</m>: it gives a <o>bach.roll</o> a name that the model can read. It is never active and has no conversation of its own: the model reads it with <i>read_score(source=&lt;name&gt;)</i>, from the conversation of another instance, and only reads (everything it writes still goes to the instance it works for). Connect its outlet to the <o>bach.roll</o>: when the server asks (<m>write_buffer</m>) it has the roll write its score, translates it with <o>bachmcp.translate</o> and tells the server (<m>buffer_done</m>). A box without a name says so in the Max console.</description>
+	<metadatalist>
+		<metadata name="author">Agustín Issidoro</metadata>
+		<metadata name="tag">bachmcp</metadata>
+		<metadata name="tag">receiver</metadata>
+		<metadata name="tag">score</metadata>
+		<metadata name="tag">read</metadata>
+		<metadata name="tag">roll</metadata>
+	</metadatalist>
+	<inletlist>
+	</inletlist>
+	<outletlist>
+		<outlet id="0" type="">
+			<digest>To bach.roll: writetxt ...</digest>
+		</outlet>
+	</outletlist>
+	<objarglist>
+		<objarg name="name" optional="0" type="symbol">
+			<digest>Instance name</digest>
+			<description>The name the model reads this roll by. Unique across open patches. Required: <m>A value must have a name!</m></description>
+		</objarg>
+	</objarglist>
+	<methodlist>
+	</methodlist>
+	<seealsolist>
+		<seealso name="bachmcp.score" />
+		<seealso name="bachmcp.algorithm" />
+		<seealso name="bachmcp.translate" />
+		<seealso name="bachmcp.server" />
+		<seealso name="bach.roll" />
+	</seealsolist>
+</c74object>

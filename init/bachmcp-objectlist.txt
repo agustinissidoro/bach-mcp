@@ -16,3 +16,7 @@ max oblist "bachmcp" bachmcp.database;
 max oblist "bachmcp" bachmcp.python;
 max oblist "bachmcp" bachmcp.shmbuffer~;
 max oblist "bachmcp" bachmcp.pshmbuffer~;
+max oblist "bachmcp" bachmcp.database.render~;
+max oblist "bachmcp" bachmcp.soundref~;
+max oblist "bachmcp" bachmcp.soundrender~;
+max oblist "bachmcp" bachmcp.value;

@@ -14,24 +14,46 @@
         "boxes": [
             {
                 "box": {
+                    "id": "obj-25",
+                    "maxclass": "newobj",
+                    "numinlets": 1,
+                    "numoutlets": 2,
+                    "outlettype": [ "", "" ],
+                    "patching_rect": [ 914.0, 229.0, 520.0, 22.0 ],
+                    "text": "patcherargs instancename type @skills global @profile global @source_mode 1 @auto_dump 1 @input_mode 0 @dump_replacesel 1"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-26",
+                    "maxclass": "newobj",
+                    "numinlets": 1,
+                    "numoutlets": 2,
+                    "outlettype": [ "", "" ],
+                    "patching_rect": [ 914.0, 272.0, 420.0, 22.0 ],
+                    "text": "routepass skills profile source_mode auto_dump input_mode dump_replacesel"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-27",
+                    "maxclass": "newobj",
+                    "numinlets": 1,
+                    "numoutlets": 1,
+                    "outlettype": [ "" ],
+                    "patching_rect": [ 914.0, 315.0, 54.0, 22.0 ],
+                    "text": "deferlow"
+                }
+            },
+            {
+                "box": {
                     "id": "obj-24",
                     "linecount": 4,
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 914.0, 156.0, 150.0, 60.0 ],
-                    "text": "default config for bpatcher which is handy but should not be default in the base object."
-                }
-            },
-            {
-                "box": {
-                    "id": "obj-21",
-                    "maxclass": "message",
-                    "numinlets": 2,
-                    "numoutlets": 1,
-                    "outlettype": [ "" ],
-                    "patching_rect": [ 914.0, 229.0, 110.0, 22.0 ],
-                    "text": "dump_replacesel 1"
+                    "patching_rect": [ 914.0, 156.0, 450.0, 60.0 ],
+                    "text": "default config for bpatcher which is handy but should not be default in the base object: dump_replacesel starts at 1 here (patcherargs), unless typed otherwise, e.g. @dump_replacesel 0."
                 }
             },
             {
@@ -277,6 +299,25 @@
         "lines": [
             {
                 "patchline": {
+                    "destination": [ "obj-26", 0 ],
+                    "source": [ "obj-25", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-27", 0 ],
+                    "source": [ "obj-26", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-8", 0 ],
+                    "midpoints": [ 923.5, 349.0, 283.5, 349.0 ],
+                    "source": [ "obj-27", 0 ]
+                }
+            },
+            {
+                "patchline": {
                     "destination": [ "obj-5", 0 ],
                     "source": [ "obj-1", 0 ]
                 }
@@ -297,13 +338,6 @@
                 "patchline": {
                     "destination": [ "obj-20", 0 ],
                     "source": [ "obj-12", 1 ]
-                }
-            },
-            {
-                "patchline": {
-                    "destination": [ "obj-21", 0 ],
-                    "midpoints": [ 701.5, 224.48828125, 923.5, 224.48828125 ],
-                    "source": [ "obj-12", 0 ]
                 }
             },
             {
@@ -338,12 +372,6 @@
                     "destination": [ "obj-6", 0 ],
                     "midpoints": [ 714.5, 557.2578125, 401.0, 557.2578125 ],
                     "source": [ "obj-20", 0 ]
-                }
-            },
-            {
-                "patchline": {
-                    "destination": [ "obj-8", 0 ],
-                    "source": [ "obj-21", 0 ]
                 }
             },
             {

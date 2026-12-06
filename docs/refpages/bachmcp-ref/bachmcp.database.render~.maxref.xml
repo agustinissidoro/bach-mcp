@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<?xml-stylesheet href="./_c74_ref.xsl" type="text/xsl"?>
+
+<c74object name="bachmcp.database.render~" module="bachmcp" category="bachmcp">
+	<digest>Play the units a bachmcp.database query or match found</digest>
+	<description>Plays the sound of the units that <o>bachmcp.database</o> answered with (<m>query</m> or <m>match</m>), to hear what a search found, down to the exact attack or layer. A unit is a row of the database, by its <i>id</i>: a whole file, a span of it (section, event, phase, grid slice, attack: <i>start_ms</i> to <i>end_ms</i>) or a layer (the file taken apart as the analysis did it, with the database's own settings). Nothing is stored as sound: each candidate is made again from its file in the background as soon as the units arrive, so <m>play</m> is instant once <m>ready</m> says so. A sound plays at its analysis rate, resampled to Max's on the fly; a file's channels go to the signal outlets in order (a mono sound to all of them; more channels than outlets fold onto them). Spans and starts fade in and out over <at>fade</at> ms so the cuts don't click. Momentary sounds (<m>add_momentary</m> on the database) play too: a <i>buffer:</i> or <i>memory:</i> sound from that buffer~ or shared memory as it is now. Apple Silicon only.</description>
+	<metadatalist>
+		<metadata name="author">Agustín Issidoro</metadata>
+		<metadata name="tag">bachmcp</metadata>
+		<metadata name="tag">audio</metadata>
+		<metadata name="tag">database</metadata>
+		<metadata name="tag">playback</metadata>
+		<metadata name="tag">units</metadata>
+		<metadata name="tag">query</metadata>
+	</metadatalist>
+	<inletlist>
+		<inlet id="0" type="">
+			<digest>dictionary (the answer of query or match), units, play, stop, clear</digest>
+		</inlet>
+	</inletlist>
+	<outletlist>
+		<outlet id="0" type="signal">
+			<digest>Audio out (one per channel; the first argument says how many)</digest>
+		</outlet>
+		<outlet id="1" type="">
+			<digest>Messages: candidate, ready, prepared, playing, done, error</digest>
+		</outlet>
+	</outletlist>
+	<objarglist>
+		<objarg name="channels" optional="1" type="int">
+			<digest>Number of signal outlets</digest>
+			<description>How many channels the object plays (default 2, at most 16).</description>
+		</objarg>
+	</objarglist>
+	<methodlist>
+		<method name="dictionary">
+			<arglist>
+				<arg name="name" optional="0" type="symbol" />
+			</arglist>
+			<digest>Take an answer</digest>
+			<description>The name of the dictionary <o>bachmcp.database</o> sent for a <m>query</m> or <m>match</m> (<m>{"units": [{"id": ...}], "database": ...}</m>). Its units become the candidates, numbered from 1 (the first, the best match), and each starts being made at once.</description>
+		</method>
+		<method name="units">
+			<arglist>
+				<arg name="ids" optional="0" type="list" />
+			</arglist>
+			<digest>Candidates by unit id</digest>
+			<description>These units of <at>database</at>, or of the last answer's database, become the candidates.</description>
+		</method>
+		<method name="play">
+			<arglist>
+				<arg name="n" optional="0" type="int" />
+			</arglist>
+			<digest>Play a candidate</digest>
+			<description><m>play</m> &lt;n&gt;: candidate n (1 is the first, the best match); if it is not ready yet it plays as soon as it is. <m>play id</m> &lt;id&gt;: the candidate that is unit &lt;id&gt;. A number alone does the same as <m>play</m> &lt;n&gt;.</description>
+		</method>
+		<method name="int">
+			<arglist>
+				<arg name="n" optional="0" type="int" />
+			</arglist>
+			<digest>Play a candidate</digest>
+			<description>The same as <m>play</m> &lt;n&gt;.</description>
+		</method>
+		<method name="stop">
+			<arglist />
+			<digest>Fade out</digest>
+			<description>Fades out what plays.</description>
+		</method>
+		<method name="clear">
+			<arglist />
+			<digest>Forget the candidates</digest>
+			<description>The candidates are forgotten.</description>
+		</method>
+	</methodlist>
+	<attributelist>
+		<attribute name="fade" get="1" set="1" type="float" size="1">
+			<digest>Fade in and out (ms)</digest>
+			<description>Spans and starts fade in and out over this many milliseconds so the cuts don't click. 0 is no fade.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="10" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Fade in and out (ms)" />
+			</attributelist>
+		</attribute>
+		<attribute name="database" get="1" set="1" type="symbol" size="1">
+			<digest>Database (.db) when an answer doesn't say</digest>
+			<description>The database (a path to a <i>.db</i> file) that <m>units</m> and <m>play id</m> read from when no answer has said which one.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Database (.db) when an answer doesn't say" />
+			</attributelist>
+		</attribute>
+	</attributelist>
+	<discussion>
+		<h4>Messages out of the right outlet</h4>
+		<m>candidate</m> &lt;n&gt; &lt;id&gt; &lt;level&gt; &lt;start_ms&gt; &lt;end_ms&gt; &lt;layer_index&gt; &lt;path&gt;: what candidate n is (layer_index 0: no layer). <m>ready</m> &lt;n&gt;: candidate n can be heard. <m>prepared</m> &lt;count&gt;: all are made. <m>playing</m> &lt;n&gt; &lt;id&gt; and <m>done</m> &lt;n&gt; &lt;id&gt;. <m>error</m> &lt;text&gt;.
+	</discussion>
+	<seealsolist>
+		<seealso name="bachmcp.database" />
+		<seealso name="bachmcp.shmbuffer~" />
+		<seealso name="bachmcp.onnxb~" />
+	</seealsolist>
+</c74object>

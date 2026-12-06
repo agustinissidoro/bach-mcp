@@ -116,6 +116,25 @@
 			<digest>Write a CAF file</digest>
 			<description>As <m>write</m>, in CAF format.</description>
 		</method>
+		<method name="name">
+			<arglist>
+				<arg name="name" optional="0" type="symbol" />
+			</arglist>
+			<digest>Go to another memory</digest>
+			<description>The same as <m>set_name</m>.</description>
+		</method>
+		<method name="get_name">
+			<arglist />
+			<digest>Report the name</digest>
+			<description>Sends <m>name &lt;name&gt;</m> out of the right outlet.</description>
+		</method>
+		<method name="read">
+			<arglist>
+				<arg name="file" optional="1" type="symbol" />
+			</arglist>
+			<digest>Read a sound file into the memory</digest>
+			<description>Reads a sound file into the memory. With no file, an open dialog.</description>
+		</method>
 	</methodlist>
 	<attributelist>
 		<attribute name="source" get="1" set="1" type="symbol" size="1">
@@ -153,6 +172,15 @@
 					<enum name="int32" />
 					<enum name="float32" />
 				</attribute>
+			</attributelist>
+		</attribute>
+		<attribute name="verbose" get="1" set="1" type="int" size="1">
+			<digest>Post messages in the console</digest>
+			<description><m>1</m>: the Max console says <i>python written &lt;name&gt;</i> when Python changed the samples. <m>0</m> (default): nothing.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Post Messages in the Console" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
 			</attributelist>
 		</attribute>
 	</attributelist>

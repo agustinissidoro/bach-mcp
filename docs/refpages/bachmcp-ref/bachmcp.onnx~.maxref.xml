@@ -33,6 +33,13 @@
 			<digest>The sound heard</digest>
 			<description>One channel: mix several before the inlet. Heard at Max's sample rate and resampled to the model's.</description>
 		</method>
+		<method name="embed">
+			<arglist>
+				<arg name="words" optional="0" type="list" />
+			</arglist>
+			<digest>Embedding of words</digest>
+			<description>A CLAP model's: the words' own embedding (each atom a word or a quoted text, joined by spaces), as a dictionary <m>{"model", "kind", "text", "embedding": [...]}</m> (then a bang). With <at>model</at> laion-clap-freesound it is a vector for Freesound's search.</description>
+		</method>
 	</methodlist>
 	<attributelist>
 		<attribute name="model" get="1" set="1" type="symbol" size="1">
@@ -105,6 +112,22 @@
 				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
 				<attribute name="label" get="1" set="1" type="symbol" size="1" value="CLAP: send the embedding" />
 				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="step" get="1" set="1" type="float" size="1">
+			<digest>Pitch: ms between values</digest>
+			<description>A pitch model's (penn) milliseconds between two pitch values; each value is heard in the 128 ms in the middle of its step.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="250" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Pitch: ms between values" />
+			</attributelist>
+		</attribute>
+		<attribute name="periodicity" get="1" set="1" type="float" size="1">
+			<digest>Pitch: lowest periodicity that is pitched</digest>
+			<description>A pitch model's: a value counts as pitched from this periodicity.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="0.1" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Pitch: lowest periodicity that is pitched" />
 			</attributelist>
 		</attribute>
 	</attributelist>

@@ -9,7 +9,7 @@
             "modernui": 1
         },
         "classnamespace": "box",
-        "rect": [ 34.0, 95.0, 1444.0, 853.0 ],
+        "rect": [ 514.0, 92.0, 940.0, 853.0 ],
         "boxes": [
             {
                 "box": {
@@ -30,7 +30,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 46.0, 43.0, 342.0, 33.0 ],
+                    "patching_rect": [ 45.0, 62.0, 342.0, 33.0 ],
                     "text": "bachmcp relies on a specific folder structure. The main folder needs to be placed inside /Max 9/Packages"
                 }
             },
@@ -53,7 +53,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 46.0, 89.0, 342.0, 20.0 ],
+                    "patching_rect": [ 45.0, 108.0, 342.0, 20.0 ],
                     "text": "To install bachmcp you need Python 3.11 or newer"
                 }
             },
@@ -86,7 +86,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 305.0, 132.0, 318.0, 47.0 ],
+                    "patching_rect": [ 305.0, 144.0, 318.0, 47.0 ],
                     "text": "Choose only one:\n1) \"install\" will install both, claude and local options\n2) \"install [arg]\" will only install that option"
                 }
             },
@@ -138,8 +138,8 @@
                     "id": "obj-1",
                     "maxclass": "newobj",
                     "numinlets": 1,
-                    "numoutlets": 3,
-                    "outlettype": [ "", "dictionary", "" ],
+                    "numoutlets": 2,
+                    "outlettype": [ "dictionary", "" ],
                     "patching_rect": [ 305.0, 302.0, 122.0, 22.0 ],
                     "text": "bachmcp.server local"
                 }
@@ -149,7 +149,7 @@
             {
                 "patchline": {
                     "destination": [ "obj-6", 0 ],
-                    "source": [ "obj-1", 2 ]
+                    "source": [ "obj-1", 1 ]
                 }
             },
             {

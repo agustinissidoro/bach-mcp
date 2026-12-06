@@ -926,7 +926,7 @@
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
                                     "patching_rect": [ 143.0, 159.0, 121.0, 22.0 ],
-                                    "text": "download laion-clap-l"
+                                    "text": "download laion-clap2-l"
                                 }
                             },
                             {
@@ -1293,8 +1293,107 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 10.0, 438.0, 904.0, 50.0 ],
+                                    "patching_rect": [ 10.0, 486.0, 904.0, 50.0 ],
                                     "text": "The sound is resampled to the model's rate here, whatever Max's or the buffer~'s rate is. @samplerate feeds it another rate (with a warning: the model was trained at its own). @window is the model's own when 0. A tagger names sounds by its own labels; a CLAP answers with @text (similarity) or @embedding 1. Objects loading the same model share one copy of it."
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 314.0, 200.0, 21.0 ],
+                                    "text": "laion-clap-freesound",
+                                    "id": "obj-36"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 215.0, 314.0, 60.0, 21.0 ],
+                                    "text": "clap",
+                                    "id": "obj-37"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 280.0, 314.0, 130.0, 21.0 ],
+                                    "text": "the model's",
+                                    "id": "obj-38"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 415.0, 314.0, 600.0, 21.0 ],
+                                    "text": "Freesound's own CLAP (its laion_clap vectors): what bachmcp.database uses by default",
+                                    "id": "obj-39"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 336.0, 200.0, 21.0 ],
+                                    "text": "penn",
+                                    "id": "obj-40"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 215.0, 336.0, 60.0, 21.0 ],
+                                    "text": "pitch",
+                                    "id": "obj-41"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 280.0, 336.0, 130.0, 21.0 ],
+                                    "text": "the model's",
+                                    "id": "obj-42"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 415.0, 336.0, 600.0, 21.0 ],
+                                    "text": "PENN FCNF0++: the pitch of a sound and how clearly it has one (the pitch tab)",
+                                    "id": "obj-43"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 362.0, 900.0, 21.0 ],
+                                    "text": "fxencoder-plusplus (effects, for the style of a reference) is read by the Python side, not by these objects.",
+                                    "id": "obj-44"
                                 }
                             }
                         ],
@@ -1316,6 +1415,327 @@
                     },
                     "patching_rect": [ 436.0, 238.0, 57.0, 22.0 ],
                     "text": "p models"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-7",
+                    "maxclass": "newobj",
+                    "numinlets": 0,
+                    "numoutlets": 0,
+                    "patching_rect": [ 570.0, 205.0, 71.5, 22.0 ],
+                    "text": "p pitch",
+                    "patcher": {
+                        "fileversion": 1,
+                        "appversion": {
+                            "major": 9,
+                            "minor": 2,
+                            "revision": 0,
+                            "architecture": "x64",
+                            "modernui": 1
+                        },
+                        "classnamespace": "box",
+                        "rect": [ 0.0, 26.0, 1069.0, 827.0 ],
+                        "showontab": 1,
+                        "boxes": [
+                            {
+                                "box": {
+                                    "border": 0,
+                                    "filename": "helpdetails.js",
+                                    "ignoreclick": 1,
+                                    "jsarguments": [ "bachmcp.onnxb~" ],
+                                    "maxclass": "jsui",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [ 10.0, 10.0, 620.0, 76.0 ],
+                                    "id": "obj-1"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 100.0, 1040.0, 36.0 ],
+                                    "text": "A pitch model (penn) hears the sound in steps of @step ms and gives one value per step, with a summary. Download it first: python py/main.py download penn.",
+                                    "linecount": 2,
+                                    "id": "obj-2"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 142.0, 225.0, 21.0 ],
+                                    "text": "@step",
+                                    "fontface": 1,
+                                    "id": "obj-3"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 142.0, 799.0, 21.0 ],
+                                    "text": "Milliseconds between two pitch values (default 250); each is heard in the 128 ms in the middle of its step.",
+                                    "id": "obj-4"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 169.0, 225.0, 21.0 ],
+                                    "text": "@periodicity",
+                                    "fontface": 1,
+                                    "id": "obj-5"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 169.0, 799.0, 21.0 ],
+                                    "text": "A value counts as pitched from this periodicity (default 0.1; a clean tone is near 0.58, noise near 0).",
+                                    "id": "obj-6"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 196.0, 1040.0, 36.0 ],
+                                    "text": "The answer: \"pitch\" (midicents, C5 = 6000: the median of the pitched values; absent when none is), \"pitched\" (the share of steps that are pitched), \"periodicity\" (their mean), \"step\", \"pitches\" (one per step, 0 where not pitched) and \"periodicities\".",
+                                    "linecount": 2,
+                                    "id": "obj-7"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 30.0, 244.0, 147.0, 23.0 ],
+                                    "text": "replace jongly.aif",
+                                    "id": "obj-8"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 170.0, 244.0, 162.0, 23.0 ],
+                                    "text": "replace cherokee.aif",
+                                    "id": "obj-9"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "newobj",
+                                    "numinlets": 1,
+                                    "numoutlets": 2,
+                                    "patching_rect": [ 30.0, 284.0, 158.2, 23.0 ],
+                                    "text": "buffer~ onnxb-pitch",
+                                    "outlettype": [ "float", "bang" ],
+                                    "id": "obj-10"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "maxclass": "button",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "bang" ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [ 30.0, 324.0, 24.0, 24.0 ],
+                                    "id": "obj-11"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "newobj",
+                                    "numinlets": 1,
+                                    "numoutlets": 2,
+                                    "patching_rect": [ 30.0, 364.0, 579.4, 23.0 ],
+                                    "text": "bachmcp.onnxb~ @model penn @source onnxb-pitch @step 100 @periodicity 0.2",
+                                    "outlettype": [ "", "" ],
+                                    "id": "obj-12"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "maxclass": "dict.view",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 30.0, 409.0, 420.0, 250.0 ],
+                                    "id": "obj-13"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "newobj",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 470.0, 409.0, 166.0, 23.0 ],
+                                    "text": "print bachmcp.onnxb~",
+                                    "id": "obj-14"
+                                }
+                            }
+                        ],
+                        "lines": [
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-10", 0 ],
+                                    "source": [ "obj-8", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-10", 0 ],
+                                    "source": [ "obj-9", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-12", 0 ],
+                                    "source": [ "obj-11", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-13", 0 ],
+                                    "source": [ "obj-12", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-14", 0 ],
+                                    "source": [ "obj-12", 1 ]
+                                }
+                            }
+                        ]
+                    },
+                    "varname": "pitch_tab"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-8",
+                    "maxclass": "newobj",
+                    "numinlets": 0,
+                    "numoutlets": 0,
+                    "patching_rect": [ 710.0, 205.0, 86.5, 22.0 ],
+                    "text": "p related",
+                    "patcher": {
+                        "fileversion": 1,
+                        "appversion": {
+                            "major": 9,
+                            "minor": 2,
+                            "revision": 0,
+                            "architecture": "x64",
+                            "modernui": 1
+                        },
+                        "classnamespace": "box",
+                        "rect": [ 0.0, 26.0, 1069.0, 827.0 ],
+                        "showontab": 1,
+                        "boxes": [
+                            {
+                                "box": {
+                                    "border": 0,
+                                    "filename": "helpdetails.js",
+                                    "ignoreclick": 1,
+                                    "jsarguments": [ "bachmcp.onnxb~" ],
+                                    "maxclass": "jsui",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [ 10.0, 10.0, 620.0, 76.0 ],
+                                    "id": "obj-1"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 100.0, 1040.0, 21.0 ],
+                                    "text": "Other bachmcp objects that work with it, and the tutorials (Extras menu, bachmcp folder) that use it. Tutorials are named here by title only.",
+                                    "id": "obj-2"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 131.0, 225.0, 21.0 ],
+                                    "text": "objects",
+                                    "fontface": 1,
+                                    "id": "obj-3"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 131.0, 799.0, 21.0 ],
+                                    "text": "bachmcp.onnx~ (live, from a signal), bachmcp.database, bachmcp.soundref~, bachmcp.shmbuffer~",
+                                    "id": "obj-4"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 158.0, 225.0, 21.0 ],
+                                    "text": "tutorials",
+                                    "fontface": 1,
+                                    "id": "obj-5"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 158.0, 799.0, 21.0 ],
+                                    "text": "listening and finding sounds by references; referencing a sound",
+                                    "id": "obj-6"
+                                }
+                            }
+                        ],
+                        "lines": []
+                    },
+                    "varname": "related_tab"
                 }
             }
         ],

@@ -9,8 +9,19 @@
             "modernui": 1
         },
         "classnamespace": "box",
-        "rect": [ 59.0, 114.0, 1000.0, 759.0 ],
+        "rect": [ 531.0, 120.0, 1000.0, 759.0 ],
         "boxes": [
+            {
+                "box": {
+                    "fontface": 1,
+                    "id": "obj-12",
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 17.0, 140.0, 687.0, 20.0 ],
+                    "text": "This is the foundation of every buffer processing in bachmcp, since all processing will happen in python"
+                }
+            },
             {
                 "box": {
                     "id": "obj-22",
@@ -30,7 +41,7 @@
                     "numoutlets": 1,
                     "outlettype": [ "bang" ],
                     "parameter_enable": 0,
-                    "patching_rect": [ 455.0, 685.0, 24.0, 24.0 ]
+                    "patching_rect": [ 440.0, 735.0, 24.0, 24.0 ]
                 }
             },
             {
@@ -41,7 +52,7 @@
                     "numoutlets": 1,
                     "outlettype": [ "bang" ],
                     "parameter_enable": 0,
-                    "patching_rect": [ 455.0, 560.0, 24.0, 24.0 ]
+                    "patching_rect": [ 440.0, 610.0, 24.0, 24.0 ]
                 }
             },
             {
@@ -295,7 +306,7 @@
                             }
                         ]
                     },
-                    "patching_rect": [ 455.0, 621.0, 120.0, 22.0 ],
+                    "patching_rect": [ 440.0, 671.0, 120.0, 22.0 ],
                     "text": "p magic_out_of_max"
                 }
             },
@@ -307,7 +318,7 @@
                     "numinlets": 5,
                     "numoutlets": 6,
                     "outlettype": [ "float", "float", "float", "float", "list", "" ],
-                    "patching_rect": [ 78.0, 665.0, 264.0, 64.0 ]
+                    "patching_rect": [ 63.0, 715.0, 264.0, 64.0 ]
                 }
             },
             {
@@ -317,7 +328,7 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 78.0, 621.0, 41.0, 22.0 ],
+                    "patching_rect": [ 63.0, 671.0, 41.0, 22.0 ],
                     "text": "set $1"
                 }
             },
@@ -328,7 +339,7 @@
                     "numinlets": 1,
                     "numoutlets": 2,
                     "outlettype": [ "", "" ],
-                    "patching_rect": [ 78.0, 566.0, 264.0, 22.0 ],
+                    "patching_rect": [ 63.0, 616.0, 264.0, 22.0 ],
                     "text": "bachmcp.shmbuffer~ pupucito 1000 5 @notify 1"
                 }
             },
@@ -339,7 +350,7 @@
                     "numinlets": 1,
                     "numoutlets": 2,
                     "outlettype": [ "float", "bang" ],
-                    "patching_rect": [ 188.0, 339.0, 95.0, 22.0 ],
+                    "patching_rect": [ 173.0, 389.0, 95.0, 22.0 ],
                     "text": "buffer~ pepecita"
                 }
             },
@@ -350,19 +361,20 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 78.0, 339.0, 41.0, 22.0 ],
+                    "patching_rect": [ 63.0, 389.0, 41.0, 22.0 ],
                     "text": "set $1"
                 }
             },
             {
                 "box": {
                     "buffername": "pepecita",
+                    "chanoffset": 0,
                     "id": "obj-14",
                     "maxclass": "waveform~",
                     "numinlets": 5,
                     "numoutlets": 6,
                     "outlettype": [ "float", "float", "float", "float", "list", "" ],
-                    "patching_rect": [ 78.0, 397.0, 390.0, 94.0 ]
+                    "patching_rect": [ 63.0, 447.0, 390.0, 94.0 ]
                 }
             },
             {
@@ -616,7 +628,7 @@
                             }
                         ]
                     },
-                    "patching_rect": [ 467.0, 202.0, 120.0, 22.0 ],
+                    "patching_rect": [ 452.0, 252.0, 120.0, 22.0 ],
                     "text": "p magic_out_of_max"
                 }
             },
@@ -628,7 +640,7 @@
                     "numoutlets": 1,
                     "outlettype": [ "bang" ],
                     "parameter_enable": 0,
-                    "patching_rect": [ 467.0, 158.0, 24.0, 24.0 ]
+                    "patching_rect": [ 452.0, 208.0, 24.0, 24.0 ]
                 }
             },
             {
@@ -639,7 +651,7 @@
                     "numoutlets": 1,
                     "outlettype": [ "bang" ],
                     "parameter_enable": 0,
-                    "patching_rect": [ 139.0, 243.0, 24.0, 24.0 ]
+                    "patching_rect": [ 124.0, 293.0, 24.0, 24.0 ]
                 }
             },
             {
@@ -650,7 +662,7 @@
                     "numoutlets": 1,
                     "outlettype": [ "bang" ],
                     "parameter_enable": 0,
-                    "patching_rect": [ 467.0, 263.0, 24.0, 24.0 ]
+                    "patching_rect": [ 452.0, 313.0, 24.0, 24.0 ]
                 }
             },
             {
@@ -660,7 +672,7 @@
                     "numinlets": 1,
                     "numoutlets": 1,
                     "outlettype": [ "bang" ],
-                    "patching_rect": [ 78.0, 202.0, 58.0, 22.0 ],
+                    "patching_rect": [ 63.0, 252.0, 58.0, 22.0 ],
                     "text": "loadbang"
                 }
             },
@@ -671,7 +683,7 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 78.0, 244.0, 29.5, 22.0 ],
+                    "patching_rect": [ 63.0, 294.0, 29.5, 22.0 ],
                     "text": "info"
                 }
             },
@@ -681,7 +693,7 @@
                     "maxclass": "newobj",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 418.0, 339.0, 32.0, 22.0 ],
+                    "patching_rect": [ 403.0, 389.0, 32.0, 22.0 ],
                     "text": "print"
                 }
             },
@@ -692,7 +704,7 @@
                     "numinlets": 1,
                     "numoutlets": 2,
                     "outlettype": [ "", "" ],
-                    "patching_rect": [ 78.0, 288.0, 359.0, 22.0 ],
+                    "patching_rect": [ 63.0, 338.0, 359.0, 22.0 ],
                     "text": "bachmcp.shmbuffer~ pepecito 2000 2 @target pepecita @notify 1"
                 }
             }

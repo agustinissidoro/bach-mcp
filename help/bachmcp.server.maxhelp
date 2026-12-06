@@ -964,6 +964,519 @@
                     "patching_rect": [ 376.0, 205.0, 61.0, 22.0 ],
                     "text": "p first use"
                 }
+            },
+            {
+                "box": {
+                    "id": "obj-8",
+                    "maxclass": "newobj",
+                    "numinlets": 0,
+                    "numoutlets": 0,
+                    "patching_rect": [ 710.0, 205.0, 146.5, 22.0 ],
+                    "text": "p more attributes",
+                    "patcher": {
+                        "fileversion": 1,
+                        "appversion": {
+                            "major": 9,
+                            "minor": 2,
+                            "revision": 0,
+                            "architecture": "x64",
+                            "modernui": 1
+                        },
+                        "classnamespace": "box",
+                        "rect": [ 0.0, 26.0, 1069.0, 827.0 ],
+                        "showontab": 1,
+                        "boxes": [
+                            {
+                                "box": {
+                                    "border": 0,
+                                    "filename": "helpdetails.js",
+                                    "ignoreclick": 1,
+                                    "jsarguments": [ "bachmcp.server" ],
+                                    "maxclass": "jsui",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [ 10.0, 10.0, 620.0, 76.0 ],
+                                    "id": "obj-1"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 100.0, 1040.0, 21.0 ],
+                                    "text": "Set before start: arguments and attributes are read when the server starts (edit the box and start again), except the messages at the bottom.",
+                                    "id": "obj-2"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 127.0, 225.0, 21.0 ],
+                                    "text": "@active",
+                                    "fontface": 1,
+                                    "id": "obj-3"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 127.0, 799.0, 21.0 ],
+                                    "text": "1: the server starts by itself once the patch has loaded. 0 (default): it waits for start.",
+                                    "id": "obj-4"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 154.0, 225.0, 21.0 ],
+                                    "text": "@url",
+                                    "fontface": 1,
+                                    "id": "obj-5"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 154.0, 799.0, 21.0 ],
+                                    "text": "The chat page and /mcp are served here.",
+                                    "id": "obj-6"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 181.0, 225.0, 21.0 ],
+                                    "text": "@url_port",
+                                    "fontface": 1,
+                                    "id": "obj-7"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 181.0, 799.0, 21.0 ],
+                                    "text": "The port of the chat page and /mcp.",
+                                    "id": "obj-8"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 208.0, 225.0, 21.0 ],
+                                    "text": "@effort",
+                                    "fontface": 1,
+                                    "id": "obj-9"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 208.0, 799.0, 21.0 ],
+                                    "text": "claude only: low, medium, high, xhigh or max. More thinking: slower, more tokens.",
+                                    "id": "obj-10"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 235.0, 225.0, 21.0 ],
+                                    "text": "@claude_code_prompt",
+                                    "fontface": 1,
+                                    "id": "obj-11"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 235.0, 799.0, 36.0 ],
+                                    "text": "claude only. true: Claude Code's system prompt with the skill added to it. false: the skill alone, as the local model reads it (about 2,300 fewer tokens per request).",
+                                    "linecount": 2,
+                                    "id": "obj-12"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 277.0, 225.0, 21.0 ],
+                                    "text": "@profile",
+                                    "fontface": 1,
+                                    "id": "obj-13"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 277.0, 799.0, 36.0 ],
+                                    "text": "A profile in playground/skills/profiles/ (without .json): the list of skills new conversations read. Instances with their own profile read theirs.",
+                                    "linecount": 2,
+                                    "id": "obj-14"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 319.0, 225.0, 21.0 ],
+                                    "text": "@skills",
+                                    "fontface": 1,
+                                    "id": "obj-15"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 319.0, 799.0, 21.0 ],
+                                    "text": "Skill files in playground/skills/ (without .md), read after the profile's. none (default): none.",
+                                    "id": "obj-16"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 346.0, 225.0, 21.0 ],
+                                    "text": "@verbose",
+                                    "fontface": 1,
+                                    "id": "obj-17"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 346.0, 799.0, 21.0 ],
+                                    "text": "1: prints in the Max console each stage of every prompt.",
+                                    "id": "obj-18"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 373.0, 225.0, 21.0 ],
+                                    "text": "@database",
+                                    "fontface": 1,
+                                    "id": "obj-19"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 373.0, 799.0, 36.0 ],
+                                    "text": "The database the sound instances (bachmcp.soundrender~...) use by default: a name in databases/ or a path. Default mydatabase.",
+                                    "linecount": 2,
+                                    "id": "obj-20"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 421.0, 1040.0, 21.0 ],
+                                    "text": "Messages (they reach the server of the basic tab):",
+                                    "fontface": 1,
+                                    "id": "obj-21"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 30.0, 448.0, 79.5, 23.0 ],
+                                    "text": "verbose 1",
+                                    "id": "obj-22"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 140.0, 448.0, 64.5, 23.0 ],
+                                    "text": "debug 1",
+                                    "id": "obj-23"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 240.0, 448.0, 154.5, 23.0 ],
+                                    "text": "get_active_instance",
+                                    "id": "obj-24"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 30.0, 478.0, 124.5, 23.0 ],
+                                    "text": "set_skills none",
+                                    "id": "obj-25"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "message",
+                                    "numinlets": 2,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "patching_rect": [ 190.0, 478.0, 312.0, 23.0 ],
+                                    "text": "set_profile minimal-algorithmic-composer",
+                                    "id": "obj-26"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "newobj",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 30.0, 518.0, 173.8, 23.0 ],
+                                    "text": "s help_bachmcp_server",
+                                    "id": "obj-27"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 30.0, 553.0, 900.0, 36.0 ],
+                                    "text": "verbose / debug: print each prompt's stages / every line from Python. set_skills / set_profile = the skills and profile attributes, for every instance whose own is global. get_active_instance answers out of the dumpout.",
+                                    "linecount": 2,
+                                    "id": "obj-28"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 30.0, 598.0, 900.0, 36.0 ],
+                                    "text": "install [local|claude]: makes the virtual environment and sets everything up (both hosts by default); follow it in the Max console. Running it again repairs what is missing.",
+                                    "linecount": 2,
+                                    "id": "obj-29"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 30.0, 643.0, 900.0, 21.0 ],
+                                    "text": "1 / 0 start or stop it. @active 1 starts it when the patch has loaded.",
+                                    "id": "obj-30"
+                                }
+                            }
+                        ],
+                        "lines": [
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-27", 0 ],
+                                    "source": [ "obj-22", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-27", 0 ],
+                                    "source": [ "obj-23", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-27", 0 ],
+                                    "source": [ "obj-24", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-27", 0 ],
+                                    "source": [ "obj-25", 0 ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [ "obj-27", 0 ],
+                                    "source": [ "obj-26", 0 ]
+                                }
+                            }
+                        ]
+                    },
+                    "varname": "more_attributes_tab"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-9",
+                    "maxclass": "newobj",
+                    "numinlets": 0,
+                    "numoutlets": 0,
+                    "patching_rect": [ 850.0, 205.0, 86.5, 22.0 ],
+                    "text": "p related",
+                    "patcher": {
+                        "fileversion": 1,
+                        "appversion": {
+                            "major": 9,
+                            "minor": 2,
+                            "revision": 0,
+                            "architecture": "x64",
+                            "modernui": 1
+                        },
+                        "classnamespace": "box",
+                        "rect": [ 0.0, 26.0, 1069.0, 827.0 ],
+                        "showontab": 1,
+                        "boxes": [
+                            {
+                                "box": {
+                                    "border": 0,
+                                    "filename": "helpdetails.js",
+                                    "ignoreclick": 1,
+                                    "jsarguments": [ "bachmcp.server" ],
+                                    "maxclass": "jsui",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [ 10.0, 10.0, 620.0, 76.0 ],
+                                    "id": "obj-1"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 100.0, 1040.0, 21.0 ],
+                                    "text": "Other bachmcp objects that work with it, and the tutorials (Extras menu, bachmcp folder) that use it. Tutorials are named here by title only.",
+                                    "id": "obj-2"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 131.0, 225.0, 21.0 ],
+                                    "text": "objects",
+                                    "fontface": 1,
+                                    "id": "obj-3"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 131.0, 799.0, 36.0 ],
+                                    "text": "bachmcp.server, bachmcp.chat, bachmcp.prompt, bachmcp.generator, bachmcp.selector, bachmcp.transformer, bachmcp.algorithm, bachmcp.algorithm~, bachmcp.score",
+                                    "linecount": 2,
+                                    "id": "obj-4"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 173.0, 225.0, 21.0 ],
+                                    "text": "tutorials",
+                                    "fontface": 1,
+                                    "id": "obj-5"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 173.0, 799.0, 36.0 ],
+                                    "text": "installation; downloading a model; testing local; testing claude; prompting; structure of a playground; teaching a model; presets",
+                                    "linecount": 2,
+                                    "id": "obj-6"
+                                }
+                            }
+                        ],
+                        "lines": []
+                    },
+                    "varname": "related_tab"
+                }
             }
         ],
         "lines": [],

@@ -326,6 +326,14 @@
 				</attribute>
 			</attributelist>
 		</attribute>
+		<attribute name="database" get="1" set="1" type="symbol" size="1">
+			<digest>Sound database</digest>
+			<description>A name in <i>databases/</i> (in the playground) or a path to a <i>.db</i> file: the sound database handed to instances that use one (<o>bachmcp.soundrender~</o>, <o>bachmcp.soundref~</o>) unless they set their own <at>database</at>. Default: <m>mydatabase</m>.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="mydatabase" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Database" />
+			</attributelist>
+		</attribute>
 	</attributelist>
 	<seealsolist>
 		<seealso name="bachmcp.generator" />

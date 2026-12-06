@@ -1684,6 +1684,106 @@
             },
             {
                 "box": {
+                    "id": "obj-9",
+                    "maxclass": "newobj",
+                    "numinlets": 0,
+                    "numoutlets": 0,
+                    "patching_rect": [ 850.0, 205.0, 86.5, 22.0 ],
+                    "text": "p related",
+                    "patcher": {
+                        "fileversion": 1,
+                        "appversion": {
+                            "major": 9,
+                            "minor": 2,
+                            "revision": 0,
+                            "architecture": "x64",
+                            "modernui": 1
+                        },
+                        "classnamespace": "box",
+                        "rect": [ 0.0, 26.0, 1069.0, 827.0 ],
+                        "showontab": 1,
+                        "boxes": [
+                            {
+                                "box": {
+                                    "border": 0,
+                                    "filename": "helpdetails.js",
+                                    "ignoreclick": 1,
+                                    "jsarguments": [ "bachmcp.python" ],
+                                    "maxclass": "jsui",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [ 10.0, 10.0, 620.0, 76.0 ],
+                                    "id": "obj-1"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 100.0, 1040.0, 21.0 ],
+                                    "text": "Other bachmcp objects that work with it, and the tutorials (Extras menu, bachmcp folder) that use it. Tutorials are named here by title only.",
+                                    "id": "obj-2"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 131.0, 225.0, 21.0 ],
+                                    "text": "objects",
+                                    "fontface": 1,
+                                    "id": "obj-3"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 131.0, 799.0, 36.0 ],
+                                    "text": "bachmcp.shmbuffer~, bachmcp.pshmbuffer~ (big data by name), bachmcp.soundrender~ (runs the buffer runner), bachmcp.server",
+                                    "linecount": 2,
+                                    "id": "obj-4"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 173.0, 225.0, 21.0 ],
+                                    "text": "tutorials",
+                                    "fontface": 1,
+                                    "id": "obj-5"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 173.0, 799.0, 21.0 ],
+                                    "text": "processing out of max; composing a buffer",
+                                    "id": "obj-6"
+                                }
+                            }
+                        ],
+                        "lines": []
+                    },
+                    "varname": "related_tab"
+                }
+            },
+            {
+                "box": {
                     "id": "obj-6",
                     "maxclass": "newobj",
                     "numinlets": 0,

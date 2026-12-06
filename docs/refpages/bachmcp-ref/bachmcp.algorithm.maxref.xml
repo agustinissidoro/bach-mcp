@@ -211,6 +211,21 @@
 			<digest>Kept for later</digest>
 			<description>Ignored for now: every run replaces the previous selection. Only a selector takes it.</description>
 		</method>
+		<method name="dump_replacesel">
+			<arglist>
+				<arg name="on" optional="0" type="int" />
+			</arglist>
+			<digest>Only the result, to replace the selection</digest>
+			<description>The same as <at>dump_replacesel</at>. Transformer with <m>process_only_selection</m> 1: <m>1</m> sends only the result as <m>addchords replacesel</m>, <m>0</m> the whole score with the other notes put back.</description>
+		</method>
+		<method name="preset">
+			<arglist>
+				<arg name="n" optional="0" type="int" />
+				<arg name="action" optional="0" type="symbol" />
+			</arglist>
+			<digest>Store, recall or remove a preset</digest>
+			<description><m>preset</m> &lt;n&gt; <m>save</m>, <m>recall</m> or <m>remove</m>: presets 1 to 10, kept in the algorithm's own file (a <i>const presets</i> block at its end), as the panel's click, shift-click and option-click do. Recalling sets the panel's values and runs once.</description>
+		</method>
 	</methodlist>
 	<attributelist>
 		<attribute name="source_mode" get="1" set="1" type="int" size="1">
@@ -257,6 +272,15 @@
 			<attributelist>
 				<attribute name="default" get="1" set="1" type="symbol" size="1" value="global" />
 				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Profile" />
+			</attributelist>
+		</attribute>
+		<attribute name="dump_replacesel" get="1" set="1" type="int" size="1">
+			<digest>Transformer: only the result, to replace the selection</digest>
+			<description>Transformer with <m>process_only_selection</m> 1: <m>1</m> sends only the result, without a header, as <m>addchords replacesel</m> (the roll replaces its selection); <m>0</m> sends the whole score, the other notes put back. Default: <m>0</m> in <o>bachmcp.algorithm</o>, <m>1</m> in the objects with a panel.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Dump Replacesel" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
 			</attributelist>
 		</attribute>
 	</attributelist>

@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<?xml-stylesheet href="./_c74_ref.xsl" type="text/xsl"?>
+
+<c74object name="bachmcp.soundref~" module="bachmcp" category="bachmcp">
+	<digest>A reference sound or group of sounds in shared memory</digest>
+	<description>An instance of type <m>buffer_reference</m>: a sound, or a group of sounds, that other instances (a <o>bachmcp.soundrender~</o>, for one) can read as a reference. It is read-only and has no conversation with the model. The sound lives in shared memory under the instance's name (a <o>bachmcp.shmbuffer~</o>, or a <o>bachmcp.pshmbuffer~</o> with <at>folder</at> 1 for a group), where Python reads it as a reference: the identity of a sound for other sounds, the first and last frame of a sequence, a source group instead of a database, a target group to process. It reads a <o>buffer~</o> or a sound file (<at>source</at>, <at>file</at>), or a whole folder (<at>folder_path</at>), and writes into a <o>buffer~</o> (<at>target</at>). A <o>bachmcp.database</o> inside it resolves <at>database</at> so that the reference can be analysed by the core.</description>
+	<metadatalist>
+		<metadata name="author">Agustín Issidoro</metadata>
+		<metadata name="tag">bachmcp</metadata>
+		<metadata name="tag">reference</metadata>
+		<metadata name="tag">audio</metadata>
+		<metadata name="tag">shared memory</metadata>
+		<metadata name="tag">buffer</metadata>
+	</metadatalist>
+	<inletlist>
+		<inlet id="0" type="">
+			<digest>read, source, target, folder, folder_path, file, database, name, get_name, write_buffer ...</digest>
+		</inlet>
+	</inletlist>
+	<outletlist>
+		<outlet id="0" type="">
+			<digest>Dumpout: name, type and the messages of the shared memory</digest>
+		</outlet>
+	</outletlist>
+	<objarglist>
+		<objarg name="name" optional="0" type="symbol">
+			<digest>Instance name</digest>
+			<description>The name the model and the server know this instance by, and the name of its shared memory. Unique across open patches.</description>
+		</objarg>
+	</objarglist>
+	<methodlist>
+		<method name="read">
+			<arglist>
+				<arg name="file" optional="1" type="symbol" />
+			</arglist>
+			<digest>Read a sound file</digest>
+			<description>Reads a sound file into the reference. With no file, a dialog.</description>
+		</method>
+		<method name="source">
+			<arglist>
+				<arg name="buffer~ or file" optional="0" type="symbol" />
+			</arglist>
+			<digest>Read a buffer~ or sound file</digest>
+			<description>The same as <at>source</at>, and it reads it at once.</description>
+		</method>
+		<method name="target">
+			<arglist>
+				<arg name="buffer~" optional="1" type="symbol" />
+			</arglist>
+			<digest>Write into a buffer~</digest>
+			<description>The same as <at>target</at>.</description>
+		</method>
+		<method name="folder">
+			<arglist>
+				<arg name="mode" optional="0" type="int" />
+			</arglist>
+			<digest>Single sound or group</digest>
+			<description><m>0</m>: one sound (a <o>bachmcp.shmbuffer~</o>). <m>1</m>: a group of sounds (a <o>bachmcp.pshmbuffer~</o>), read from <at>folder_path</at>.</description>
+		</method>
+		<method name="folder_path">
+			<arglist>
+				<arg name="path" optional="0" type="symbol" />
+			</arglist>
+			<digest>Folder for a group</digest>
+			<description>The folder whose sound files make the group (with <at>folder</at> 1).</description>
+		</method>
+		<method name="file">
+			<arglist>
+				<arg name="file" optional="0" type="symbol" />
+			</arglist>
+			<digest>Sound file</digest>
+			<description>A sound file to read as the reference.</description>
+		</method>
+		<method name="database">
+			<arglist>
+				<arg name="database" optional="0" type="symbol" />
+			</arglist>
+			<digest>Name a database</digest>
+			<description>A database by name (in <i>databases/</i>) or by path, read by the <o>bachmcp.database</o> inside.</description>
+		</method>
+		<method name="name">
+			<arglist>
+				<arg name="name" optional="0" type="symbol" />
+			</arglist>
+			<digest>Rename the instance</digest>
+			<description>Gives the instance a new name: the server and the model know it by this one from now on. One word.</description>
+		</method>
+		<method name="get_name">
+			<arglist />
+			<digest>Report the name</digest>
+			<description>Sends <m>name &lt;name&gt;</m> out of the dumpout outlet.</description>
+		</method>
+		<method name="get_type">
+			<arglist />
+			<digest>Report the type</digest>
+			<description>Sends <m>type &lt;type&gt;</m> out of the dumpout outlet.</description>
+		</method>
+		<method name="set_as_active_instance">
+			<arglist />
+			<digest>Make it the active instance</digest>
+			<description>Makes this the active instance: the one a Claude written to directly (Claude Desktop or Claude Code) works for.</description>
+		</method>
+	</methodlist>
+	<attributelist>
+		<attribute name="source" get="1" set="1" type="symbol" size="1">
+			<digest>Buffer~ or file to read</digest>
+			<description>A <o>buffer~</o> name or a sound file read into the reference. Empty: none.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Source" />
+			</attributelist>
+		</attribute>
+		<attribute name="target" get="1" set="1" type="symbol" size="1">
+			<digest>Buffer~ to write</digest>
+			<description>A <o>buffer~</o> the reference is written into.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Target" />
+			</attributelist>
+		</attribute>
+		<attribute name="folder_path" get="1" set="1" type="symbol" size="1">
+			<digest>Folder of sounds for a group</digest>
+			<description>The folder whose sounds make the group when <at>folder</at> is 1.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Folder Path" />
+			</attributelist>
+		</attribute>
+		<attribute name="file" get="1" set="1" type="symbol" size="1">
+			<digest>Sound file</digest>
+			<description>A sound file read as the reference.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="File" />
+			</attributelist>
+		</attribute>
+		<attribute name="database" get="1" set="1" type="symbol" size="1">
+			<digest>Database of this reference</digest>
+			<description>A name in <i>databases/</i> or a path. It is the object's database (as the server's own <at>database</at>), so the reference can be analysed.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Database" />
+			</attributelist>
+		</attribute>
+		<attribute name="folder" get="1" set="1" type="int" size="1">
+			<digest>Group (1) or single sound (0)</digest>
+			<description><m>1</m>: the reference is a group of sounds (<o>bachmcp.pshmbuffer~</o>); <m>0</m> (default): one sound (<o>bachmcp.shmbuffer~</o>).</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Folder Mode" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+	</attributelist>
+	<seealsolist>
+		<seealso name="bachmcp.soundrender~" />
+		<seealso name="bachmcp.shmbuffer~" />
+		<seealso name="bachmcp.pshmbuffer~" />
+		<seealso name="bachmcp.database" />
+		<seealso name="bachmcp.value" />
+	</seealsolist>
+</c74object>

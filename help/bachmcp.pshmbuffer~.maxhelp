@@ -342,6 +342,18 @@
                                     "patching_rect": [ 10.0, 590.0, 1096.0, 21.0 ],
                                     "text": "The buffer~s <name>.<n> exist as soon as their memories do. A [buffer~ pshmhelp.3] elsewhere in a patch is used, not duplicated. The name is at most 17 characters; up to 9999 memories."
                                 }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 626.0, 1000.0, 36.0 ],
+                                    "text": "@verbose 1 posts \"python written <name>\" in the Max console each time Python changes the samples (0, the default, keeps it quiet); @notify 1 is what brings a change into the buffer~ by itself (see the python tab).",
+                                    "linecount": 2,
+                                    "id": "obj-25"
+                                }
                             }
                         ],
                         "lines": [
@@ -2525,6 +2537,105 @@
                     },
                     "patching_rect": [ 482.0, 205.0, 51.8, 22.0 ],
                     "text": "p name"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-10",
+                    "maxclass": "newobj",
+                    "numinlets": 0,
+                    "numoutlets": 0,
+                    "patching_rect": [ 990.0, 205.0, 86.5, 22.0 ],
+                    "text": "p related",
+                    "patcher": {
+                        "fileversion": 1,
+                        "appversion": {
+                            "major": 9,
+                            "minor": 2,
+                            "revision": 0,
+                            "architecture": "x64",
+                            "modernui": 1
+                        },
+                        "classnamespace": "box",
+                        "rect": [ 0.0, 26.0, 1069.0, 827.0 ],
+                        "showontab": 1,
+                        "boxes": [
+                            {
+                                "box": {
+                                    "border": 0,
+                                    "filename": "helpdetails.js",
+                                    "ignoreclick": 1,
+                                    "jsarguments": [ "bachmcp.pshmbuffer~" ],
+                                    "maxclass": "jsui",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [ "" ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [ 10.0, 10.0, 620.0, 76.0 ],
+                                    "id": "obj-1"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 100.0, 1040.0, 21.0 ],
+                                    "text": "Other bachmcp objects that work with it, and the tutorials (Extras menu, bachmcp folder) that use it. Tutorials are named here by title only.",
+                                    "id": "obj-2"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 131.0, 225.0, 21.0 ],
+                                    "text": "objects",
+                                    "fontface": 1,
+                                    "id": "obj-3"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 131.0, 799.0, 21.0 ],
+                                    "text": "bachmcp.shmbuffer~ (one memory), bachmcp.python, bachmcp.database, bachmcp.soundref~, bachmcp.soundrender~",
+                                    "id": "obj-4"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 10.0, 158.0, 225.0, 21.0 ],
+                                    "text": "tutorials",
+                                    "fontface": 1,
+                                    "id": "obj-5"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [ 240.0, 158.0, 799.0, 21.0 ],
+                                    "text": "processing out of max; composing a buffer; referencing a sound",
+                                    "id": "obj-6"
+                                }
+                            }
+                        ],
+                        "lines": []
+                    },
+                    "varname": "related_tab"
                 }
             },
             {

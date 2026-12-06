@@ -233,8 +233,8 @@
                     "id": "obj-4",
                     "maxclass": "newobj",
                     "numinlets": 1,
-                    "numoutlets": 2,
-                    "outlettype": [ "", "" ],
+                    "numoutlets": 3,
+                    "outlettype": [ "signal", "signal", "" ],
                     "patching_rect": [ 37.0, 540.0, 165.0, 22.0 ],
                     "text": "bachmcp.database.render~ 2"
                 }

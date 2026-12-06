@@ -1,0 +1,282 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<?xml-stylesheet href="./_c74_ref.xsl" type="text/xsl"?>
+
+<c74object name="bachmcp.soundrender~" module="bachmcp" category="bachmcp">
+	<digest>A sound instance the model writes a recipe for, rendered from a database</digest>
+	<description>An instance of type <m>buffer</m>: the model writes a recipe (Python: the material it draws from a <o>bachmcp.database</o> and Freesound, and the processing it applies), and it is rendered here into shared memory: <at>candidates</at> options, one member each of a <o>bachmcp.pshmbuffer~</o> named after the instance (or <at>target</at>), plus a <o>bachmcp.pshmbuffer~</o> <i>&lt;name&gt;.solo</i> for what the panel auditions. Play or write the options with the <o>bachmcp.pshmbuffer~</o> and <o>buffer~</o> objects next to it. A Python runner (<o>bachmcp.python</o>) is started inside and renders; the panel (<o>bachmcp.gui.params</o>) is loaded from the recipe. Its settings (material <at>database</at>, <at>use_only</at>, <at>use</at>, <at>database_mix</at>, <at>freesound</at> ...) are sent to the runner every time it starts, and are saved with the patch.</description>
+	<metadatalist>
+		<metadata name="author">Agustín Issidoro</metadata>
+		<metadata name="tag">bachmcp</metadata>
+		<metadata name="tag">sound</metadata>
+		<metadata name="tag">buffer</metadata>
+		<metadata name="tag">database</metadata>
+		<metadata name="tag">recipe</metadata>
+		<metadata name="tag">audio</metadata>
+	</metadatalist>
+	<inletlist>
+		<inlet id="0" type="">
+			<digest>prompt, param, panel, preset, bang, buffer_settings ...</digest>
+		</inlet>
+	</inletlist>
+	<outletlist>
+		<outlet id="0" type="">
+			<digest>Score (dictionary)</digest>
+		</outlet>
+		<outlet id="1" type="">
+			<digest>To bachmcp.gui.params</digest>
+		</outlet>
+		<outlet id="2" type="bang">
+			<digest>bang when a process is done</digest>
+		</outlet>
+		<outlet id="3" type="">
+			<digest>Dumpout: name, type, status</digest>
+		</outlet>
+	</outletlist>
+	<objarglist>
+		<objarg name="name" optional="0" type="symbol">
+			<digest>Instance name</digest>
+			<description>The name the model and the server know this instance by. Unique across open patches.</description>
+		</objarg>
+		<objarg name="type" optional="1" type="symbol">
+			<digest>Type</digest>
+			<description>Always <m>buffer</m>: set by the object itself, no need to type it.</description>
+		</objarg>
+	</objarglist>
+	<methodlist>
+		<method name="prompt">
+			<arglist>
+				<arg name="text" optional="0" type="list" />
+			</arglist>
+			<digest>Prompt the model</digest>
+			<description>Sends the text to this instance's conversation, after its <at>skills</at> and <at>profile</at>. The model writes a recipe for this instance; it loads and renders by itself.</description>
+		</method>
+		<method name="bang">
+			<arglist />
+			<digest>Render</digest>
+			<description>Runs the recipe again with the panel's values (always, whatever <at>auto_dump</at>).</description>
+		</method>
+		<method name="param">
+			<arglist>
+				<arg name="name" optional="0" type="symbol" />
+				<arg name="value" optional="0" type="list" />
+			</arglist>
+			<digest>Set a panel parameter</digest>
+			<description>Sets a parameter of the recipe by name, as the panel does.</description>
+		</method>
+		<method name="panel">
+			<arglist>
+				<arg name="message" optional="0" type="list" />
+			</arglist>
+			<digest>Message from the panel</digest>
+			<description>Panel messages (<o>bachmcp.gui.params</o>) in, to the runner.</description>
+		</method>
+		<method name="preset">
+			<arglist>
+				<arg name="number" optional="0" type="int" />
+			</arglist>
+			<digest>Recall a preset</digest>
+			<description>Recalls preset <m>n</m> of the recipe (see <o>bachmcp.gui.params</o>).</description>
+		</method>
+		<method name="open">
+			<arglist />
+			<digest>Open the recipe</digest>
+			<description>Opens the loaded recipe's code in an editor.</description>
+		</method>
+		<method name="auto_dump">
+			<arglist>
+				<arg name="flag" optional="0" type="int" />
+			</arglist>
+			<digest>Output on every change</digest>
+			<description>The same as <at>auto_dump</at>.</description>
+		</method>
+		<method name="name">
+			<arglist>
+				<arg name="name" optional="0" type="symbol" />
+			</arglist>
+			<digest>Rename the instance</digest>
+			<description>Gives the instance a new name: the server and the model know it by this one from now on. One word.</description>
+		</method>
+		<method name="get_name">
+			<arglist />
+			<digest>Report the name</digest>
+			<description>Sends <m>name &lt;name&gt;</m> out of the dumpout outlet.</description>
+		</method>
+		<method name="get_type">
+			<arglist />
+			<digest>Report the type</digest>
+			<description>Sends <m>type &lt;type&gt;</m> out of the dumpout outlet.</description>
+		</method>
+		<method name="set_as_active_instance">
+			<arglist />
+			<digest>Make it the active instance</digest>
+			<description>Makes this the active instance: the one a Claude written to directly (Claude Desktop or Claude Code) works for.</description>
+		</method>
+		<method name="remove">
+			<arglist />
+			<digest>Forget its conversation</digest>
+			<description>The server forgets everything it holds for this instance: its answer (stopped), its prompts waiting, its conversation and its own skills. Files stay: <i>prompts/&lt;name&gt;.jsonl</i> is read again if it is prompted later.</description>
+		</method>
+	</methodlist>
+	<attributelist>
+		<attribute name="auto_dump" get="1" set="1" type="int" size="1">
+			<digest>Output on every change</digest>
+			<description><m>1</m>: a change outputs a result. <m>0</m> (default here): only <m>bang</m> does.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Auto Dump" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="skills" get="1" set="1" type="atom" size="0">
+			<digest>Skills for this instance</digest>
+			<description><m>global</m> (default): the skills the <o>bachmcp.server</o> chose (its <at>skills</at>). Otherwise the names of skill files in <i>playground/skills/</i> (without <i>.md</i>), read after the profile's: this instance then reads only what it chose. Applied at the next prompt.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="atom" size="1" value="global" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Skills" />
+			</attributelist>
+		</attribute>
+		<attribute name="profile" get="1" set="1" type="symbol" size="1">
+			<digest>Profile for this instance</digest>
+			<description><m>global</m>: the server's profile (its <at>profile</at>). Otherwise a file in <i>playground/skills/profiles/</i> (without <i>.json</i>), e.g. <m>minimal-sound-designer</m>. Applied at the next prompt. Default here: <m>minimal-sound-designer</m>.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="minimal-sound-designer" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Profile" />
+			</attributelist>
+		</attribute>
+		<attribute name="database" get="1" set="1" type="symbol" size="1">
+			<digest>Sound database</digest>
+			<description>A name in <i>databases/</i> or a path to a <i>.db</i> file: the corpus the material is drawn from. Default: <m>mydatabase</m>.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="mydatabase" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Database" />
+			</attributelist>
+		</attribute>
+		<attribute name="target" get="1" set="1" type="symbol" size="1">
+			<digest>Where the options are written</digest>
+			<description><m>none</m> (default): the instance's own name, a <o>bachmcp.pshmbuffer~</o> named after the instance (each run makes one member per option). Otherwise a <o>bachmcp.pshmbuffer~</o> (or a <o>bachmcp.shmbuffer~</o> holding one sound) of this name.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="none" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Target" />
+			</attributelist>
+		</attribute>
+		<attribute name="source" get="1" set="1" type="symbol" size="1">
+			<digest>Sound the processing starts from</digest>
+			<description><m>none</m> (default) or the name of a <o>bachmcp.shmbuffer~</o> or <o>bachmcp.pshmbuffer~</o> holding the sound(s) to process.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="none" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Source" />
+			</attributelist>
+		</attribute>
+		<attribute name="use_only" get="1" set="1" type="atom" size="0">
+			<digest>Draw material only from these</digest>
+			<description>Files and folders (paths) limit the databases; units by their key (12, freesound:12) limit every database. Empty (default): all of each database. Python: <i>use_only</i> of the buffer settings.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="atom" size="1" value="" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Use Only" />
+			</attributelist>
+		</attribute>
+		<attribute name="use_only_recursive" get="1" set="1" type="int" size="1">
+			<digest>Folders of use_only with their subfolders</digest>
+			<description><m>1</m> (default): a folder of <at>use_only</at> is everything under it, subfolders too. <m>0</m>: only the files directly in it.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="1" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Use Only Recursive" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="use" get="1" set="1" type="atom" size="0">
+			<digest>Always place these</digest>
+			<description>Units by key, files or folders that every run (every option) places at least once, in the material role each fits best. Not a limit: the rest of the material comes from everywhere it did. Empty (default): none.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="atom" size="1" value="" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Use" />
+			</attributelist>
+		</attribute>
+		<attribute name="database_mix" get="1" set="1" type="float" size="0">
+			<digest>Share of each database</digest>
+			<description>One number per database, in the order of the sources (the database, then Freesound when it is on): <m>0.5 0.5</m>: half from each; <m>-1</m>: no share (takes what the others leave). Best effort over the whole run. Default: <m>-1 -1</m>.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="-1 -1" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Database Mix" />
+			</attributelist>
+		</attribute>
+		<attribute name="freesound" get="1" set="1" type="int" size="1">
+			<digest>Search Freesound too</digest>
+			<description><m>1</m>: Freesound is among the sources: each material role that may draw from it is looked for in <i>freesound.db</i> first, then searched on the Freesound API. <m>0</m> (default): not.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Freesound" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="freesound_candidates" get="1" set="1" type="int" size="1">
+			<digest>Freesound sounds a run may bring</digest>
+			<description>How many sounds a whole run may bring from the Freesound API (1 to 150), shared by the roles it searches. Default: <m>10</m>.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="10" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Freesound Candidates" />
+			</attributelist>
+		</attribute>
+		<attribute name="candidates" get="1" set="1" type="int" size="1">
+			<digest>Options a run makes</digest>
+			<description>How many options each run makes (the number of members of the target group). Default: <m>6</m>.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="6" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Candidates" />
+			</attributelist>
+		</attribute>
+		<attribute name="database_levels" get="1" set="1" type="symbol" size="0">
+			<digest>Levels of the database to use</digest>
+			<description><m>all</m> (default) or any of <m>file</m>, <m>section</m>, <m>attack</m>, <m>event</m>, <m>layer</m>, <m>phase</m>, <m>grid</m>: a search finds only units of these levels.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="all" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Database Levels" />
+			</attributelist>
+		</attribute>
+		<attribute name="allow_vst" get="1" set="1" type="int" size="1">
+			<digest>Allow the user's plugins</digest>
+			<description><m>1</m> (default): the user's own plugins (AU, VST3) may be used and are preferred for their jobs. <m>0</m>: the library only.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="1" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Allow VST" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="listen" get="1" set="1" type="int" size="1">
+			<digest>Full listen test</digest>
+			<description><m>0</m> (default): each plan is rendered once and refused only if it fails, is silent or clips. <m>1</m>: the full listen test too (minutes).</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Listen" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="plans" get="1" set="1" type="int" size="1">
+			<digest>Plans a prompt pre-composes</digest>
+			<description><m>1</m> (default): no plans, one process whose options differ by material. 2 or more: that many compositions written apart.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="1" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Plans" />
+			</attributelist>
+		</attribute>
+		<attribute name="freesound_write_with_preview" get="1" set="1" type="int" size="1">
+			<digest>Write Freesound sounds from their previews</digest>
+			<description><m>1</m>: files are made from previews (no login). <m>0</m> (default): the originals are requested from Freesound (needs the login).</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Freesound Write With Preview" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+	</attributelist>
+	<seealsolist>
+		<seealso name="bachmcp.pshmbuffer~" />
+		<seealso name="bachmcp.shmbuffer~" />
+		<seealso name="bachmcp.soundref~" />
+		<seealso name="bachmcp.database" />
+		<seealso name="bachmcp.python" />
+		<seealso name="bachmcp.gui.params" />
+		<seealso name="bachmcp.server" />
+		<seealso name="bachmcp.prompt" />
+	</seealsolist>
+</c74object>

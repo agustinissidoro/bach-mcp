@@ -58,6 +58,25 @@
 			<digest>Redo</digest>
 			<description>Redoes what <m>undo</m> undid.</description>
 		</method>
+		<method name="set_negative">
+			<arglist>
+				<arg name="text" optional="0" type="list" />
+			</arglist>
+			<digest>Replace the negative prompt</digest>
+			<description>Replaces the negative prompt's text (nothing is sent). <m>set</m> acts on the prompt.</description>
+		</method>
+		<method name="append_negative">
+			<arglist>
+				<arg name="text" optional="0" type="list" />
+			</arglist>
+			<digest>Add to the negative prompt</digest>
+			<description>Adds text to the negative prompt. <m>append</m> acts on the prompt.</description>
+		</method>
+		<method name="preset">
+			<arglist />
+			<digest>Store in a preset</digest>
+			<description>Stores the text (and the negative one) in a connected <o>preset</o>, as <m>set</m> and <m>set_negative</m> messages.</description>
+		</method>
 	</methodlist>
 	<attributelist>
 		<attribute name="autoheight" get="1" set="1" type="int" size="1">
@@ -164,6 +183,23 @@
 				<attribute name="default" get="1" set="1" type="float" size="1" value="0.3 0.42 0.7 0.6" />
 				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Selection Color" />
 				<attribute name="style" get="1" set="1" type="symbol" size="1" value="rgba" />
+			</attributelist>
+		</attribute>
+		<attribute name="negative" get="1" set="1" type="int" size="1">
+			<digest>Negative prompt zone</digest>
+			<description><m>1</m>: the box is split in two zones, the prompt above and the negative prompt (what not to make) below; Tab, or a click, changes zone. Enter in either, or <m>bang</m>, sends both through the one outlet: <m>negative_prompt</m> &lt;text&gt; first (an empty negative is sent empty), then <m>prompt</m> &lt;text&gt;. Nothing is sent while the prompt (top) is empty. With <m>1</m> the box's pattr value is two symbols.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Negative Prompt Zone" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="negative_placeholder" get="1" set="1" type="symbol" size="1">
+			<digest>Negative placeholder</digest>
+			<description>Shown in the negative zone while it is empty.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="Negative prompt" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Negative Placeholder" />
 			</attributelist>
 		</attribute>
 	</attributelist>

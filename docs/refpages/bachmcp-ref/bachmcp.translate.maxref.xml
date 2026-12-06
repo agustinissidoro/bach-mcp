@@ -56,6 +56,32 @@
 			<digest>Any other message</digest>
 			<description>With <at>transparent</at> 1, any message that is not a native llll or <m>dictionary</m> &lt;name&gt; (a <m>bang</m>, a number, <m>dump</m>...) goes out of the outlet unchanged. With <at>transparent</at> 0 it is refused with an error. With <at>from</at> <m>t</m> every message is read as a text llll, so nothing is passed through.</description>
 		</method>
+		<method name="bang">
+			<arglist />
+			<digest>Translate again</digest>
+			<description>Translates and outputs the last score again.</description>
+		</method>
+		<method name="int">
+			<arglist>
+				<arg name="n" optional="0" type="int" />
+			</arglist>
+			<digest>Number in</digest>
+			<description>Passes a number through as any other message does (<at>transparent</at> 1), or refuses it.</description>
+		</method>
+		<method name="float">
+			<arglist>
+				<arg name="x" optional="0" type="float" />
+			</arglist>
+			<digest>Number in</digest>
+			<description>Passes a number through as any other message does (<at>transparent</at> 1), or refuses it.</description>
+		</method>
+		<method name="list">
+			<arglist>
+				<arg name="atoms" optional="0" type="list" />
+			</arglist>
+			<digest>List in</digest>
+			<description>A text llll (<at>from</at> t or llll) or any other list; see <m>anything</m>.</description>
+		</method>
 	</methodlist>
 	<attributelist>
 		<attribute name="from" get="1" set="1" type="symbol" size="1">

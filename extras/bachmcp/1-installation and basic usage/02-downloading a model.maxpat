@@ -9,7 +9,7 @@
             "modernui": 1
         },
         "classnamespace": "box",
-        "rect": [ 216.0, 92.0, 1001.0, 954.0 ],
+        "rect": [ 570.0, 92.0, 1001.0, 954.0 ],
         "boxes": [
             {
                 "box": {
@@ -160,7 +160,7 @@
                     "maxclass": "newobj",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 547.0, 389.0, 32.0, 22.0 ],
+                    "patching_rect": [ 547.0, 382.0, 32.0, 22.0 ],
                     "text": "print"
                 }
             },
@@ -169,8 +169,8 @@
                     "id": "obj-1",
                     "maxclass": "newobj",
                     "numinlets": 1,
-                    "numoutlets": 3,
-                    "outlettype": [ "", "dictionary", "" ],
+                    "numoutlets": 2,
+                    "outlettype": [ "dictionary", "" ],
                     "patching_rect": [ 300.0, 333.0, 266.0, 22.0 ],
                     "text": "bachmcp.server local @model qwen3.8-27b-4bit"
                 }
@@ -180,7 +180,7 @@
             {
                 "patchline": {
                     "destination": [ "obj-6", 0 ],
-                    "source": [ "obj-1", 2 ]
+                    "source": [ "obj-1", 1 ]
                 }
             },
             {

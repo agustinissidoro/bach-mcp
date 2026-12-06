@@ -206,7 +206,63 @@
 			<digest>Kept for later</digest>
 			<description>Ignored for now: every run replaces the previous selection.</description>
 		</method>
+		<method name="preset">
+			<arglist>
+				<arg name="n" optional="0" type="int" />
+				<arg name="action" optional="0" type="symbol" />
+			</arglist>
+			<digest>Store, recall or remove a preset</digest>
+			<description><m>preset</m> &lt;n&gt; <m>save</m>, <m>recall</m> or <m>remove</m>: presets 1 to 10, kept in the algorithm's own file (a <i>const presets</i> block at its end), as the panel's click, shift-click and option-click do. Recalling sets the panel's values and runs once.</description>
+		</method>
 	</methodlist>
+	<attributelist>
+		<attribute name="source_mode" get="1" set="1" type="int" size="1">
+			<digest>Destructive (0) or non-destructive (1)</digest>
+			<description>Transformer and selector: see the <m>source_mode</m> message.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="1" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Source Mode" />
+				<attribute name="enumvals" get="1" set="1" type="atom" size="2">
+					<enum name="0" />
+					<enum name="1" />
+				</attribute>
+			</attributelist>
+		</attribute>
+		<attribute name="auto_dump" get="1" set="1" type="int" size="1">
+			<digest>Output on every parameter change</digest>
+			<description><m>1</m>: a parameter change outputs a score. <m>0</m>: only <m>bang</m> does.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="1" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Auto Dump" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="input_mode" get="1" set="1" type="int" size="1">
+			<digest>Work on the selected notes</digest>
+			<description>Transformer and selector: the same as the <m>process_only_selection</m> message, as an attribute.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Process Only Selection" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="skills" get="1" set="1" type="atom" size="0">
+			<digest>Skills for this instance</digest>
+			<description><m>global</m> (default): the skills the <o>bachmcp.server</o> chose (its <at>skills</at>). Otherwise the names of skill files in <i>playground/skills/</i> (without <i>.md</i>), read after the profile's: this instance then reads only what it chose. Applied at the next prompt.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="atom" size="1" value="global" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Skills" />
+			</attributelist>
+		</attribute>
+		<attribute name="profile" get="1" set="1" type="symbol" size="1">
+			<digest>Profile for this instance</digest>
+			<description><m>global</m> (default): the server's profile (its <at>profile</at>). Otherwise a file in <i>playground/skills/profiles/</i> (without <i>.json</i>), e.g. <m>minimal-algorithmic-composer</m> or <m>minimal-electronic-composer</m>. Applied at the next prompt.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="global" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Profile" />
+			</attributelist>
+		</attribute>
+	</attributelist>
 	<seealsolist>
 		<seealso name="bachmcp.bpatcher.algorithm" />
 		<seealso name="bachmcp.algorithm" />
