@@ -16,6 +16,11 @@ the standard library, and only at the top. Two stages:
 
 Every line goes to the console as `installation: ...`. What the user must still do comes
 at the end. Running it again repairs or adds; it never removes a Claude registration.
+
+The work is split into the steps of STEPS, in order. With `--events true` each step also prints
+`installation-event: {"step": ..., "state": "start"|"done"|"failed", "detail": ...}`: the one-click
+installer app runs this same file and draws those lines as its progress. Sound models are not a step:
+they are downloaded apart, by `main.py download <name>`, from Max or from the installer app.
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from __future__ import annotations
 import argparse
 import glob
 import hashlib
+import json
 import os
 import platform
 import shlex
@@ -32,7 +38,8 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
-from typing import List, Optional, Sequence
+from contextlib import contextmanager
+from typing import Iterator, List, Optional, Sequence
 
 MINIMUM_PYTHON = (3, 11)
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -60,18 +67,54 @@ class InstallError(Exception):
     """The installation cannot go on."""
 
 
+# The steps, in the order they run: (name, what the one-click installer shows). Both ways in run this
+# one list; the installer app draws it and adds only what a shell-free install needs around it
+# (copying the package, the choice of sound models, which `main.py download` fetches).
+STEPS = (
+    ("venv", "Python environment"),
+    ("requirements", "Python packages"),
+    ("node", "Node.js"),
+    ("onnxruntime", "ONNX Runtime"),
+    ("sound-models", "Sound models check"),
+    ("claude", "Claude"),
+)
+STEP_NAMES = tuple(name for name, _ in STEPS)
+
+_events = False  # --events true: also print one JSON line per step event
+
+
 def say(text: str) -> None:
     print(f"installation: {text}", flush=True)
 
 
+def event(step: str, state: str, detail: str = "") -> None:
+    """state: start, done or failed. Printed only with --events true."""
+    if _events:
+        print("installation-event: " + json.dumps({"step": step, "state": state, "detail": detail}), flush=True)
+
+
+@contextmanager
+def step(name: str) -> Iterator[None]:
+    """Reports a step's start and end. A step that ends with InstallError is failed, and the error goes on."""
+    if name not in STEP_NAMES:
+        raise ValueError(f"unknown step {name}")
+    event(name, "start")
+    try:
+        yield
+    except InstallError as exc:
+        event(name, "failed", str(exc))
+        raise
+    event(name, "done")
+
+
 def parse(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="bach install", add_help=False)
-    for name in ("claude", "local"):
+    for name in ("claude", "local", "events"):
         parser.add_argument(f"--{name}", default="false")
     args, unknown = parser.parse_known_args(argv)
     if unknown:
         raise InstallError(f"unknown argument: {' '.join(unknown)}")
-    for name in ("claude", "local"):
+    for name in ("claude", "local", "events"):
         value = getattr(args, name).lower()
         if value not in ("true", "false"):
             raise InstallError(f"--{name} is true or false, not {value}")
@@ -282,10 +325,14 @@ def second_stage(args: argparse.Namespace) -> None:
     todo: List[str] = []
     if not bach_found():
         todo.append("install the bach package from Max's Package Manager")
-    setup_node(config, todo)
-    setup_onnx_runtime(todo)
-    check_sound_models(config, todo)
-    restart = args.claude and setup_claude(config, todo)
+    with step("node"):
+        setup_node(config, todo)
+    with step("onnxruntime"):
+        setup_onnx_runtime(todo)
+    with step("sound-models"):
+        check_sound_models(config, todo)
+    with step("claude"):
+        restart = args.claude and setup_claude(config, todo)
     say("successful")
     for item in todo:
         say(f"to do: {item}")
@@ -304,14 +351,18 @@ def first_stage(args: argparse.Namespace, argv: Sequence[str]) -> int:
     if sys.version_info[:2] < MINIMUM_PYTHON:
         raise InstallError(f"Python {MINIMUM_PYTHON[0]}.{MINIMUM_PYTHON[1]} or newer is needed, "
                            f"this is {platform.python_version()} ({sys.executable})")
-    make_venv()
-    install_requirements(args.local)
+    with step("venv"):
+        make_venv()
+    with step("requirements"):
+        install_requirements(args.local)
     return subprocess.run([VENV_PYTHON, MAIN_PY, "install", *argv], check=False).returncode
 
 
 def main(argv: Sequence[str]) -> int:
     try:
         args = parse(argv)
+        global _events
+        _events = args.events
         if in_venv():
             second_stage(args)
             return 0
@@ -326,4 +377,4 @@ def main(argv: Sequence[str]) -> int:
         return 1
 
 
-__all__ = ["main", "parse", "find_node", "set_node"]
+__all__ = ["main", "parse", "find_node", "set_node", "STEPS"]

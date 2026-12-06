@@ -224,8 +224,6 @@ databases/*
 !databases/.gitkeep
 /deprecated
 
-py/tests/
-
 # Scores on their way to read_score, rewritten on every read
 /buffer.txt
 /buffer.json
