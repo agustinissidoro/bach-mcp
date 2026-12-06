@@ -288,7 +288,7 @@ def mcpb_manifest() -> Dict[str, Any]:
 def build_mcpb(path: str = MCPB_FILE) -> str:
     """The extension file Claude Desktop installs by opening it (the user confirms in Claude Desktop):
     manifest.json at the root and a launcher that runs `main.py connect` with the Python running now."""
-    launcher = f"#!/bin/sh\ncd {shlex.quote(REPO_ROOT)} || exit 1\nexec {shlex.quote(sys.executable)} {shlex.quote(MAIN_PY)} connect\n"
+    launcher = f"#!/bin/sh\ncd {shlex.quote(REPO_ROOT)} || exit 1\nexec {shlex.quote(os.path.abspath(sys.executable))} {shlex.quote(MAIN_PY)} connect\n"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as bundle:
