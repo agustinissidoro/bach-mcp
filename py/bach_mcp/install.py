@@ -85,6 +85,7 @@ STEPS = (
 STEP_NAMES = tuple(name for name, _ in STEPS)
 
 _events = False  # --events true: also print one JSON line per step event
+_detail = ""     # what the running step wants said when it ends (a step that was skipped, not failed)
 
 
 def say(text: str) -> None:
@@ -102,13 +103,16 @@ def step(name: str) -> Iterator[None]:
     """Reports a step's start and end. A step that ends with InstallError is failed, and the error goes on."""
     if name not in STEP_NAMES:
         raise ValueError(f"unknown step {name}")
+    global _detail
+    _detail = ""
     event(name, "start")
     try:
         yield
     except InstallError as exc:
         event(name, "failed", str(exc))
         raise
-    event(name, "done")
+    event(name, "done", _detail)
+    _detail = ""
 
 
 def parse(argv: Sequence[str]) -> argparse.Namespace:
@@ -278,13 +282,15 @@ def setup_claude_code(args: argparse.Namespace, todo: List[str]) -> None:
     """Claude Code is what answers prompts from Max in claude mode, so it comes before Claude is set up.
     Missing: it is installed with Anthropic's own installer, but only after a yes (--install-claude-code
     true, or the person at the terminal). Then its login, the same way (--login true opens the browser)."""
+    global _detail
     from bach_mcp import claude
     command = claude.find_claude_code()
     if command is None:
         if not ask("Claude Code is not installed. Install it with Anthropic's installer "
                    f"({CLAUDE_CODE_INSTALLER})?", args.install_claude_code):
+            _detail = "not installed, see the to-do"
             say("claude code not installed")
-            todo.append(f"install Claude Code first (https://claude.com/product/claude-code), then run again: "
+            todo.append(f"install Claude Code first, the command-line tool (the Claude app does not include it): in Terminal run curl -fsSL https://claude.ai/install.sh | bash, then run again: "
                         f"{command_line('install --claude true')}")
             return
         say("installing claude code")
@@ -294,11 +300,17 @@ def setup_claude_code(args: argparse.Namespace, todo: List[str]) -> None:
                 with urllib.request.urlopen(CLAUDE_CODE_INSTALLER, timeout=60) as r, open(script, "wb") as f:
                     shutil.copyfileobj(r, f)
                 run(["bash", script], "Anthropic's installer failed")
-        except OSError as exc:
-            raise InstallError(f"could not fetch Claude Code's installer ({exc})") from None
-        command = claude.find_claude_code()
-        if command is None:
-            raise InstallError("Claude Code was installed but its command was not found")
+            command = claude.find_claude_code()
+            if command is None:
+                raise InstallError("Claude Code was installed but its command was not found")
+        except (OSError, InstallError) as exc:
+            # Claude Code is Anthropic's to install, often from a network that cannot reach it: the rest of
+            # Bach does not need it to be set up, so this is a to-do, not the end of the installation.
+            _detail = "not installed, see the to-do"
+            say(f"claude code not installed: {exc}")
+            todo.append(f"install Claude Code, the command-line tool ({exc}): in Terminal run curl -fsSL https://claude.ai/install.sh | bash, then run again: "
+                        f"{command_line('install --claude true')}")
+            return
         say("claude code installed")
     else:
         say("claude code found")

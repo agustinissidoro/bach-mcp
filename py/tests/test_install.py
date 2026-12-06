@@ -122,6 +122,30 @@ class ClaudeCodeStepTests(unittest.TestCase):
         fetch.assert_not_called()
         self.assertIn("install Claude Code first", todo[0])
 
+    def test_a_fetch_that_fails_is_a_to_do_and_the_installation_goes_on(self):
+        todo = []
+        with mock.patch.object(claude, "find_claude_code", return_value=None), \
+             mock.patch("urllib.request.urlopen", side_effect=OSError("no network")), \
+             mock.patch("builtins.print") as printed:
+            install._events = True
+            self.addCleanup(setattr, install, "_events", False)
+            with install.step("claude-code"):
+                install.setup_claude_code(self.args(install_claude_code="true"), todo)
+        self.assertIn("no network", todo[0])
+        self.assertIn("run again", todo[0])
+        lines = [c[0][0] for c in printed.call_args_list]
+        self.assertTrue(any('"state": "done"' in l and "see the to-do" in l for l in lines))
+        self.assertFalse(any('"failed"' in l for l in lines))
+
+    def test_an_installer_that_fails_is_a_to_do_too(self):
+        todo = []
+        with mock.patch.object(claude, "find_claude_code", return_value=None), \
+             mock.patch("urllib.request.urlopen") as fetch, \
+             mock.patch.object(install, "run", side_effect=install.InstallError("Anthropic's installer failed")):
+            fetch.return_value.__enter__.return_value = io.BytesIO(b"#!/bin/sh\n")
+            install.setup_claude_code(self.args(install_claude_code="true"), todo)
+        self.assertIn("installer failed", todo[0])
+
     def test_a_yes_runs_the_installer_from_a_file_and_finds_the_command(self):
         found = iter([None, "/x/claude"])
         with mock.patch.object(claude, "find_claude_code", side_effect=lambda: next(found)), \

@@ -11,7 +11,8 @@ itself, the same as `python py/main.py install` does for someone who cloned the 
     install  py/main.py install ... --events true, its step events drawn as progress (STEPS come from that file)
     models   `main.py download <name>` for each model the person ticked
 
-A local page (page.html) is the window: this file serves it on 127.0.0.1 and streams the progress to it.
+window.py is the window (Tk, in the Python the app carries): this file holds everything the window shows and
+does, so it can be tested without a screen. There is no web page and no server.
 """
 
 from __future__ import annotations
@@ -25,21 +26,33 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
-import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import tomllib
 from typing import Any, Callable, Dict, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PAGE = os.path.join(HERE, "page.html")
 EVENT_PREFIX = "installation-event: "
 
 MAX_APP = os.environ.get("BACHMCP_MAX_APP", "/Applications/Max.app")
 PACKAGES = os.environ.get("BACHMCP_PACKAGES", os.path.expanduser("~/Documents/Max 9/Packages"))
 PACKAGE_NAME = "bach-mcp"
+SERVER_NAME = "bach"  # the entry the installation adds to Claude Desktop's and Claude Code's configurations
+CLAUDE_DESKTOP_CONFIG = os.environ.get("BACHMCP_CLAUDE_DESKTOP_CONFIG",
+                                       os.path.expanduser("~/Library/Application Support/Claude/claude_desktop_config.json"))
+CLAUDE_CODE_CONFIG = os.environ.get("BACHMCP_CLAUDE_CODE_CONFIG", os.path.expanduser("~/.claude.json"))
+CACHE_DIR = os.environ.get("BACHMCP_CACHE", os.path.expanduser("~/Library/Caches/bach-mcp"))
+KEEP_SETTINGS = ("bachmcp.local.toml", "freesound_token.json")  # the person's own files in the package folder
+MODELS_SHIPPED = ("catalog.toml",)  # in models/, the payload's own; everything else there was downloaded
 CLAUDE_CODE_PLACES = ("~/.local/bin/claude", "~/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude")
 
+AUDIO_KEYS = {"clap": "clap_model", "tagger": "tagger_model", "pitch": "pitch_model", "fx": "fx_model"}  # [audio] in bachmcp.toml
+CLAUDE_CODE_URL = "https://code.claude.com/docs/en/setup"  # the setup guide of Claude Code, the command-line tool
+CLAUDE_CODE_COMMAND = "curl -fsSL https://claude.ai/install.sh | bash"  # Anthropic's own installer, run in Terminal
+TODO_PREFIX = "installation: to do: "
+
 OWN_STEPS = {"before": [("copy", "Copy into Max Packages")], "after": [("models", "Models")]}
+REPLACE_STEP = ("remove", "Remove the previous install")
+UNINSTALL_STEPS = [("files", "Package folder"), ("claude-desktop", "Claude Desktop"), ("claude-code", "Claude Code"),
+                   ("cache", "Cache")]
 
 
 class Stop(Exception):
@@ -68,8 +81,9 @@ def install_steps(payload: str) -> List[List[str]]:
     return [list(s) for s in module.STEPS]
 
 
-def all_steps(payload: str) -> List[List[str]]:
-    return [list(s) for s in OWN_STEPS["before"]] + install_steps(payload) + [list(s) for s in OWN_STEPS["after"]]
+def all_steps(payload: str, replacing: bool = False) -> List[List[str]]:
+    before = ([list(REPLACE_STEP)] if replacing else []) + [list(s) for s in OWN_STEPS["before"]]
+    return before + install_steps(payload) + [list(s) for s in OWN_STEPS["after"]]
 
 
 def claude_code_found() -> bool:
@@ -77,21 +91,171 @@ def claude_code_found() -> bool:
 
 
 def preflight() -> Dict[str, Any]:
-    """What the page shows first. `problem` is set when the install must not start."""
-    target = target_dir()
-    info: Dict[str, Any] = {"target": target, "claude_code_found": claude_code_found(),
-                            "arm64": platform.machine() == "arm64", "problem": None, "exists": None}
+    """What the window shows first. `problem` is set when nothing can start. An install already there is not a
+    problem: `install` says what is there, and the person decides to replace or remove it."""
+    info: Dict[str, Any] = {"target": target_dir(), "claude_code_found": claude_code_found(),
+                            "arm64": platform.machine() == "arm64", "problem": None}
     if not info["arm64"]:
         info["problem"] = "Bach needs a Mac with Apple Silicon."
     elif not os.path.isdir(MAX_APP):
         info["problem"] = f"Max is not in {os.path.dirname(MAX_APP)}. Install Max 9 first, open it once, and run this again."
     elif not os.path.isdir(os.path.dirname(PACKAGES)):
         info["problem"] = "Max 9 has not been opened yet (there is no Max 9 folder in Documents). Open Max once, then run this again."
-    elif os.path.lexists(target):
-        info["exists"] = "link" if os.path.islink(target) else "folder"
-        info["problem"] = (f"There is already a {PACKAGE_NAME} {'link' if info['exists'] == 'link' else 'folder'} in "
-                           f"{PACKAGES}. Nothing was changed. Move or delete it yourself if you want a fresh install, then run this again.")
+    info["install"] = inspect_install()
+    if not info["problem"] and info["install"]["state"] == "foreign":
+        info["problem"] = (f"There is a {PACKAGE_NAME} in {PACKAGES} that is not a bachmcp install, so nothing was changed. "
+                           "Move or delete it yourself, then run this again.")
     return info
+
+
+# ── What is there already: look, replace, remove ───────────────────────────────────────────────── #
+
+def folder_size(path: str) -> int:
+    """Bytes under path, links not followed."""
+    total = 0
+    for root, dirs, files in os.walk(path, followlinks=False):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def kept_items(target: str, keep_settings: bool, keep_models: bool) -> List[str]:
+    """The paths (relative to the package folder) that survive a replace or a removal when asked: the person's
+    settings and keys, and every model downloaded into models/ (not the payload's own catalog)."""
+    items: List[str] = []
+    if keep_settings:
+        items += [n for n in KEEP_SETTINGS if os.path.lexists(os.path.join(target, n))]
+    models = os.path.join(target, "models")
+    if keep_models and os.path.isdir(models) and not os.path.islink(models):
+        items += [os.path.join("models", n) for n in sorted(os.listdir(models)) if n not in MODELS_SHIPPED]
+    return items
+
+
+def inspect_install(target: Optional[str] = None) -> Dict[str, Any]:
+    """none | link | foreign | partial | complete, and what the person might want to keep.
+    A link (his development setup) is only ever unlinked, what it points at is never touched. A folder is ours
+    only if it has package-info.json of bach-mcp, or holds nothing but what a removal keeps."""
+    target = target or target_dir()
+    info: Dict[str, Any] = {"state": "none", "path": target, "size_gb": 0.0, "settings": [], "models": [],
+                            "interrupted": [n for n in (".keep", ".removing", ".installing") if os.path.lexists(target + n)]}
+    if not os.path.lexists(target):
+        return info
+    if os.path.islink(target):
+        info.update(state="link", points_to=os.readlink(target))
+        return info
+    if not os.path.isdir(target):
+        info["state"] = "foreign"
+        return info
+    names = set(os.listdir(target))
+    ours = False
+    try:
+        with open(os.path.join(target, "package-info.json"), encoding="utf-8") as f:
+            ours = json.load(f).get("name") == PACKAGE_NAME
+    except (OSError, ValueError):
+        pass
+    if not ours and not names <= set(KEEP_SETTINGS) | {"models", ".DS_Store"}:
+        info["state"] = "foreign"
+        return info
+    complete = os.path.isfile(os.path.join(target, "py", "main.py")) and os.path.isfile(os.path.join(target, ".venv", "bin", "python"))
+    info["state"] = "complete" if complete else "partial"
+    info["size_gb"] = round(folder_size(target) / 1e9, 1)
+    info["settings"] = kept_items(target, True, False)
+    info["models"] = kept_items(target, False, True)
+    info["models_gb"] = round(sum(folder_size(os.path.join(target, m)) for m in info["models"]) / 1e9, 1)
+    return info
+
+
+def remove_install(target: str, keep_settings: bool, keep_models: bool) -> Optional[str]:
+    """Delete the install. What was asked to be kept is moved to <target>.keep first (returned, for `restore`).
+    Deleted by a rename and then a delete, so a failure leaves a whole folder or none. A link is unlinked."""
+    if os.path.islink(target):
+        os.unlink(target)
+        return None
+    info = inspect_install(target)
+    if info["state"] in ("none", "foreign"):
+        raise Stop(f"{target} is not a bachmcp install; nothing was removed")
+    stash = target + ".keep"
+    if os.path.lexists(stash):
+        raise Stop(f"A replace or removal was interrupted: what it kept is in {stash}. Move it back into "
+                   f"{target} or delete it, then run this again.")
+    kept = kept_items(target, keep_settings, keep_models)
+    for rel in kept:
+        os.makedirs(os.path.dirname(os.path.join(stash, rel)), exist_ok=True)
+        os.rename(os.path.join(target, rel), os.path.join(stash, rel))
+    removing = target + ".removing"
+    shutil.rmtree(removing, ignore_errors=True)
+    os.rename(target, removing)
+    shutil.rmtree(removing)
+    shutil.rmtree(target + ".installing", ignore_errors=True)
+    return stash if kept else None
+
+
+def restore(stash: Optional[str], target: str) -> List[str]:
+    """Put what remove_install kept back into the package folder (made if it is gone). Returns what could not go
+    back (the same name is already there): those stay in the stash folder."""
+    if not stash or not os.path.isdir(stash):
+        return []
+    os.makedirs(target, exist_ok=True)
+    left: List[str] = []
+    for top in sorted(os.listdir(stash)):
+        src = os.path.join(stash, top)
+        entries = [(top, src)] if top != "models" else [(os.path.join("models", n), os.path.join(src, n)) for n in sorted(os.listdir(src))]
+        for rel, path in entries:
+            dst = os.path.join(target, rel)
+            if os.path.lexists(dst):
+                left.append(rel)
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.rename(path, dst)
+    if not left:
+        shutil.rmtree(stash, ignore_errors=True)
+    return left
+
+
+def unregister(path: str, main_py: str) -> bool:
+    """Take bachmcp's entry out of a Claude configuration (Claude Desktop's or Claude Code's), and only it:
+    the one named `bach`, and any whose arguments run this installation's main.py. The file is saved as
+    <file>.bachmcp-backup first. False if the file is not there or holds no entry."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        return False
+    names = [n for n, v in servers.items() if n == SERVER_NAME or (isinstance(v, dict) and main_py in (v.get("args") or []))]
+    if not names:
+        return False
+    shutil.copy2(path, path + ".bachmcp-backup")
+    for n in names:
+        del servers[n]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.chmod(tmp, os.stat(path).st_mode & 0o777)  # ~/.claude.json holds the account: only its owner reads it
+    os.replace(tmp, path)
+    return True
+
+
+def uninstall_plan() -> Dict[str, Any]:
+    """What an uninstall would remove, for the window to list before anything happens."""
+    info = inspect_install()
+    main_py = os.path.join(info["path"], "py", "main.py")
+
+    def has(path: str) -> bool:
+        try:
+            with open(path, encoding="utf-8") as f:
+                servers = json.load(f).get("mcpServers", {})
+            return any(n == SERVER_NAME or (isinstance(v, dict) and main_py in (v.get("args") or [])) for n, v in servers.items())
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    return {"install": info, "desktop": has(CLAUDE_DESKTOP_CONFIG), "code": has(CLAUDE_CODE_CONFIG),
+            "cache": os.path.isdir(CACHE_DIR), "cache_gb": round(folder_size(CACHE_DIR) / 1e9, 1) if os.path.isdir(CACHE_DIR) else 0}
 
 
 def copy_payload(payload: str, target: str, python_source: Optional[str] = None) -> None:
@@ -140,6 +304,8 @@ class Run:
         self.events: List[Dict[str, Any]] = []
         self.cond = threading.Condition()
         self.finished = False
+        self.todo: List[str] = []  # the installation's own "to do" lines, less what the models step then did
+        self.proc: Optional[subprocess.Popen] = None
 
     def emit(self, **event: Any) -> None:
         with self.cond:
@@ -156,8 +322,11 @@ class Run:
         env.pop("PYTHONHOME", None)
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, bufsize=1)
+        self.proc = proc
         for line in proc.stdout:
             line = line.rstrip("\n")
+            if line.startswith(TODO_PREFIX):
+                self.todo.append(line[len(TODO_PREFIX):])
             if line.startswith(EVENT_PREFIX):
                 try:
                     on_event(json.loads(line[len(EVENT_PREFIX):]))
@@ -165,12 +334,49 @@ class Run:
                     pass
             else:
                 self.emit(kind="log", text=line)
+        proc.stdout.close()
         return proc.wait()
+
+    def cancel(self) -> None:
+        """The window is closed while something runs: stop the child, so nothing goes on without a window."""
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+
+    def uninstall(self, options: Dict[str, Any]) -> None:
+        """Remove what an install put on this Mac, and only that: the package folder (less what is kept), bachmcp's
+        entry in the two Claude configurations, its cache. Max, the bach package and Claude itself are not touched."""
+        target = target_dir()
+        info = inspect_install()
+        if info["state"] in ("none", "foreign"):
+            raise Stop("There is no bachmcp install to remove.")
+        main_py = os.path.join(target, "py", "main.py")
+        keep_settings, keep_models = bool(options.get("keep_settings")), bool(options.get("keep_models"))
+        self.step("files", "start")
+        link = info["state"] == "link"
+        stash = remove_install(target, keep_settings, keep_models)
+        left = restore(stash, target)
+        self.step("files", "done", "link removed, what it pointed at is untouched" if link else
+                  (f"kept in {target}" if stash else ""))
+        if left:
+            self.todo.append(f"these were kept in {stash}: {', '.join(left)}")
+        for step_name, path in (("claude-desktop", CLAUDE_DESKTOP_CONFIG), ("claude-code", CLAUDE_CODE_CONFIG)):
+            self.step(step_name, "start")
+            removed = unregister(path, main_py)
+            self.step(step_name, "done", "entry removed" if removed else "nothing to remove")
+        self.step("cache", "start")
+        had = os.path.isdir(CACHE_DIR)
+        shutil.rmtree(CACHE_DIR, ignore_errors=True)
+        self.step("cache", "done", "" if had else "nothing to remove")
+        self.todo.append("If you installed the Claude Desktop extension, remove it in Claude Desktop: Settings, Extensions.")
+        self.todo.append("Restart Claude Desktop and Claude Code to stop loading Bach.")
 
     def go(self, options: Dict[str, Any]) -> None:
         try:
-            self.work(options)
-            self.emit(kind="done")
+            if options.get("action") == "uninstall":
+                self.uninstall(options)
+            else:
+                self.work(options)
+            self.emit(kind="done", todo=self.todo)
         except Stop as exc:
             self.emit(kind="error", text=str(exc))
         except Exception as exc:  # noqa: BLE001 — the page shows it; nothing else would
@@ -188,9 +394,19 @@ class Run:
         claude, local = bool(options.get("claude")), bool(options.get("local"))
         if not (claude or local):
             raise Stop("Choose at least one of Claude and a local model.")
+        stash = None
+        if info["install"]["state"] != "none":
+            if not options.get("replace"):
+                raise Stop("bachmcp is already installed here. Replace it from the window, or remove it first.")
+            self.step("remove", "start")
+            stash = remove_install(target, bool(options.get("keep_settings")), bool(options.get("keep_models")))
+            self.step("remove", "done", "kept your settings and models" if stash else "")
         self.step("copy", "start")
         python_source = os.environ.get("BACHMCP_INSTALLER_PYTHON_HOME")
         copy_payload(self.payload, target, python_source)
+        left = restore(stash, target)  # before the install runs, so it finds the models and keys again
+        if left:
+            self.todo.append(f"these could not be put back, they are in {stash}: {', '.join(left)}")
         self.step("copy", "done")
         python = os.path.join(target, "support", "python", "bin", "python3") if python_source else self.python
         command = install_command(python, target, claude, local, bool(options.get("install_claude_code")),
@@ -209,173 +425,95 @@ class Run:
         self.models(options.get("models") or [], target)
 
     def models(self, names: List[str], target: str) -> None:
-        self.step("models", "start")
-        venv_python = os.path.join(target, ".venv", "bin", "python")
         for name in names:
             if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
                 raise Stop(f"not a model name: {name}")
+        self.step("models", "start")
+        main_py = os.path.join(target, "py", "main.py")
+        venv_python = os.path.join(target, ".venv", "bin", "python")
+        kinds = {m["name"]: m["kind"] for m in catalog_models(self.payload)}
+        use = use_names(self.payload, names)
+        done, failed = [], []
+        for name in names:
             self.emit(kind="model", name=name, state="start")
-            code = self.stream([venv_python, os.path.join(target, "py", "main.py"), "download", name], lambda e: None, cwd=target)
+            command = [venv_python, main_py, "download", name] + (["--use"] if name in use else [])
+            code = self.stream(command, lambda e: None, cwd=target)
+            (done if code == 0 else failed).append(name)
             self.emit(kind="model", name=name, state="done" if code == 0 else "failed")
-        self.step("models", "done")
+        # what the installation listed as still to do, and the models step has now done
+        language = any(kinds.get(n) not in AUDIO_KEYS for n in done)
+        self.todo = [t for t in self.todo if not any(f"download {n}:" in t for n in done)
+                     and not (language and t.startswith("download a model"))]
+        for name in failed:
+            self.todo.append(f"{name} was not downloaded; from Max (bachmcp.server) or in a terminal: "
+                             f"{venv_python} {main_py} download {name}")
+        self.step("models", "done", f"{len(failed)} failed" if failed else "")
 
 
-def catalog_models(payload: str) -> List[Dict[str, str]]:
+def catalog_models(payload: str) -> List[Dict[str, Any]]:
     """The models the person can tick before anything is installed: models/catalog.toml of the payload."""
-    import tomllib
     with open(os.path.join(payload, "models", "catalog.toml"), "rb") as f:
         catalog = tomllib.load(f)
     return [{"name": name, "kind": v.get("format") or v.get("kind", ""), "size_gb": v.get("size_gb", 0),
-             "description": v.get("description", "")} for name, v in catalog.items() if isinstance(v, dict)]
+             "description": v.get("description") or v.get("note", "")} for name, v in catalog.items() if isinstance(v, dict)]
 
 
-class Handler(BaseHTTPRequestHandler):
-    server_version = "bachmcpInstaller"
-
-    def log_message(self, *args: Any) -> None:
-        pass
-
-    @property
-    def app(self) -> "App":
-        return self.server.app  # type: ignore[attr-defined]
-
-    def send(self, code: int, body: bytes, kind: str = "application/json") -> None:
-        self.send_response(code)
-        self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def json(self, data: Any, code: int = 200) -> None:
-        self.send(code, json.dumps(data).encode())
-
-    def body(self) -> Dict[str, Any]:
-        n = int(self.headers.get("Content-Length") or 0)
-        return json.loads(self.rfile.read(n) or b"{}")
-
-    def local_only(self) -> bool:
-        """A web page elsewhere must not drive the installer: the Host and Origin must be this server's own."""
-        host = self.headers.get("Host", "")
-        origin = self.headers.get("Origin")
-        own = f"127.0.0.1:{self.server.server_address[1]}"
-        return host == own and origin in (None, f"http://{own}")
-
-    def do_GET(self) -> None:
-        if not self.local_only():
-            return self.send(403, b"{}")
-        self.app.seen()
-        if self.path == "/":
-            with open(PAGE, "rb") as f:
-                return self.send(200, f.read(), "text/html; charset=utf-8")
-        if self.path == "/api/state":
-            payload = self.app.payload
-            return self.json({"preflight": preflight(), "steps": all_steps(payload), "models": catalog_models(payload)})
-        if self.path == "/api/ping":
-            return self.json({"ok": True})
-        if self.path == "/api/events":
-            return self.events()
-        self.send(404, b"{}")
-
-    def do_POST(self) -> None:
-        if not self.local_only():
-            return self.send(403, b"{}")
-        if self.path == "/api/start":
-            return self.json({"started": self.app.start(self.body())})
-        if self.path == "/api/open":
-            return self.json({"opened": self.app.open(self.body().get("what", ""))})
-        if self.path == "/api/quit":
-            self.json({"ok": True})
-            threading.Thread(target=self.server.shutdown, daemon=True).start()
-            return
-        self.send(404, b"{}")
-
-    def events(self) -> None:
-        run = self.app.run
-        if run is None:
-            return self.send(409, b"{}")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        sent = 0
-        try:
-            while True:
-                quiet = False
-                with run.cond:
-                    while sent >= len(run.events) and not run.finished:
-                        if not run.cond.wait(timeout=15):
-                            quiet = True
-                            break
-                    batch, finished = run.events[sent:], run.finished
-                if quiet:
-                    self.wfile.write(b": keepalive\n\n")
-                for event in batch:
-                    self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
-                self.wfile.flush()
-                sent += len(batch)
-                if finished and not quiet:
-                    return
-        except (BrokenPipeError, ConnectionResetError):
-            return
+def payload_config(payload: str) -> Dict[str, Any]:
+    try:
+        with open(os.path.join(payload, "bachmcp.toml"), "rb") as f:
+            return tomllib.load(f)
+    except (OSError, ValueError):
+        return {}
 
 
-IDLE_SECONDS = 60  # the page asks every few seconds; a page that is gone for this long ends the app
+def recommended(payload: str) -> Dict[str, Any]:
+    """The models bachmcp itself is set to use, from its own bachmcp.toml, so the list cannot drift from it:
+    one sound model for each of the four jobs ([audio] clap, tagger, pitch, fx; a job the file does not name
+    takes the catalog's only model of that kind) and the language model of [model]. With Claude and its login."""
+    catalog = {m["name"]: m for m in catalog_models(payload)}
+    config = payload_config(payload)
+    sound: List[str] = []
+    for kind, key in AUDIO_KEYS.items():
+        name = config.get("audio", {}).get(key) or next((n for n, m in catalog.items() if m["kind"] == kind), None)
+        if name in catalog and name not in sound:
+            sound.append(name)
+    language = config.get("model", {}).get("model")
+    models = sound + ([language] if language in catalog else [])
+    return {"claude": True, "install_claude_code": False, "login": True, "local": language in catalog,
+            "models": models, "size_gb": round(sum(catalog[n]["size_gb"] for n in models), 1)}
 
 
-class App:
-    def __init__(self, payload: str, python: str) -> None:
-        self.payload, self.python = payload, python
-        self.run: Optional[Run] = None
-        self.last_seen: Optional[float] = None  # None until a page has been opened
-
-    def seen(self) -> None:
-        self.last_seen = time.monotonic()
-
-    def idle(self) -> bool:
-        """A page was opened and has been gone a while, and nothing is installing: nobody is there."""
-        busy = self.run is not None and not self.run.finished
-        return self.last_seen is not None and not busy and time.monotonic() - self.last_seen > IDLE_SECONDS
-
-    def start(self, options: Dict[str, Any]) -> bool:
-        if self.run is not None:
-            return False  # one installation per launch
-        self.run = Run(self.payload, self.python)
-        threading.Thread(target=self.run.go, args=(options,), daemon=True).start()
-        return True
-
-    def open(self, what: str) -> bool:
-        targets = {"max": ["open", "-a", MAX_APP],
-                   "extension": ["open", os.path.join(target_dir(), "support", "bach.mcpb")],
-                   "package": ["open", target_dir()]}
-        if what not in targets:
-            return False
-        subprocess.Popen(targets[what])
-        return True
+def use_names(payload: str, names: List[str]) -> set:
+    """Which of the chosen models `download` should also set as the one in use (--use): the first language model,
+    and a sound model only when the one bachmcp.toml names for its job is not among the chosen."""
+    kinds = {m["name"]: m["kind"] for m in catalog_models(payload)}
+    audio = payload_config(payload).get("audio", {})
+    use, seen = set(), set()
+    for name in names:
+        job = kinds.get(name) if kinds.get(name) in AUDIO_KEYS else "language"
+        if job in seen:
+            continue
+        seen.add(job)
+        if job == "language" or audio.get(AUDIO_KEYS[job]) not in names:
+            use.add(name)
+    return use
 
 
-def serve(payload: Optional[str] = None, python: Optional[str] = None, open_browser: bool = True, port: int = 0) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.app = App(payload or payload_dir(), python or bundled_python())  # type: ignore[attr-defined]
-    if open_browser:
-        webbrowser.open(f"http://127.0.0.1:{server.server_address[1]}/")
-    return server
+def open_thing(what: str) -> bool:
+    targets = {"max": ["open", "-a", MAX_APP],
+               "extension": ["open", os.path.join(target_dir(), "support", "bach.mcpb")],
+               "package": ["open", target_dir()],
+               "claude-code": ["open", CLAUDE_CODE_URL],
+               "terminal": ["open", "-a", "Terminal"]}
+    if what not in targets:
+        return False
+    subprocess.Popen(targets[what])
+    return True
 
 
 def main() -> int:
-    server = serve()
-    print(f"bachmcp Installer: http://127.0.0.1:{server.server_address[1]}/", flush=True)
-
-    def watch() -> None:
-        while not server.app.idle():  # type: ignore[attr-defined]
-            time.sleep(5)
-        server.shutdown()
-
-    threading.Thread(target=watch, daemon=True).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    return 0
+    import window
+    return window.run(payload_dir(), bundled_python())
 
 
 if __name__ == "__main__":

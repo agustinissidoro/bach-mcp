@@ -1,12 +1,10 @@
 """The one-click installer (packaging/): what the payload holds, the installer's checks, copy and progress."""
 
-import http.client
 import json
 import os
 import sys
 import tempfile
 import textwrap
-import threading
 import unittest
 from unittest import mock
 
@@ -95,18 +93,35 @@ class PreflightTests(Env):
         os.rmdir(os.path.dirname(self.packages))
         self.assertIn("opened", installer.preflight()["problem"])
 
-    def test_an_existing_folder_or_link_stops_it_and_is_left_alone(self):
+    def test_an_existing_install_is_not_a_problem_but_is_described(self):
         target = installer.target_dir()
-        os.makedirs(target)
+        write(os.path.join(target, "package-info.json"), '{"name": "bach-mcp"}')
+        info = installer.preflight()
+        self.assertIsNone(info["problem"])
+        self.assertEqual(info["install"]["state"], "partial")  # no py/main.py, no .venv
+        write(os.path.join(target, "py", "main.py"), "")
+        write(os.path.join(target, ".venv", "bin", "python"), "")
+        self.assertEqual(installer.preflight()["install"]["state"], "complete")
+
+    def test_a_folder_that_is_not_ours_is_left_alone_and_stops_it(self):
+        target = installer.target_dir()
         write(os.path.join(target, "mine.txt"), "x")
         info = installer.preflight()
-        self.assertEqual(info["exists"], "folder")
-        self.assertIn("Nothing was changed", info["problem"])
-        os.remove(os.path.join(target, "mine.txt"))
-        os.rmdir(target)
-        os.symlink(self.tmp.name, target)  # his development setup: a link to the repository
-        self.assertEqual(installer.preflight()["exists"], "link")
-        self.assertTrue(os.path.islink(target))
+        self.assertEqual(info["install"]["state"], "foreign")
+        self.assertIn("not a bachmcp install", info["problem"])
+        with self.assertRaises(installer.Stop):
+            installer.remove_install(target, True, True)
+        self.assertTrue(os.path.exists(os.path.join(target, "mine.txt")))
+
+    def test_a_link_is_only_unlinked_never_followed(self):
+        repo = os.path.join(self.tmp.name, "repo")
+        write(os.path.join(repo, "py", "main.py"), "keep me")
+        target = installer.target_dir()
+        os.symlink(repo, target)  # his development setup: a link to the repository
+        self.assertEqual(installer.preflight()["install"]["state"], "link")
+        self.assertIsNone(installer.remove_install(target, True, True))
+        self.assertFalse(os.path.lexists(target))
+        self.assertTrue(os.path.exists(os.path.join(repo, "py", "main.py")))
 
     def test_intel_is_refused(self):
         with mock.patch("platform.machine", return_value="x86_64"):
@@ -206,47 +221,258 @@ class RunTests(Env):
             run.models(["../x; rm -rf"], "/nowhere")
 
 
-class ServerTests(Env):
+def make_install(target, with_user_files=True):
+    write(os.path.join(target, "package-info.json"), '{"name": "bach-mcp"}')
+    write(os.path.join(target, "py", "main.py"), "")
+    write(os.path.join(target, ".venv", "bin", "python"), "")
+    write(os.path.join(target, "models", "catalog.toml"), "shipped")
+    if with_user_files:
+        write(os.path.join(target, "bachmcp.local.toml"), "key")
+        write(os.path.join(target, "models", "qwen", "w.safetensors"), "weights")
+
+
+class ReplaceAndRemoveTests(Env):
     def setUp(self):
         super().setUp()
-        self.server = installer.serve(self.payload, sys.executable, open_browser=False)
-        self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
+        self.target = installer.target_dir()
+        make_install(self.target)
 
-    def request(self, method, path, body=None, host=None, origin=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
-        headers = {"Host": host or f"127.0.0.1:{self.port}"}
-        if origin:
-            headers["Origin"] = origin
-        conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
-        return conn.getresponse()
+    def test_remove_keeps_what_is_asked_and_deletes_the_rest(self):
+        stash = installer.remove_install(self.target, True, True)
+        self.assertFalse(os.path.exists(self.target))
+        self.assertEqual(sorted(os.listdir(stash)), ["bachmcp.local.toml", "models"])
+        self.assertEqual(os.listdir(os.path.join(stash, "models")), ["qwen"])  # not the shipped catalog
+        self.assertEqual(installer.restore(stash, self.target), [])
+        self.assertTrue(os.path.exists(os.path.join(self.target, "models", "qwen", "w.safetensors")))
+        self.assertTrue(os.path.exists(os.path.join(self.target, "bachmcp.local.toml")))
+        self.assertFalse(os.path.exists(os.path.join(self.target, "py")))
+        self.assertFalse(os.path.exists(stash))
 
-    def test_state(self):
-        data = json.loads(self.request("GET", "/api/state").read())
-        self.assertIsNone(data["preflight"]["problem"])
-        self.assertEqual([s[0] for s in data["steps"]][0], "copy")
+    def test_nothing_kept_nothing_left(self):
+        self.assertIsNone(installer.remove_install(self.target, False, False))
+        self.assertFalse(os.path.exists(self.target))
+        self.assertFalse(os.path.exists(self.target + ".keep"))
 
-    def test_a_page_from_elsewhere_cannot_drive_it(self):
-        self.assertEqual(self.request("POST", "/api/start", {"claude": True}, origin="http://evil.example").status, 403)
-        self.assertEqual(self.request("GET", "/api/state", host="evil.example").status, 403)
-        self.assertFalse(os.path.lexists(installer.target_dir()))
+    def test_only_the_models_or_only_the_settings(self):
+        stash = installer.remove_install(self.target, False, True)
+        self.assertEqual(os.listdir(stash), ["models"])
 
-    def test_start_streams_events_to_the_end_and_a_second_start_is_refused(self):
-        self.assertTrue(json.loads(self.request("POST", "/api/start", {"claude": True}).read())["started"])
-        self.assertFalse(json.loads(self.request("POST", "/api/start", {"claude": True}).read())["started"])
-        text = self.request("GET", "/api/events").read().decode()
-        events = [json.loads(l[6:]) for l in text.splitlines() if l.startswith("data: ")]
-        self.assertEqual(events[-1]["kind"], "done")
+    def test_an_interrupted_stash_is_never_overwritten(self):
+        os.makedirs(self.target + ".keep")
+        with self.assertRaises(installer.Stop):
+            installer.remove_install(self.target, True, True)
+        self.assertTrue(os.path.exists(os.path.join(self.target, "py", "main.py")))
 
-    def test_idle_only_after_a_page_has_come_and_gone(self):
-        app = self.server.app
-        self.assertFalse(app.idle())
-        app.seen()
-        self.assertFalse(app.idle())
-        app.last_seen -= installer.IDLE_SECONDS + 1
-        self.assertTrue(app.idle())
+    def test_what_a_removal_kept_is_still_ours_and_can_be_replaced(self):
+        stash = installer.remove_install(self.target, True, True)
+        installer.restore(stash, self.target)
+        self.assertEqual(installer.inspect_install()["state"], "partial")
+
+    def test_restore_does_not_overwrite_a_file_of_the_new_install(self):
+        stash = installer.remove_install(self.target, True, True)
+        write(os.path.join(self.target, "bachmcp.local.toml"), "new")
+        self.assertEqual(installer.restore(stash, self.target), ["bachmcp.local.toml"])
+        with open(os.path.join(self.target, "bachmcp.local.toml")) as f:
+            self.assertEqual(f.read(), "new")
+        self.assertTrue(os.path.exists(os.path.join(stash, "bachmcp.local.toml")))
+
+    def test_a_run_without_replace_refuses_and_changes_nothing(self):
+        run = installer.Run(self.payload, sys.executable)
+        run.go({"claude": True})
+        self.assertEqual(run.events[-1]["kind"], "error")
+        self.assertTrue(os.path.exists(os.path.join(self.target, "bachmcp.local.toml")))
+
+    def test_a_run_with_replace_puts_the_kept_files_back_before_installing(self):
+        run = installer.Run(self.payload, sys.executable)
+        run.go({"claude": True, "replace": True, "keep_settings": True, "keep_models": True})
+        self.assertEqual(run.events[-1]["kind"], "done")
+        steps = [e["step"] for e in run.events if e["kind"] == "step"]
+        self.assertEqual(steps[0], "remove")
+        self.assertTrue(os.path.exists(os.path.join(self.target, "models", "qwen", "w.safetensors")))
+        self.assertTrue(os.path.exists(os.path.join(self.target, "bachmcp.local.toml")))
+        self.assertTrue(os.path.exists(os.path.join(self.target, "py", "main.py")))  # the fresh one
+
+    def test_replace_without_keeping_is_a_clean_install(self):
+        run = installer.Run(self.payload, sys.executable)
+        run.go({"claude": True, "replace": True})
+        self.assertEqual(run.events[-1]["kind"], "done")
+        self.assertFalse(os.path.exists(os.path.join(self.target, "bachmcp.local.toml")))
+        self.assertFalse(os.path.exists(os.path.join(self.target, "models", "qwen")))
+
+
+class UninstallTests(Env):
+    def setUp(self):
+        super().setUp()
+        self.target = installer.target_dir()
+        make_install(self.target)
+        self.desktop = os.path.join(self.tmp.name, "desktop.json")
+        self.code = os.path.join(self.tmp.name, "claude.json")
+        self.cache = os.path.join(self.tmp.name, "cache")
+        write(os.path.join(self.cache, "x"), "1")
+        main_py = os.path.join(self.target, "py", "main.py")
+        write(self.desktop, json.dumps({"mcpServers": {"bach": {"command": "p"}, "other": {"command": "q"},
+                                                       "old-bach": {"command": "p", "args": [main_py]}}, "theme": "dark"}))
+        write(self.code, json.dumps({"mcpServers": {"bach": {"type": "http"}, "keep": {"type": "http"}}, "projects": {}}))
+        os.chmod(self.code, 0o600)
+        for name, value in (("CLAUDE_DESKTOP_CONFIG", self.desktop), ("CLAUDE_CODE_CONFIG", self.code), ("CACHE_DIR", self.cache)):
+            patcher = mock.patch.object(installer, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def load(self, path):
+        with open(path) as f:
+            return json.load(f)
+
+    def test_only_bachs_entries_go_and_a_backup_is_made(self):
+        main_py = os.path.join(self.target, "py", "main.py")
+        self.assertTrue(installer.unregister(self.desktop, main_py))
+        data = self.load(self.desktop)
+        self.assertEqual(list(data["mcpServers"]), ["other"])
+        self.assertEqual(data["theme"], "dark")
+        self.assertTrue(os.path.exists(self.desktop + ".bachmcp-backup"))
+        self.assertFalse(installer.unregister(self.desktop, main_py))  # nothing left to remove
+        self.assertTrue(installer.unregister(self.code, main_py))
+        self.assertEqual(list(self.load(self.code)["mcpServers"]), ["keep"])
+        self.assertEqual(os.stat(self.code).st_mode & 0o777, 0o600)
+
+    def test_a_missing_or_broken_file_is_not_an_error(self):
+        self.assertFalse(installer.unregister(os.path.join(self.tmp.name, "none.json"), "x"))
+        write(self.desktop, "{not json")
+        self.assertFalse(installer.unregister(self.desktop, "x"))
+
+    def test_the_plan_lists_what_is_there(self):
+        plan = installer.uninstall_plan()
+        self.assertTrue(plan["desktop"] and plan["code"] and plan["cache"])
+        self.assertEqual(plan["install"]["state"], "complete")
+
+    def test_a_full_uninstall(self):
+        run = installer.Run(self.payload, sys.executable)
+        run.go({"action": "uninstall", "keep_settings": False, "keep_models": False})
+        self.assertEqual(run.events[-1]["kind"], "done")
+        self.assertFalse(os.path.exists(self.target))
+        self.assertFalse(os.path.exists(self.cache))
+        self.assertEqual(list(self.load(self.desktop)["mcpServers"]), ["other"])
+        self.assertTrue(any("extension" in t for t in run.events[-1]["todo"]))
+
+    def test_an_uninstall_that_keeps_leaves_only_what_was_kept(self):
+        run = installer.Run(self.payload, sys.executable)
+        run.go({"action": "uninstall", "keep_settings": True, "keep_models": True})
+        self.assertEqual(sorted(os.listdir(self.target)), ["bachmcp.local.toml", "models"])
+
+    def test_a_link_uninstall_leaves_the_repository(self):
+        shutil_target = os.path.join(self.tmp.name, "repo")
+        os.rename(self.target, shutil_target)
+        os.symlink(shutil_target, self.target)
+        run = installer.Run(self.payload, sys.executable)
+        run.go({"action": "uninstall", "keep_settings": False, "keep_models": False})
+        self.assertEqual(run.events[-1]["kind"], "done")
+        self.assertFalse(os.path.lexists(self.target))
+        self.assertTrue(os.path.exists(os.path.join(shutil_target, "bachmcp.local.toml")))
+
+    def test_nothing_installed_is_an_error_and_touches_no_config(self):
+        installer.remove_install(self.target, False, False)
+        run = installer.Run(self.payload, sys.executable)
+        run.go({"action": "uninstall"})
+        self.assertEqual(run.events[-1]["kind"], "error")
+        self.assertIn("bach", json.dumps(self.load(self.desktop)))
+
+
+class ChoiceTests(Env):
+    """Recommended and the --use choice are read from the payload's own files."""
+
+    def setUp(self):
+        super().setUp()
+        write(os.path.join(self.payload, "models", "catalog.toml"), """
+            ["qwen"]
+            format = "mlx"
+            size_gb = 16.1
+            ["qwen-small"]
+            format = "mlx"
+            size_gb = 0.4
+            ["clap-a"]
+            format = "clap"
+            size_gb = 0.6
+            ["clap-b"]
+            format = "clap"
+            size_gb = 1.4
+            ["tag"]
+            format = "tagger"
+            size_gb = 0.3
+            ["fx-only"]
+            format = "fx"
+            size_gb = 0.3
+            """)
+        write(os.path.join(self.payload, "bachmcp.toml"), """
+            [model]
+            model = "qwen"
+            [audio]
+            clap_model = "clap-a"
+            tagger_model = "tag"
+            """)
+
+    def test_recommended_is_what_bachmcp_toml_uses(self):
+        rec = installer.recommended(self.payload)
+        self.assertEqual(rec["models"], ["clap-a", "tag", "fx-only", "qwen"])  # fx: the catalog's only one
+        self.assertTrue(rec["claude"] and rec["local"] and rec["login"])
+        self.assertEqual(rec["size_gb"], 17.3)
+
+    def test_a_model_the_config_names_but_the_catalog_lacks_is_left_out(self):
+        write(os.path.join(self.payload, "bachmcp.toml"), '[model]\nmodel = "gone"\n[audio]\nclap_model = "clap-a"\n')
+        rec = installer.recommended(self.payload)
+        self.assertNotIn("gone", rec["models"])
+        self.assertFalse(rec["local"])
+
+    def test_use_only_what_the_config_does_not_already_name(self):
+        self.assertEqual(installer.use_names(self.payload, ["clap-a", "tag", "qwen"]), {"qwen"})
+        self.assertEqual(installer.use_names(self.payload, ["clap-b", "qwen-small", "qwen"]), {"clap-b", "qwen-small"})
+
+
+class ModelsStepTests(Env):
+    def setUp(self):
+        super().setUp()
+        write(os.path.join(self.payload, "models", "catalog.toml"),
+              '["qwen"]\nformat = "mlx"\nsize_gb = 1\n["clap-a"]\nformat = "clap"\nsize_gb = 1\n')
+        self.target = os.path.join(self.tmp.name, "installed")
+        os.makedirs(os.path.join(self.target, ".venv", "bin"))
+        os.symlink(sys.executable, os.path.join(self.target, ".venv", "bin", "python"))
+        os.makedirs(os.path.join(self.target, "py"))
+
+    def main_py(self, body):
+        write(os.path.join(self.target, "py", "main.py"), body)
+
+    def test_downloaded_models_clear_their_to_dos_and_a_failure_adds_one(self):
+        self.main_py("import sys\nsys.exit(1 if 'qwen' in sys.argv else 0)\n")
+        run = installer.Run(self.payload, sys.executable)
+        run.todo = ["to describe sounds to the model (buffer instances), download clap-a: x download clap-a",
+                    "download a model: x", "install the bach package from Max's Package Manager"]
+        run.models(["clap-a", "qwen"], self.target)
+        self.assertEqual(len(run.todo), 3)  # clap-a is gone; "download a model" stays (qwen failed); one new
+        self.assertFalse(any("download clap-a:" in t for t in run.todo))
+        self.assertTrue(any(t.startswith("qwen was not downloaded") for t in run.todo))
+        self.assertEqual([e["state"] for e in run.events if e["kind"] == "model" and e["name"] == "qwen"], ["start", "failed"])
+
+    def test_a_language_model_that_downloads_clears_the_download_a_model_line(self):
+        self.main_py("")
+        run = installer.Run(self.payload, sys.executable)
+        run.todo = ["download a model: x", "other"]
+        run.models(["qwen"], self.target)
+        self.assertEqual(run.todo, ["other"])
+
+    def test_use_is_passed_for_the_language_model(self):
+        self.main_py("import sys\nopen(sys.argv[0] + '.args', 'a').write(' '.join(sys.argv[1:]) + chr(10))\n")
+        run = installer.Run(self.payload, sys.executable)
+        run.models(["qwen"], self.target)
+        with open(os.path.join(self.target, "py", "main.py.args")) as f:
+            self.assertEqual(f.read().strip(), "download qwen --use")
+
+    def test_the_to_do_lines_of_the_install_reach_the_done_event(self):
+        write(os.path.join(self.payload, "py", "main.py"), """
+            print("installation: to do: install Claude Code first")
+            print("installation: successful")
+            """)
+        run = installer.Run(self.payload, sys.executable)
+        run.go({"claude": True})
+        self.assertEqual(run.events[-1], {"kind": "done", "todo": ["install Claude Code first"]})
 
 
 if __name__ == "__main__":

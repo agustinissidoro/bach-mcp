@@ -1,7 +1,7 @@
 """
 build.py
 --------
-Builds `bachmcp Installer.app` and the .dmg that carries it (macOS, Apple Silicon, unsigned).
+Builds `bachmcp Installer.app` (a Tk window, no browser) and the .dmg that carries it (macOS, Apple Silicon, unsigned).
 
     python packaging/build.py                      a release: from a clean tree, Python fetched and checked
     python packaging/build.py --python-archive F   use this python-build-standalone archive (no download)
@@ -67,7 +67,7 @@ READ_ME = """bachmcp Installer (unsigned)
    Click Done, then open System Settings > Privacy & Security, scroll down to
    "bachmcp Installer was blocked", click Open Anyway, and confirm.
    You only do this once.
-3. Your browser opens with the installer. Choose what you want and click Install.
+3. The installer window opens. Keep "Recommended" or choose Custom, and click Install.
 
 It never changes an existing bach-mcp folder in Max 9/Packages: it stops and tells you.
 """
@@ -118,7 +118,7 @@ def build_app(app: str, files: list[str], archive: str | None, version: str) -> 
     with open(launcher, "w") as f:
         f.write(LAUNCHER)
     os.chmod(launcher, 0o755)
-    for name in ("installer.py", "page.html"):
+    for name in ("installer.py", "window.py"):
         shutil.copy2(os.path.join(HERE, "installer", name), os.path.join(resources, "installer", name))
     copy_files(files, REPO_ROOT, os.path.join(resources, "payload", "bach-mcp"))
     with tarfile.open(archive) as tar:
