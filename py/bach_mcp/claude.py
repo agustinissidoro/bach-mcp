@@ -265,6 +265,7 @@ def desktop_entry() -> Dict[str, Any]:
 
 MCPB_FILE = os.path.join(REPO_ROOT, "support", "bach.mcpb")
 LAUNCHER = "server/bach-connect"
+MCPB_NAME = "bachmcp"  # what Claude Desktop shows for the extension; the config entry keeps SERVER_NAME
 
 
 def mcpb_manifest() -> Dict[str, Any]:
@@ -274,8 +275,8 @@ def mcpb_manifest() -> Dict[str, Any]:
         info = json.load(f)
     return {
         "manifest_version": "0.3",
-        "name": SERVER_NAME,
-        "display_name": "Bach",
+        "name": MCPB_NAME,
+        "display_name": MCPB_NAME,
         "version": info["version"],
         "description": info["description"],
         "author": {"name": info["author"]},

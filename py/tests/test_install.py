@@ -153,6 +153,7 @@ class McpbTests(unittest.TestCase):
                 manifest = _json.loads(bundle.read("manifest.json"))
                 launcher = bundle.read(claude.LAUNCHER).decode()
                 mode = bundle.getinfo(claude.LAUNCHER).external_attr >> 16
+        self.assertEqual((manifest["name"], manifest["display_name"]), ("bachmcp", "bachmcp"))
         self.assertEqual(manifest["server"]["entry_point"], claude.LAUNCHER)
         self.assertTrue(manifest["server"]["mcp_config"]["command"].startswith("${__dirname}/"))
         self.assertEqual(manifest["compatibility"]["platforms"], ["darwin"])

@@ -35,6 +35,21 @@ import argparse
 import os
 import sys
 
+
+def _usual_path() -> None:
+    """Max starts this with its own bare PATH (/usr/bin:/bin:...), not the terminal's: add the
+    places installers put commands (llama-server, node, claude ...) when they are there."""
+    have = os.environ.get("PATH", "").split(os.pathsep)
+    home = os.path.expanduser("~")
+    extra = [d for d in ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin",
+                         os.path.join(home, ".local", "bin"), os.path.join(home, "bin"))
+             if d not in have and os.path.isdir(d)]
+    if extra:
+        os.environ["PATH"] = os.pathsep.join([p for p in have if p] + extra)
+
+
+_usual_path()
+
 if sys.argv[1:2] == ["install"]:  # before the imports below: nothing else is there yet, maybe not even Python 3.11
     from bach_mcp.install import main as install
     sys.exit(install(sys.argv[2:]))
