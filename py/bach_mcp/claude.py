@@ -36,6 +36,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import zipfile
 import asyncio
 from typing import Any, Dict, List, Optional, Tuple, Type
 
@@ -262,6 +263,43 @@ def desktop_entry() -> Dict[str, Any]:
     return {"command": sys.executable, "args": [MAIN_PY, "connect"], "cwd": REPO_ROOT}
 
 
+MCPB_FILE = os.path.join(REPO_ROOT, "support", "bach.mcpb")
+LAUNCHER = "server/bach-connect"
+
+
+def mcpb_manifest() -> Dict[str, Any]:
+    """manifest.json of the Claude Desktop extension (MCPB). Every path in it is inside the bundle: the
+    launcher there starts this installation's Python, so the bundle works on this computer only."""
+    with open(os.path.join(REPO_ROOT, "package-info.json"), encoding="utf-8") as f:
+        info = json.load(f)
+    return {
+        "manifest_version": "0.3",
+        "name": SERVER_NAME,
+        "display_name": "Bach",
+        "version": info["version"],
+        "description": info["description"],
+        "author": {"name": info["author"]},
+        "server": {"type": "binary", "entry_point": LAUNCHER,
+                   "mcp_config": {"command": "${__dirname}/" + LAUNCHER, "args": []}},
+        "compatibility": {"platforms": ["darwin"]},
+    }
+
+
+def build_mcpb(path: str = MCPB_FILE) -> str:
+    """The extension file Claude Desktop installs by opening it (the user confirms in Claude Desktop):
+    manifest.json at the root and a launcher that runs `main.py connect` with the Python running now."""
+    launcher = f"#!/bin/sh\ncd {shlex.quote(REPO_ROOT)} || exit 1\nexec {shlex.quote(sys.executable)} {shlex.quote(MAIN_PY)} connect\n"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("manifest.json", json.dumps(mcpb_manifest(), indent=2))
+        entry = zipfile.ZipInfo(LAUNCHER, date_time=(2026, 1, 1, 0, 0, 0))
+        entry.external_attr = (stat.S_IFREG | 0o755) << 16
+        bundle.writestr(entry, launcher)
+    os.replace(tmp, path)
+    return path
+
+
 def register_desktop(path: str = CLAUDE_DESKTOP_CONFIG) -> str:
     """Add Bach to Claude Desktop's configuration, keeping everything else in it. Returns what was done."""
     data: Dict[str, Any] = {}
@@ -347,5 +385,5 @@ def register_code(config: Config, command: Optional[str] = None, path: str = CLA
 
 
 __all__ = ["mcp_app", "serve", "connect", "connect_app", "Upstream", "register_desktop", "register_code", "find_claude_code",
-           "login_command", "logged_in",
+           "login_command", "logged_in", "build_mcpb", "mcpb_manifest", "MCPB_FILE",
            "claude_code_commands", "desktop_entry", "SERVER_NAME"]

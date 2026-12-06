@@ -12,7 +12,9 @@ the standard library, and only at the top. Two stages:
                         whichever the mode), then runs this same command again with the .venv's Python
     inside the .venv    the Node path, ONNX Runtime for the externals bachmcp.onnx~ and bachmcp.onnxb~
                         (into support/), the sound models (said to download if missing) and Claude. Claude is
-                        registered from here so that its entry names the .venv's Python; Claude Code's login is checked
+                        registered from here so that its entry names the .venv's Python. Claude Code is installed first if it
+                        is missing (after a yes: --install-claude-code true, or asked at the terminal), logged in
+                        the same way (--login true), and the Claude Desktop extension (support/bach.mcpb) is built
 
 Every line goes to the console as `installation: ...`. What the user must still do comes
 at the end. Running it again repairs or adds; it never removes a Claude registration.
@@ -76,7 +78,9 @@ STEPS = (
     ("node", "Node.js"),
     ("onnxruntime", "ONNX Runtime"),
     ("sound-models", "Sound models check"),
-    ("claude", "Claude"),
+    ("claude-code", "Claude Code"),
+    ("claude", "Claude registration"),
+    ("mcpb", "Claude Desktop extension"),
 )
 STEP_NAMES = tuple(name for name, _ in STEPS)
 
@@ -111,6 +115,8 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="bach install", add_help=False)
     for name in ("claude", "local", "events"):
         parser.add_argument(f"--{name}", default="false")
+    for name in ("install-claude-code", "login"):  # true or false; not given: asked, if a person is at the terminal
+        parser.add_argument(f"--{name}", default=None)
     args, unknown = parser.parse_known_args(argv)
     if unknown:
         raise InstallError(f"unknown argument: {' '.join(unknown)}")
@@ -119,6 +125,11 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
         if value not in ("true", "false"):
             raise InstallError(f"--{name} is true or false, not {value}")
         setattr(args, name, value == "true")
+    for name in ("install_claude_code", "login"):
+        value = getattr(args, name)
+        if value is not None and value.lower() not in ("true", "false"):
+            raise InstallError(f"--{name.replace('_', '-')} is true or false, not {value}")
+        setattr(args, name, None if value is None else value.lower() == "true")
     if not (args.claude or args.local):
         raise InstallError("say what to install: --claude true, --local true, or both")
     return args
@@ -251,6 +262,61 @@ def check_login(todo: List[str]) -> None:
     todo.append(f"to prompt Claude from Max, log in to Claude Code, in a terminal: {claude.login_command(command)}")
 
 
+CLAUDE_CODE_INSTALLER = "https://claude.ai/install.sh"
+
+
+def ask(question: str, given: Optional[bool]) -> bool:
+    """A yes given on the command line is taken; so is a no. Not given: ask a person at a terminal, otherwise no."""
+    if given is not None:
+        return given
+    if not sys.stdin.isatty():
+        return False
+    return input(f"installation: {question} [y/N] ").strip().lower() in ("y", "yes")
+
+
+def setup_claude_code(args: argparse.Namespace, todo: List[str]) -> None:
+    """Claude Code is what answers prompts from Max in claude mode, so it comes before Claude is set up.
+    Missing: it is installed with Anthropic's own installer, but only after a yes (--install-claude-code
+    true, or the person at the terminal). Then its login, the same way (--login true opens the browser)."""
+    from bach_mcp import claude
+    command = claude.find_claude_code()
+    if command is None:
+        if not ask("Claude Code is not installed. Install it with Anthropic's installer "
+                   f"({CLAUDE_CODE_INSTALLER})?", args.install_claude_code):
+            say("claude code not installed")
+            todo.append(f"install Claude Code first (https://claude.com/product/claude-code), then run again: "
+                        f"{command_line('install --claude true')}")
+            return
+        say("installing claude code")
+        try:
+            with tempfile.TemporaryDirectory(prefix="bachmcp-claude-") as tmp:
+                script = os.path.join(tmp, "install.sh")
+                with urllib.request.urlopen(CLAUDE_CODE_INSTALLER, timeout=60) as r, open(script, "wb") as f:
+                    shutil.copyfileobj(r, f)
+                run(["bash", script], "Anthropic's installer failed")
+        except OSError as exc:
+            raise InstallError(f"could not fetch Claude Code's installer ({exc})") from None
+        command = claude.find_claude_code()
+        if command is None:
+            raise InstallError("Claude Code was installed but its command was not found")
+        say("claude code installed")
+    else:
+        say("claude code found")
+    if claude.logged_in(command) is False and ask("Claude Code is not logged in. Log in now "
+                                                    "(opens your browser)?", args.login):
+        say("logging in: finish in the browser")
+        subprocess.run([command, "auth", "login"], check=False)
+
+
+def setup_mcpb(todo: List[str]) -> None:
+    """The Claude Desktop extension, built here because it names this installation's Python. Claude Desktop
+    installs it when the file is opened, after the person confirms there."""
+    from bach_mcp import claude
+    path = claude.build_mcpb()
+    say(f"claude desktop extension built: {path}")
+    todo.append(f"to install the extension in Claude Desktop, open {path} (double-click) and click Install")
+
+
 def sha256(path: str) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as f:
@@ -331,8 +397,14 @@ def second_stage(args: argparse.Namespace) -> None:
         setup_onnx_runtime(todo)
     with step("sound-models"):
         check_sound_models(config, todo)
+    with step("claude-code"):
+        if args.claude:
+            setup_claude_code(args, todo)
     with step("claude"):
         restart = args.claude and setup_claude(config, todo)
+    with step("mcpb"):
+        if args.claude:
+            setup_mcpb(todo)
     say("successful")
     for item in todo:
         say(f"to do: {item}")

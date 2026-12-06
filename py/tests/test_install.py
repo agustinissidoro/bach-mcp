@@ -94,6 +94,80 @@ class StepTests(unittest.TestCase):
         self.assertNotIn("models", names)  # models are downloaded apart
 
 
+class ClaudeCodeStepTests(unittest.TestCase):
+    def args(self, **given):
+        return install.parse(["--claude", "true"] + [x for k, v in given.items() for x in (f"--{k.replace('_', '-')}", v)])
+
+    def test_the_flags_are_not_given_by_default(self):
+        args = self.args()
+        self.assertIsNone(args.install_claude_code)
+        self.assertIsNone(args.login)
+        self.assertTrue(self.args(login="true").login)
+        with self.assertRaises(install.InstallError):
+            self.args(login="soon")
+
+    def test_ask_takes_the_given_answer_and_never_prompts_without_a_terminal(self):
+        self.assertTrue(install.ask("?", True))
+        self.assertFalse(install.ask("?", False))
+        with mock.patch("sys.stdin.isatty", return_value=False), mock.patch("builtins.input") as prompt:
+            self.assertFalse(install.ask("?", None))
+        prompt.assert_not_called()
+
+    def test_missing_claude_code_is_not_installed_without_a_yes(self):
+        todo = []
+        with mock.patch.object(claude, "find_claude_code", return_value=None), \
+             mock.patch("sys.stdin.isatty", return_value=False), \
+             mock.patch("urllib.request.urlopen") as fetch:
+            install.setup_claude_code(self.args(), todo)
+        fetch.assert_not_called()
+        self.assertIn("install Claude Code first", todo[0])
+
+    def test_a_yes_runs_the_installer_from_a_file_and_finds_the_command(self):
+        found = iter([None, "/x/claude"])
+        with mock.patch.object(claude, "find_claude_code", side_effect=lambda: next(found)), \
+             mock.patch.object(claude, "logged_in", return_value=True), \
+             mock.patch("urllib.request.urlopen") as fetch, \
+             mock.patch.object(install, "run") as run:
+            fetch.return_value.__enter__.return_value = io.BytesIO(b"#!/bin/sh\n")
+            install.setup_claude_code(self.args(install_claude_code="true"), [])
+        self.assertEqual(run.call_args[0][0][0], "bash")
+        self.assertTrue(run.call_args[0][0][1].endswith("install.sh"))
+
+    def test_login_only_when_logged_out_and_a_yes(self):
+        with mock.patch.object(claude, "find_claude_code", return_value="/x/claude"), \
+             mock.patch.object(claude, "logged_in", return_value=False), \
+             mock.patch("subprocess.run") as sub:
+            install.setup_claude_code(self.args(login="false"), [])
+            sub.assert_not_called()
+            install.setup_claude_code(self.args(login="true"), [])
+        self.assertEqual(sub.call_args[0][0], ["/x/claude", "auth", "login"])
+
+
+class McpbTests(unittest.TestCase):
+    def test_bundle_has_manifest_at_the_root_and_an_executable_launcher(self):
+        import json as _json
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = claude.build_mcpb(os.path.join(tmp, "support", "bach.mcpb"))
+            with zipfile.ZipFile(path) as bundle:
+                manifest = _json.loads(bundle.read("manifest.json"))
+                launcher = bundle.read(claude.LAUNCHER).decode()
+                mode = bundle.getinfo(claude.LAUNCHER).external_attr >> 16
+        self.assertEqual(manifest["server"]["entry_point"], claude.LAUNCHER)
+        self.assertTrue(manifest["server"]["mcp_config"]["command"].startswith("${__dirname}/"))
+        self.assertEqual(manifest["compatibility"]["platforms"], ["darwin"])
+        for key in ("manifest_version", "name", "version", "description", "author"):
+            self.assertIn(key, manifest)
+        self.assertTrue(mode & 0o100)
+        self.assertIn(shlex.quote(claude.MAIN_PY) + " connect", launcher)
+        self.assertIn(shlex.quote(sys.executable), launcher)
+
+    def test_the_new_steps_are_in_order(self):
+        names = install.STEP_NAMES
+        self.assertLess(names.index("claude-code"), names.index("claude"))
+        self.assertLess(names.index("claude"), names.index("mcpb"))
+
+
 class RequirementsTests(unittest.TestCase):
     def install(self, local, silicon):
         runs = []
