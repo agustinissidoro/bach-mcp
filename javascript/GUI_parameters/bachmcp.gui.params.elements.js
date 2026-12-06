@@ -213,11 +213,13 @@ function Slider(spec) {
 Slider.prototype = Object.create(Element.prototype);
 
 Slider.prototype.down = function (r, x, y, mods) {
+  r = this.trackRect(r);
   this.grab = { x: x, value: this.value };
-  return this.drag(r, x, y, mods);
+  return this.drag(r, x, y, mods, true);
 };
 
-Slider.prototype.drag = function (r, x, y, mods) {
+Slider.prototype.drag = function (r, x, y, mods, inner) {
+  if (!inner) r = this.trackRect(r);
   var v = mods && mods.shift && this.grab
     ? this.grab.value + ((x - this.grab.x) / r.w) * (this.range[1] - this.range[0]) / 10
     : this.at(r, x);
@@ -226,10 +228,92 @@ Slider.prototype.drag = function (r, x, y, mods) {
   return this.value !== old;
 };
 
+/** Where the track is: the whole control, or between the words of its ends (a buffer's quality:
+ * "dark" left of it, "bright" right of it; their widths from the last paint). */
+Slider.prototype.trackRect = function (r) {
+  if (!this.ends || !this.endsWidth) return r;
+  var a = Math.min(this.endsWidth[0], r.w * 0.3), b = Math.min(this.endsWidth[1], r.w * 0.3), gap = this.u(6);
+  return { x: r.x + a + gap, y: r.y, w: Math.max(this.u(20), r.w - a - b - 2 * gap), h: r.h };
+};
+
+/** The colour at f (0..1) of a gradient [from, to]. */
+function mix(c, f) {
+  var a = c[0], b = c[1];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, 1];
+}
+
 Slider.prototype.paint = function (g, r) {
   var f = clamp(this.fraction(this.value), 0, 1);
-  this.paintTrack(g, r, 0, f);
-  dot(g, r.x + f * r.w, r.y + r.h / 2, this.u(5), THEME.knob);
+  if (this.ends) {
+    // a quality: its ends in words, each side of the track
+    var size = this.u(9);
+    g.select_font_face(THEME.font);
+    g.set_font_size(size);
+    this.endsWidth = [g.text_measure(String(this.ends[0]))[0], g.text_measure(String(this.ends[1]))[0]];
+    var t = this.trackRect(r);
+    label(g, String(this.ends[0]), { x: r.x, y: r.y, w: t.x - r.x - this.u(4), h: r.h }, "right",
+      f < 0.5 ? THEME.text : THEME.dim, size);
+    label(g, String(this.ends[1]), { x: t.x + t.w + this.u(4), y: r.y, w: r.x + r.w - t.x - t.w - this.u(4), h: r.h }, "left",
+      f >= 0.5 ? THEME.text : THEME.dim, size);
+    r = t;
+  }
+  if (!this.gradient) {
+    this.paintTrack(g, r, 0, f);
+    dot(g, r.x + f * r.w, r.y + r.h / 2, this.u(5), THEME.knob);
+    return;
+  }
+  // a gradient from one end of the quality to the other, in small steps
+  var th = this.u(7), y = r.y + r.h / 2 - th / 2, n = Math.max(8, Math.round(r.w / this.u(4)));
+  dot(g, r.x + th / 2, y + th / 2, th / 2, mix(this.gradient, 0));
+  dot(g, r.x + r.w - th / 2, y + th / 2, th / 2, mix(this.gradient, 1));
+  for (var i = 0; i < n; i++) {
+    var x0 = r.x + th / 2 + (r.w - th) * i / n;
+    box(g, x0, y, (r.w - th) / n + 0.5, th, mix(this.gradient, (i + 0.5) / n));
+  }
+  var cx = r.x + f * r.w;
+  dot(g, cx, r.y + r.h / 2, this.u(6.5), THEME.knob);
+  dot(g, cx, r.y + r.h / 2, this.u(4.5), mix(this.gradient, f));
+};
+
+// fader: one number in a range, upright (a buffer's mixer: its volumes)
+function Fader(spec) {
+  Element.call(this, spec);
+  this.fader = true;
+}
+Fader.prototype = Object.create(Element.prototype);
+
+/** The track inside the control: upright, centred. */
+Fader.prototype.trackRect = function (r) {
+  var pad = this.u(7);
+  return { x: r.x + r.w / 2 - this.u(3), y: r.y + pad, w: this.u(6), h: Math.max(this.u(10), r.h - 2 * pad) };
+};
+
+Fader.prototype.down = function (r, x, y, mods) {
+  this.grab = { y: y, value: this.value };
+  return this.drag(r, x, y, mods);
+};
+
+Fader.prototype.drag = function (r, x, y, mods) {
+  var t = this.trackRect(r), span = this.range[1] - this.range[0];
+  var v = mods && mods.shift && this.grab
+    ? this.grab.value + ((this.grab.y - y) / t.h) * span / 10
+    : this.range[0] + clamp((t.y + t.h - y) / t.h, 0, 1) * span;
+  var old = this.value;
+  this.value = this.gesture(v);
+  return this.value !== old;
+};
+
+Fader.prototype.paint = function (g, r) {
+  var t = this.trackRect(r), f = clamp(this.fraction(this.value), 0, 1);
+  rounded(g, t.x, t.y, t.w, t.h, t.w / 2, THEME.track);
+  // unity (0 dB) marked when the range has it
+  if (this.range[0] < 0 && this.range[1] >= 0) {
+    var z = t.y + t.h * (1 - this.fraction(0));
+    box(g, t.x - this.u(4), Math.round(z), t.w + this.u(8), 1, THEME.line);
+  }
+  var top = t.y + t.h * (1 - f);
+  rounded(g, t.x, top, t.w, t.y + t.h - top, t.w / 2, this.tint || THEME.fill);
+  rounded(g, t.x - this.u(5), top - this.u(3), t.w + this.u(10), this.u(6), this.u(2), THEME.knob);
 };
 
 // range: two numbers, low and high
@@ -704,7 +788,7 @@ Knob.prototype.paint = function (g, r) {
   g.arc(cx, cy, rad, KNOB_START, KNOB_START + KNOB_SWEEP);
   g.stroke();
   if (f !== from) {
-    color(g, THEME.fill);
+    color(g, this.tint || THEME.fill);   // a buffer's: the colour of the quality that moves it
     g.arc(cx, cy, rad, KNOB_START + Math.min(f, from) * KNOB_SWEEP, KNOB_START + Math.max(f, from) * KNOB_SWEEP);
     g.stroke();
   }
@@ -720,11 +804,13 @@ Knob.prototype.paint = function (g, r) {
 
 var TYPES = { slider: Slider, range: Range, toggle: Toggle, menu: Menu, seed: Seed, curve: Curve, list: List };
 
-/** The element for a parameter; options.knobs: sliders as knobs (synth and fx panels). */
+/** The element for a parameter; options.knobs: sliders as knobs (synth and fx panels); options.fader:
+ * a slider upright (a buffer's mixer). */
 function makeElement(spec, options) {
   var Kind = TYPES[spec.type];
   if (!Kind) throw new Error("unknown parameter type " + spec.type);
-  if (Kind === Slider && options && options.knobs) Kind = Knob;
+  if (Kind === Slider && options && options.fader) Kind = Fader;
+  else if (Kind === Slider && options && options.knobs) Kind = Knob;
   return new Kind(spec);
 }
 
@@ -732,4 +818,6 @@ exports.Element = Element;
 exports.makeElement = makeElement;
 exports.TYPES = TYPES;
 exports.Knob = Knob;
+exports.Fader = Fader;
+exports.Slider = Slider;
 exports.KNOB_TRAVEL = KNOB_TRAVEL;

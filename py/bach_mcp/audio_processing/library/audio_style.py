@@ -20,7 +20,7 @@ database farther from the reference than it ("closer than 91% of the database"),
 joined and for each, and whether it is within the reference's own range; for several sounds, how far
 they are as a set (KAD, a kernel distance between two sets of sounds) against random sounds of the
 database. rank() orders units by closeness to the reference (a material role's "style": true: the
-closest outside the reference itself; material_use draws from the reference itself).
+closest outside the reference itself; use_only's units draw from the reference itself).
 
     import audio_style
     ref = audio_style.reference()                 # the instance's (None: no reference set)

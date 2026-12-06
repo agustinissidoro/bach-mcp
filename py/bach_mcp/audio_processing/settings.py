@@ -8,13 +8,29 @@ The settings of a buffer instance, set from Max one at a time:
     <name> buffer_settings fx all | <audio_treat function> ...
     <name> buffer_settings fx_exclude none | <audio_treat function> ...
     <name> buffer_settings variations <int>
+    <name> buffer_settings plans <int>
     <name> buffer_settings variety <0..1>
+    <name> buffer_settings explore <int>
+    <name> buffer_settings freesound 1 | 0
     <name> buffer_settings freesound_candidates <int>
-    <name> buffer_settings material_use none | [add | remove] <unit or path> ...
     <name> buffer_settings material_exclude none | [add | remove] <unit or path> ...
     <name> buffer_settings negative_prompt none | <words, words ...>
     <name> buffer_settings style_reference none | [add | remove] <unit, path or name> ...
     <name> buffer_settings become_mode 1 | 0
+    <name> buffer_settings allow_vst 1 | 0
+    <name> buffer_settings listen 1 | 0
+    <name> buffer_settings freesound_write_with_preview 1 | 0
+    <name> buffer_settings use_only none | [add | remove] <unit, file or folder> ...
+    <name> buffer_settings use none | [add | remove] <unit, file or folder> ...
+    <name> buffer_settings database_mix none | <share> <share> ...
+    <name> buffer_settings use_only layer <layer> <file> ... | layer <layer> none | layer none
+    <name> buffer_settings use_only_recursive 1 | 0
+    <name> buffer_settings database_level all | <level> ...
+    <name> buffer_settings database <database> ...   (max_runner: the same as call database)
+    <name> buffer_settings target [<name>]            (max_runner: the same as call buffer_process_target:
+                                                       a bachmcp.pshmbuffer~, or a bachmcp.shmbuffer~ that
+                                                       holds one sound, so each run makes one option;
+                                                       no name or none: the instance's name, the default)
 
 soundfile_sources   where the sound may come from, any of them together:
                       database               the database of bachmcp.toml (audio_corpus.corpus())
@@ -33,25 +49,83 @@ fx_exclude          the ones it may not, taken out of fx. Default: none.
 variations          how many options each run makes (6 by default): the same code with
                     p["variation"] = v .. v+N-1 (v: the panel's variation, else 1), each into a
                     member of the bachmcp.pshmbuffer~ named as the target, the first one first.
+plans               how many plans a prompt pre-composes (1 by default, 1 to 12): 1, no plans, one
+                    process(x, sr, p) whose options differ by the material each one takes (variety)
+                    and by spread; 2 or more (at most variations), options 1 .. plans are that many
+                    compositions written apart (plan_<name> functions), the others those plans
+                    again at other quality points.
+explore             how many versions a run renders per option kept (1 by default: every version is an option, all rendered at once): the
+                    run renders explore x variations versions (option 1 at the panel's values first,
+                    the others in parallel worker processes), drops the silent ones and the ones
+                    furthest from the words, and keeps the variations most different (CLAP and
+                    descriptors of the results, as far apart as possible from option 1 and from
+                    each other). Saved with the instance's settings.
 variety             how different the options are (0..1, 1 by default): audio_compose.material
                     gives each option other units of the recipe's material roles, as far apart
                     as can be found (their CLAP embeddings) among the role's best matches; the
                     higher, the further down its matches it goes (0.5: the role's own limit,
                     1: four times as many). 0: every option takes the first one's units, only
-                    the code's own chances differ. Units chosen in the space view stay in all.
+                    the code's own chances differ. Units chosen in the panel (pins) stay in all.
 
-freesound_candidates  how many sounds one Freesound search brings (15 by default, 1 to 150):
-                    the freesound tool's search and similar give that many candidates.
+freesound           1: Freesound among the soundfile_sources (the same as naming freesound there, or
+                    in @database); 0: taken out of them. The other sources stay as they are.
+                    With it, before a recipe runs, each material role that may draw from Freesound
+                    (no "from", or freesound in it) is looked for in freesound.db first (the sounds
+                    found and previewed before): with enough close sounds there it is not searched.
+                    The others are searched on Freesound with their text and bounds (once per search,
+                    freesound.ensure_roles), and at least half of each role's candidates come from
+                    Freesound (audio_corpus.FREESOUND_SHARE; database_mix sets the shares instead). Each run says its API requests and the
+                    day's (Freesound allows 2000 a day).
 
-material_use        the sounds the material roles may draw from, whatever database they are in:
-                    units by their key (12 in the instance's own database, freesound:12 in
-                    another, as the space view names them; a file-level unit is its whole file),
-                    files and folders by path. Default: none, every sound of the sources.
-material_exclude    the sounds they never draw, the same words. Default: none.
+freesound_candidates  how many sounds a whole run may bring from the Freesound API (15 by default,
+                    1 to 150), shared by the roles it searches, the neediest first; sounds already
+                    in freesound.db do not count. The freesound tool's own search and similar take
+                    it as their size.
+
+material_exclude    the sounds the material roles never draw: units by their key (12 in the
+                    instance's own database, freesound:12 in another, as the panel names them; a
+                    file-level unit is its whole file), files and folders by path. Default: none.
                     A list replaces the one before; add and remove change it; none empties it.
-                    Units chosen in the space view (pins) are taken whatever the lists say.
-                    Both are saved with the recipe (recipes/<name>.json, "material_lists") and
-                    come back when it loads (runner.py).
+                    Units chosen in the panel (pins) are taken whatever it says. Saved with the
+                    recipe (recipes/<name>.json, "material_lists") and comes back when it loads.
+
+use_only            only these: the material is drawn from nothing else. Files and folders (paths,
+                    absolute as Max writes them) limit the databases, not Freesound (freesound.db
+                    keeps all it found); units by their key (12, freesound:12) limit every database,
+                    Freesound's too (what material_use did, his call 2026-12-06). Default: none, all
+                    of each database. A list replaces the one before; add and remove change it; none
+                    empties it. Saved with the instance's settings.
+                    use_only layer <layer> <file> ...: the roles feeding that layer (a role that feeds
+                    no layer: by its own name) take only these files, in every database, Freesound's
+                    too (the panel's use only tab); the other roles are not limited by them.
+                    layer <layer> none (or no file): that layer free again; layer none: every layer.
+                    use_only none empties the instance's list and the layers' alike.
+use_only_recursive  1 (the default): a folder of use_only is everything under it, subfolders too.
+                    0: only the files directly in it.
+
+use                 these are always placed (his call 2026-12-06): every run (every option) places
+                    each of them at least once, in the material role it fits best (its words, at the
+                    role's level; the role's bounds not asked), the roles' other units found as
+                    before. Units by key, files, folders (every sound file under it, in any database
+                    of the sources). A file in none of them is said, not placed. Not a limit: the
+                    rest of the material comes from everywhere it did. The same words as use_only
+                    (add, remove, none). Saved with the instance's settings.
+
+database_mix        each database's share of the sounds a run places (his call 2026-12-06): one number
+                    per database, in the order of the soundfile_sources (@database), Freesound last
+                    when it is on. 0.5 0.5: half from each; -1: no share (takes what the others leave).
+                    Over the whole run (each option), best effort: a database with nothing for one
+                    role makes it up in the others. Numbers past the databases are ignored, missing
+                    ones are -1; with one database it does nothing. Shares adding up past 1 are scaled
+                    down. Set, it replaces Freesound's minimum (FREESOUND_SHARE). Default: none
+                    (-1 -1: no limit). Saved with the instance's settings.
+
+database_level      the levels of the databases the material comes from: file, section, attack,
+                    event (a database with whole attacks: its attacks), layer, phase, grid. A search
+                    naming no level finds only these; one naming several keeps those among these; one
+                    naming none of these is refused. A file never cut into sections is its own
+                    section. On the sources' databases only (not a reference instance's). Default:
+                    all. all: every level again. Saved with the instance's settings.
 
 negative_prompt     what the user does not want, terms separated by commas ("delay, music,
                     a dog barking"). Material searches by words rank sounds away from each term
@@ -76,14 +150,36 @@ become_mode         1 (the default): a material role that says what its sound be
                     found, nothing tried: faster, but not for what the sound can become.
                     unit.become(sr) still treats it. Saved with the instance's settings.
 
+listen              0 (the default): send_buffer_process renders every plan once (the options Max plays)
+                    and refuses a plan that fails, is silent or clips; nothing else is measured, so
+                    the answer comes fast. 1: the full listen test as well (each layer alone, each
+                    effect switched off, both ends of every quality, the options side by side, the
+                    result described by the analysis models): minutes, for looking at a recipe while
+                    developing. Saved with the instance's settings.
+
+freesound_write_with_preview  1: write / writeall make their files from the previews a Freesound sound is
+                    heard from (no login, no download; the file is a preview's quality). 0 (the default):
+                    the originals are requested from Freesound (needs the login), the file is made from
+                    them, the original stays in <playground>/freesound/ and takes the preview's place
+                    (the preview is deleted, freesound.db holds the original), so the sound is used from
+                    its original from then on. Saved with the instance's settings.
+
+allow_vst           1: the user's own plugins (AU, VST3) may be used and are PREFERRED for their jobs
+                    (audio_plugins, plugins.py): every plugin on this computer is scanned and tested in
+                    the background (only those that load, sound, change the sound and give the same
+                    sound twice are offered), the model is told the one to use for each job with its
+                    parameters and what moving them does (measured), and ae.finish uses them. 0 (the
+                    default): the library only. Saved with the instance's settings.
+
 They shape what the model is told (prompt_block), what send_buffer_process's check refuses
 (buffer_process_tools.static_check), what the freesound tool refuses, and how the runner runs.
 No numpy here: the hub reads it.
 
-One runner holds them: Max's own (max_runner.py), the only one that renders. It writes them,
-whole, to <playground>/recipes/.settings/<name>.json whenever they change (write_settings);
-the hub and the tools read that file (read_settings), so the model is told what the sound is
-made with, and nothing keeps a second copy.
+One runner holds them, in memory: Max's own (max_runner.py), the only one that renders. Max sends
+them each time the instance starts, so nothing is written to disk. The runner publishes them,
+whole, in shared memory whenever they change (publish_settings); the hub and the tools, processes
+of their own, read them there (read_settings), so the model is told what the sound is made with.
+With no runner running they are the defaults.
 """
 
 from __future__ import annotations
@@ -94,14 +190,22 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
-KEYS = ("soundfile_sources", "soundfile_sources_exclude", "fx", "fx_exclude", "variations", "variety",
-        "freesound_candidates", "material_use", "material_exclude", "negative_prompt", "style_reference",
-        "become_mode")
+from ..utilities import shmnote
+
+KEYS = ("soundfile_sources", "soundfile_sources_exclude", "fx", "fx_exclude", "variations", "plans", "variety",
+        "explore", "freesound", "freesound_candidates", "material_exclude", "negative_prompt", "style_reference",
+        "become_mode", "use_only", "use_only_recursive", "use", "database_mix", "database_level", "allow_vst", "listen",
+        "freesound_write_with_preview")
+LEVELS = ("file", "section", "attack", "event", "layer", "phase", "grid")   # audio_corpus.LEVELS (no numpy here)
 DEFAULT_DB = ""  # the database of bachmcp.toml, found by the worker (audio_corpus.database_path)
 MAX_VARIATIONS = 64
 FREESOUND_CANDIDATES = 15   # sounds per Freesound search, by default
 MAX_FREESOUND_CANDIDATES = 150   # Freesound's largest page
 VARIATIONS = 6       # a run's options, by default
+PLANS = 1            # plans a prompt pre-composes, by default (his call 2026-12-06: options differ by material)
+MAX_PLANS = 12       # recipe_spec.MOST_PLANS
+EXPLORE = 1          # a run renders explore x variations versions, and keeps the variations most different (1: every one, in parallel; measured 2026-12-04: as spread as x3 in half the time)
+MAX_EXPLORE = 30
 _TREAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "library", "audio_treat.py")
 
 
@@ -176,6 +280,14 @@ RELATED = {"delay": {"echo", "stutter"}, "echo": {"delay", "stutter"}, "echoes":
            "muffled": {"band", "lowpassfilter", "filter"}, "convolution": {"convolve", "imprint"},
            "convolved": {"convolve", "imprint"}, "cross-synthesis": {"cross"}, "crossed": {"cross"},
            "formants": {"formant"}, "formant": {"formant"}, "eq": {"filter", "band"}, "equalized": {"filter", "band"}}
+# ... and the effects' verbs (s.space, s.saturate ...): what each word names among them
+for _word, _verbs in {"delay": {"echo"}, "echoes": {"echo"}, "flanger": {"modulate"}, "flanging": {"modulate"},
+                      "reverb": {"space"}, "room": {"space"}, "reverberation": {"space"}, "distortion": {"saturate"},
+                      "distorted": {"saturate"}, "tremolo": {"modulate"}, "modulation": {"modulate"},
+                      "chorus": {"modulate"}, "granular": {"grains"}, "grains": {"grains"}, "filtered": {"eq"},
+                      "filter": {"eq"}, "lowpass": {"eq"}, "highpass": {"eq"}, "muffled": {"eq"},
+                      "equalized": {"eq"}, "bitcrush": {"crush"}, "crushed": {"crush"}}.items():
+    RELATED[_word] = RELATED.get(_word, set()) | _verbs
 
 
 def negative_calls(terms: List[str]) -> FrozenSet[str]:
@@ -192,7 +304,7 @@ _UNIT_KEY = re.compile(r"^(?:\d+|[^/:]+:\d+)$")   # 12, freesound:12
 
 
 def parse_entry(word: str) -> Any:
-    """One word of material_use / material_exclude: a unit key (12 -> 12, freesound:12) or a path
+    """One word of use_only / use / material_exclude: a unit key (12 -> 12, freesound:12) or a path
     (absolute, as Max or a person writes it). Raises ValueError when a path names nothing."""
     text = str(word).strip()
     if _UNIT_KEY.match(text):
@@ -225,13 +337,24 @@ class BufferSettings:
     fx: Optional[FrozenSet[str]] = None          # None: all
     fx_exclude: FrozenSet[str] = frozenset()
     variations: int = VARIATIONS
+    plans: int = PLANS
     variety: float = 1.0
+    explore: int = EXPLORE
     freesound_candidates: int = FREESOUND_CANDIDATES
-    use: List[Any] = field(default_factory=list)       # material_use: unit keys and paths
+    use: List[Any] = field(default_factory=list)       # use_only's unit keys (12, "freesound:12"): only these, everywhere
     avoid: List[Any] = field(default_factory=list)     # material_exclude
     negative: str = ""                                  # negative_prompt
     reference: List[Any] = field(default_factory=list)  # style_reference: unit keys, paths, names
     become: bool = True                                 # become_mode
+    only: List[str] = field(default_factory=list)       # use_only: files and folders of the databases
+    only_recursive: bool = True                         # use_only_recursive
+    only_layers: Dict[str, List[str]] = field(default_factory=dict)   # use_only layer: {layer: files}
+    place: List[Any] = field(default_factory=list)      # use: unit keys and paths always placed
+    mix: List[float] = field(default_factory=list)      # database_mix: shares in source order (-1: none); []: none
+    levels: Optional[List[str]] = None                  # database_level: None, every level
+    allow_vst: bool = False                             # allow_vst: the user's own plugins, preferred
+    freesound_write_with_preview: bool = False          # write: files from the previews (1) or the originals (0)
+    listen: bool = False                                # listen: the full listen test (else every plan rendered once)
 
     # ── What the sources come to ── #
 
@@ -274,7 +397,25 @@ class BufferSettings:
         """What the worker gives audio_corpus.set_scope."""
         return {"databases": self.databases(), "freesound": self.freesound, "use": list(self.use),
                 "exclude": list(self.avoid), "negative": self.negative,
-                "reference": list(self.reference), "become": self.become}
+                "reference": list(self.reference), "become": self.become,
+                "only": list(self.only), "only_recursive": self.only_recursive,
+                "only_layers": {k: list(v) for k, v in self.only_layers.items()},
+                "levels": None if self.levels is None else list(self.levels), "allow_vst": self.allow_vst,
+                "place": list(self.place), "mix": self.mix_by_source()}
+
+    def mix_sources(self) -> List[str]:
+        """The sources database_mix's numbers go to, in order: the databases of soundfile_sources as given
+        (DEFAULT_DB: bachmcp.toml's), then "freesound" when it is on."""
+        return list(self.databases()) + (["freesound"] if self.freesound else [])
+
+    def mix_by_source(self) -> List[List[Any]]:
+        """[[source, share], ...]: database_mix over mix_sources (extra numbers ignored, missing ones -1);
+        [] with fewer than two sources or no share set."""
+        sources = self.mix_sources()
+        if len(sources) < 2 or not any(v >= 0 for v in self.mix[:len(sources)]):
+            return []
+        shares = list(self.mix[:len(sources)]) + [-1.0] * (len(sources) - len(self.mix))
+        return [[s, float(v)] for s, v in zip(sources, shares)]
 
     def negative_terms(self) -> List[str]:
         return negative_terms(self.negative)
@@ -329,6 +470,24 @@ class BufferSettings:
                 return f"variations is 1 to {MAX_VARIATIONS}"
             self.variations = n
             return None
+        if key == "plans":
+            try:
+                n = int(float(words[0]))
+            except (IndexError, ValueError):
+                return "plans needs a number"
+            if not 1 <= n <= MAX_PLANS:
+                return f"plans is 1 to {MAX_PLANS}"
+            self.plans = n
+            return None
+        if key == "explore":
+            try:
+                n = int(float(words[0]))
+            except (IndexError, ValueError):
+                return "explore needs a number"
+            if not 1 <= n <= MAX_EXPLORE:
+                return f"explore is 1 to {MAX_EXPLORE}"
+            self.explore = n
+            return None
         if key == "variety":
             try:
                 v = float(words[0])
@@ -337,6 +496,16 @@ class BufferSettings:
             if not 0.0 <= v <= 1.0:
                 return "variety is 0 to 1"
             self.variety = v
+            return None
+        if key == "freesound":
+            if len(low) != 1 or low[0] not in ("1", "0", "1.", "0.", "on", "off"):
+                return "freesound is 1 or 0"
+            fs = ("freesound", "", "")
+            if low[0] in ("1", "1.", "on"):
+                self.sources = self.sources + [fs] if fs not in self.sources else self.sources
+                self.exclude = [x for x in self.exclude if x != fs]
+            else:
+                self.sources = [x for x in self.sources if x != fs]
             return None
         if key == "freesound_candidates":
             try:
@@ -347,17 +516,70 @@ class BufferSettings:
                 return f"freesound_candidates is 1 to {MAX_FREESOUND_CANDIDATES}"
             self.freesound_candidates = n
             return None
-        if key == "become_mode":
+        if key in ("become_mode", "use_only_recursive", "allow_vst", "listen", "freesound_write_with_preview"):
             if len(low) != 1 or low[0] not in ("1", "0", "1.", "0.", "on", "off"):
-                return "become_mode is 1 or 0"
-            self.become = low[0] in ("1", "1.", "on")
+                return f"{key} is 1 or 0"
+            setattr(self, {"become_mode": "become", "use_only_recursive": "only_recursive"}.get(key, key),
+                    low[0] in ("1", "1.", "on"))
+            return None
+        if key == "use_only":
+            if not words or low == ["none"]:
+                self.only, self.only_layers, self.use = [], {}, []
+                return None
+            if low[0] == "layer":
+                return self._only_layer(words[1:])
+            how = low[0] if low[0] in ("add", "remove") else "set"
+            given = []
+            for w in (words[1:] if how != "set" else words):
+                if how == "remove":
+                    given.append(parse_entry(w) if _UNIT_KEY.match(w.strip()) else os.path.abspath(local_path(w)))
+                    continue
+                try:
+                    given.append(parse_entry(w))
+                except ValueError as exc:
+                    return f"use_only: {exc}"
+            if how != "remove" and not given:
+                return f"use_only {how}: which units, files or folders"
+            paths = [g for g in given if isinstance(g, str) and os.path.isabs(g)]
+            units = [g for g in given if g not in paths]
+            if how == "set":
+                self.only, self.use = list(dict.fromkeys(paths)), list(dict.fromkeys(units))
+            elif how == "add":
+                self.only, self.use = list(dict.fromkeys(self.only + paths)), list(dict.fromkeys(self.use + units))
+            else:
+                self.only = [p for p in self.only if p not in set(paths)]
+                self.use = [u for u in self.use if u not in set(units)]
+            return None
+        if key == "database_mix":
+            if not words or low == ["none"]:
+                self.mix = []
+                return None
+            try:
+                shares = [float(w) for w in words]
+            except ValueError:
+                return "database_mix needs numbers (0..1 each, -1: no share)"
+            bad = [w for w, v in zip(words, shares) if v != -1 and not 0 <= v <= 1]
+            if bad:
+                return f"database_mix: {', '.join(bad)} (each is 0 to 1, or -1: no share)"
+            self.mix = [-1.0 if v < 0 else v for v in shares]
+            if all(v < 0 for v in self.mix):
+                self.mix = []
+            return None
+        if key == "database_level":
+            if not words or low == ["all"]:
+                self.levels = None
+                return None
+            unknown = [w for w, l in zip(words, low) if l not in LEVELS]
+            if unknown:
+                return f"database_level: {', '.join(unknown)} is not a level (all, or of {', '.join(LEVELS)})"
+            self.levels = list(dict.fromkeys(low))
             return None
         if key == "negative_prompt":
             text = " ".join(words).strip()
             self.negative = "" if text.lower() in ("", "none") else ", ".join(negative_terms(text))
             return None
-        if key in ("material_use", "material_exclude", "style_reference"):
-            now = {"material_use": self.use, "material_exclude": self.avoid, "style_reference": self.reference}[key]
+        if key in ("use", "material_exclude", "style_reference"):
+            now = {"use": self.place, "material_exclude": self.avoid, "style_reference": self.reference}[key]
             parse = parse_reference if key == "style_reference" else parse_entry
             if not words or low == ["none"]:
                 now[:] = []
@@ -390,16 +612,29 @@ class BufferSettings:
 
     # ── As a file (one runner writes them, the hub reads them) ── #
 
+    def plans_wanted(self) -> int:
+        """How many plans a prompt pre-composes: 0 (none, one process) with plans 1 or a run of one option,
+        else plans, at most variations."""
+        if self.plans <= 1 or self.variations <= 1:
+            return 0
+        return max(2, min(self.plans, self.variations))
+
     def as_dict(self) -> Dict[str, Any]:
         """The settings by their names (KEYS), as JSON keeps them."""
         return {"soundfile_sources": [list(s) for s in self.sources],
                 "soundfile_sources_exclude": [list(s) for s in self.exclude],
                 "fx": None if self.fx is None else sorted(self.fx), "fx_exclude": sorted(self.fx_exclude),
-                "variations": self.variations, "variety": self.variety,
+                "variations": self.variations, "plans": self.plans, "variety": self.variety, "explore": self.explore,
                 "freesound_candidates": self.freesound_candidates,
-                "material_use": list(self.use), "material_exclude": list(self.avoid),
+                "material_exclude": list(self.avoid),
                 "negative_prompt": self.negative, "style_reference": list(self.reference),
-                "become_mode": int(self.become)}
+                "become_mode": int(self.become), "use_only": list(self.only) + list(self.use),
+                "use": list(self.place), "database_mix": list(self.mix),
+                "use_only_recursive": int(self.only_recursive),
+                "use_only_layers": {k: list(v) for k, v in self.only_layers.items()},
+                "database_level": None if self.levels is None else list(self.levels),
+                "allow_vst": int(self.allow_vst), "listen": int(self.listen),
+                "freesound_write_with_preview": int(self.freesound_write_with_preview)}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "BufferSettings":
@@ -422,23 +657,74 @@ class BufferSettings:
             out.fx = None if d["fx"] is None else frozenset(str(w) for w in d["fx"] or [])
         if isinstance(d.get("fx_exclude"), list):
             out.fx_exclude = frozenset(str(w) for w in d["fx_exclude"])
-        for key, kind in (("variations", int), ("variety", float), ("freesound_candidates", int)):
+        for key, kind in (("variations", int), ("plans", int), ("variety", float), ("explore", int), ("freesound_candidates", int)):
             try:
                 if key in d:
                     setattr(out, key, kind(d[key]))
             except (TypeError, ValueError):
                 pass
-        for key, attr in (("material_use", "use"), ("material_exclude", "avoid"), ("style_reference", "reference")):
+        for key, attr in (("material_exclude", "avoid"), ("style_reference", "reference"), ("use", "place")):
             if isinstance(d.get(key), list):
                 setattr(out, attr, list(d[key]))
+        if isinstance(d.get("database_mix"), list):
+            try:
+                out.mix = [float(v) for v in d["database_mix"]]
+            except (TypeError, ValueError):
+                pass
         if isinstance(d.get("negative_prompt"), str):
             out.negative = d["negative_prompt"]
         if d.get("become_mode") in (0, 1, True, False):
             out.become = bool(d["become_mode"])
+        if isinstance(d.get("use_only"), list) or isinstance(d.get("material_use"), list):   # paths and unit keys
+            given = list(d.get("use_only") or []) + [u for u in d.get("material_use") or []   # (an older material_use's units)
+                                                     if not (isinstance(u, str) and os.path.isabs(u))]
+            out.only = [str(p) for p in given if isinstance(p, str) and os.path.isabs(p)]
+            out.use = [u for u in given if not (isinstance(u, str) and os.path.isabs(u))]
+        if isinstance(d.get("use_only_layers"), dict):
+            out.only_layers = {str(k): [str(p) for p in v] for k, v in d["use_only_layers"].items()
+                               if isinstance(v, list) and v}
+        if d.get("allow_vst") in (0, 1, True, False):
+            out.allow_vst = bool(d["allow_vst"])
+        if d.get("freesound_write_with_preview") in (0, 1, True, False):
+            out.freesound_write_with_preview = bool(d["freesound_write_with_preview"])
+        if d.get("listen") in (0, 1, True, False):
+            out.listen = bool(d["listen"])
+        if d.get("use_only_recursive") in (0, 1, True, False):
+            out.only_recursive = bool(d["use_only_recursive"])
+        if isinstance(d.get("database_level"), list):
+            out.levels = list(dict.fromkeys(str(l).lower() for l in d["database_level"] if str(l).lower() in LEVELS)) or None
         return out
 
-    def prompt_block(self) -> str:
-        """What the model is told of them, with each prompt ("" when all are at their defaults)."""
+    def _only_layer(self, words: List[str]) -> Optional[str]:
+        """use_only layer <layer> <file> ... | <layer> none | none. The layer's name may come in words (Max
+        splits a message at its spaces): it ends where the first path begins (/, ~ or a drive)."""
+        if not words or [w.lower() for w in words] == ["none"]:
+            self.only_layers = {}
+            return None
+        first = next((i for i, w in enumerate(words) if re.match(r"^(/|~|[A-Za-z]:[\\/]|[^/:]+:/)", w)), len(words))
+        layer, files = " ".join(words[:first]).strip(), words[first:]
+        if layer.lower().endswith(" none") and not files:
+            layer, files = layer[:-5].strip(), []
+        if not layer:
+            return "use_only layer: which layer"
+        paths, part = [], ""
+        for w in files:   # a path with spaces may come split at them: words joined until they name a file
+            part = f"{part} {w}" if part else w
+            path = os.path.abspath(local_path(part))
+            if os.path.isfile(path):
+                paths.append(path)
+                part = ""
+        if part:
+            return f"use_only layer {layer}: no file {part}"
+        if paths:
+            self.only_layers[layer] = list(dict.fromkeys(paths))
+        else:
+            self.only_layers.pop(layer, None)
+        return None
+
+    def prompt_block(self, text: str = "", playground: str = "") -> str:
+        """What the model is told of them, with each prompt ("" when all are at their defaults).
+        text: the prompt (allow_vst: the plugins its words call for are described too)."""
         if self.is_default():
             return ""
         rows = []
@@ -452,9 +738,11 @@ class BufferSettings:
                 text += ", not those under " + ", ".join(rules["out"])
             sources.append(text)
         if self.freesound:
-            sources.append("Freesound: the sounds already found there (material roles search them with the databases, "
-                           "ranked together; audio_corpus.freesound() alone; audio_corpus.freesound_info(unit) gives "
-                           "author and license), and the freesound tool for more")
+            sources.append("Freesound: every material role is searched there with its text before the recipe runs, "
+                           "and draws from Freesound and the databases together, " + ("by the database_mix below "
+                           if self.mix_by_source() else "at least half from Freesound ") + 
+                           "(\"from\": [\"database\"] keeps a role off it; audio_corpus.freesound() alone; "
+                           "audio_corpus.freesound_info(unit) gives author and license); the freesound tool for other searches")
         if self.paths():
             text = "these files and folders, read with soundfile or librosa: " + ", ".join(self.paths())
             if self.excluded_paths():
@@ -462,9 +750,29 @@ class BufferSettings:
             sources.append(text)
         rows.append("Sound you may use besides x: " + ("; ".join(sources) if sources else "none, only x")
                     + ". Do not use any other.")
+        if self.only and self.database:
+            rows.append("From the databases, only the sounds in these files and folders"
+                        + ("" if self.only_recursive else " (not their subfolders)") + ": " + ", ".join(self.only)
+                        + ". audio_corpus already keeps to them (not on Freesound); do not take others from the databases.")
+        if self.levels is not None and (self.database or self.freesound):
+            rows.append("Material comes only from these levels of the databases (the user's database_level): "
+                        + ", ".join(self.levels) + ". audio_corpus keeps to them: a search naming no level finds "
+                        "only these, one naming only other levels is refused. Write the roles at these levels"
+                        + (" (a file never cut into sections is its own section)" if "section" in self.levels else "")
+                        + ".")
         if self.use:
-            rows.append("Material roles draw only from these (the user chose them): " + ", ".join(map(str, self.use))
+            rows.append("Material roles draw only from these units (the user's use_only): " + ", ".join(map(str, self.use))
                         + ". audio_compose.material and candidates already keep to them.")
+        if self.place:
+            rows.append("The user wants these sounds in every result (use): " + ", ".join(map(str, self.place))
+                        + ". audio_compose.material places each of them first in the role it fits best: write roles "
+                        "they can fit, and call material() for each role at least once.")
+        mix = self.mix_by_source()
+        if mix:
+            rows.append("Each database's share of the sounds a run places (the user's database_mix): "
+                        + ", ".join(("Freesound" if s == "freesound" else _db_name(s)) + " "
+                                    + ("free" if v < 0 else f"{v:g}") for s, v in mix)
+                        + ". audio_compose.material keeps to it; do not choose units by database yourself.")
         if self.avoid:
             rows.append("Material roles never draw these (the user excluded them): " + ", ".join(map(str, self.avoid))
                         + ". audio_compose.material and candidates already leave them out; do not take them otherwise.")
@@ -490,63 +798,88 @@ class BufferSettings:
         refused = sorted(self.refused_fx())
         if refused:
             rows.append("audio_treat functions you may NOT call: " + ", ".join(refused) + ".")
+        wanted = self.plans_wanted()
+        if self.variations > 1 and not wanted:
+            rows.append("Write NO plans (the instance's plans setting is 1): one process(x, sr, p), no plan_ "
+                        "functions, no plans sent. The options differ by the material each one takes (below) and by "
+                        "spread: name in spread the params that should change from one option to the next.")
+        if wanted:
+            rows.append(f"Write exactly {wanted} plans: options 1 to {wanted} of a run are the plans, the others "
+                        f"(the instance's variations setting gives {self.variations}) are those plans again at other "
+                        f"quality points, so any other count is refused. Plans are refused when a "
+                        "layer's material or technique is alike in more than half of them (the hit too), or two plans "
+                        "call mostly the same library calls: give each plan its own ways. Send the plans alone first "
+                        "(code empty): they come back PLANS OK or with every problem, before any file is written.")
         if self.variations > 1:
             rows.append(f"Each run makes {self.variations} options: the same code with p['variation'] one higher for "
                         "each (audio_compose.rng(p) follows it), into members of the target. audio_compose.material "
                         "already gives each option other units of its role"
                         + (" (variety 0: the same units, only the chances differ)" if self.variety <= 0 else
-                           f" (variety {self.variety:g} of 1)") + ": take the other chances from rng(p).")
+                           f" (variety {self.variety:g} of 1)") + ": take the other chances from rng(p)."
+                        + (f" Each run renders {self.explore * self.variations} versions in parallel and keeps the "
+                           f"{self.variations} that sound most different (after dropping those far from the words): "
+                           "make the versions able to differ in kind, not only in material (spread, below)."
+                           if self.explore > 1 else ""))
         else:
             rows.append("Each run makes one sound, no options.")
-        return "[The settings of this buffer instance, set by the user in Max]\n" + "\n".join(rows)
+        block = "[The settings of this buffer instance, set by the user in Max]\n" + "\n".join(rows)
+        if self.allow_vst and playground:
+            try:
+                from bach_mcp.audio_processing import plugins
+                block += "\n\n" + plugins.prompt_block(text, playground)
+            except Exception as exc:  # noqa: BLE001 — never a failed prompt for the plugins
+                block += f"\n\n[Your plugins, allow_vst 1] not available now ({type(exc).__name__}): use the library."
+        return block
 
 
-def settings_path(playground: str, name: str) -> str:
-    """<playground>/recipes/.settings/<name>.json: the instance's settings as its runner holds them."""
-    return os.path.join(playground, "recipes", ".settings", f"{name}.json")
+def _note(playground: str, name: str) -> str:
+    return f"settings\n{os.path.abspath(playground)}\n{name}"
 
 
-def write_settings(playground: str, name: str, settings: BufferSettings,
-                   memories: Optional[Dict[str, str]] = None) -> None:
-    """The settings into their file (written whole, then moved into place), with the memories the
-    runner reads and writes ({"source": <shmbuffer>, "target": <pshmbuffer>}: the hub describes
-    them). Nothing without a playground."""
+def publish_settings(playground: str, name: str, settings: BufferSettings,
+                     memories: Optional[Dict[str, str]] = None) -> None:
+    """The settings the runner holds into shared memory (utilities.shmnote: no file; gone when the
+    runner ends), with the memories it reads and writes ({"source": <shmbuffer>, "target":
+    <pshmbuffer>}: the hub describes them). Nothing without a playground."""
     if not playground or not name:
         return
-    import json
-    path = settings_path(playground, name)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({**settings.as_dict(), **({"memories": dict(memories)} if memories else {})}, f, indent=1)
-    os.replace(path + ".tmp", path)
+    shmnote.write(_note(playground, name),
+                  {**settings.as_dict(), **({"memories": dict(memories)} if memories else {})})
+
+
+def retire_settings(playground: str, name: str) -> None:
+    """The instance is gone: what was published about it too."""
+    if playground and name:
+        shmnote.remove(_note(playground, name))
 
 
 def read_memories(playground: str, name: str) -> Dict[str, str]:
-    """{"source", "target"}: the memories the instance's runner reads and writes, as it last wrote them
-    ({} when there is no file yet)."""
+    """{"source", "target"}: the memories the instance's runner reads and writes, as it last published
+    them ({} when no runner has)."""
     if not playground or not name:
         return {}
-    import json
-    try:
-        with open(settings_path(playground, name), encoding="utf-8") as f:
-            found = json.load(f).get("memories") or {}
-        return {k: str(v) for k, v in found.items() if k in ("source", "target") and v}
-    except (OSError, ValueError, AttributeError):
-        return {}
+    found = (shmnote.read(_note(playground, name)) or {}).get("memories") or {}
+    return {k: str(v) for k, v in found.items() if k in ("source", "target") and v}
 
 
 def read_settings(playground: str, name: str) -> BufferSettings:
-    """The instance's settings as its runner last wrote them; the defaults when there is no file yet."""
+    """The instance's settings as its runner last published them; the defaults when no runner has."""
     if not playground or not name:
         return BufferSettings()
-    import json
+    found = shmnote.read(_note(playground, name))
+    if found is None:
+        return BufferSettings()
     try:
-        with open(settings_path(playground, name), encoding="utf-8") as f:
-            return BufferSettings.from_dict(json.load(f))
-    except (OSError, ValueError):
+        return BufferSettings.from_dict(found)
+    except ValueError:
         return BufferSettings()
 
 
-__all__ = ["BufferSettings", "parse_source", "local_path", "DEFAULT_DB", "KEYS", "MAX_VARIATIONS", "VARIATIONS",
-           "settings_path", "write_settings", "read_settings", "read_memories",
+def has_settings(playground: str, name: str) -> bool:
+    """True when a runner has published this instance's settings."""
+    return bool(playground and name) and shmnote.read(_note(playground, name)) is not None
+
+
+__all__ = ["BufferSettings", "parse_source", "local_path", "DEFAULT_DB", "KEYS", "LEVELS", "MAX_VARIATIONS", "VARIATIONS", "EXPLORE", "MAX_EXPLORE",
+           "publish_settings", "retire_settings", "has_settings", "read_settings", "read_memories",
            "FREESOUND_CANDIDATES", "MAX_FREESOUND_CANDIDATES", "treatments", "parse_entry", "parse_reference", "negative_terms", "negative_calls", "RELATED"]

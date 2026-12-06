@@ -22,13 +22,14 @@ they still run one at a time, whichever app they were called through.
 """
 
 import functools
+import inspect
 import logging
 import threading
 from typing import Any, Callable, Dict, Iterable, Optional, Set, Type
 
 import anyio
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 
 from .algo_tools import register_algo_tools
 from .gen_tools import register_gen_tools
@@ -41,6 +42,11 @@ from .session import calling_directly
 
 _tool_log = logging.getLogger("bach.tools")
 _one_at_a_time = threading.Lock()  # every app's tools: they share the bridge and what Max answers
+# A tool that takes long (send_buffer_process waits for Max's listen test, minutes when Freesound is searched
+# first) says it is still working this often: Claude Code drops a call that sends "no response or progress
+# for 300s", whatever its total timeout.
+PROGRESS_SECONDS = 20.0
+CONTEXT = "bach_progress_context"   # the wrapper's own parameter: FastMCP fills it, the tool never sees it
 
 
 def _configure_tool_logging() -> None:
@@ -88,9 +94,49 @@ def threaded(fn: Callable[..., Any], direct: bool = False, log_calls: bool = Fal
 
     @functools.wraps(fn)
     async def on_a_thread(**kwargs: Any):
-        return await anyio.to_thread.run_sync(run, kwargs)
+        context = kwargs.pop(CONTEXT, None)
+        result: Dict[str, Any] = {}
+        done = anyio.Event()
 
+        async def work() -> None:
+            try:
+                result["value"] = await anyio.to_thread.run_sync(run, kwargs)
+            except Exception as exc:  # noqa: BLE001 - raised below as it was, not inside an exception group
+                result["error"] = exc
+            finally:
+                done.set()
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(work)
+            waited = 0.0
+            while not done.is_set():
+                with anyio.move_on_after(PROGRESS_SECONDS):
+                    await done.wait()
+                if not done.is_set():
+                    waited += PROGRESS_SECONDS
+                    await _say(context, fn.__name__, waited)
+        if "error" in result:
+            raise result["error"]
+        return result["value"]
+
+    # the tool's own parameters and one more, annotated Context, for FastMCP to fill (left out of the schema)
+    signature = inspect.signature(fn, eval_str=True)   # its annotations resolved where it was written
+    on_a_thread.__signature__ = signature.replace(parameters=[
+        *signature.parameters.values(),
+        inspect.Parameter(CONTEXT, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Context)])
+    on_a_thread.__annotations__ = {**getattr(fn, "__annotations__", {}), CONTEXT: Context}
     return on_a_thread
+
+
+async def _say(context: Optional[Context], name: str, waited: float) -> None:
+    """A progress notification (when the client asked for them with a progress token), so that a
+    client that drops silent calls keeps waiting."""
+    if context is None:
+        return
+    try:
+        await context.report_progress(waited, None, f"{name}: still working ({waited:.0f} s)")
+    except Exception:  # noqa: BLE001 - no session to tell any more: the tool's answer still comes
+        pass
 
 
 class _Registrar:

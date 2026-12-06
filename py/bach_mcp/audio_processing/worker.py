@@ -15,7 +15,7 @@ and what was done to them. That manifest is written next to the file (<name>.man
 A file that reads the sound database (audio_corpus) makes sound from nothing: it runs with
 an empty source too.
 
-A request:  {"run": {"file": ..., "spec": {params}, "values": {...}, "source": <shm>, "target": <pshm>}}
+A request:  {"run": {"file": ..., "spec": {params}, "values": {...}, "source": <shm>, "target": <pshm> or <shm>}}
             The source is a bachmcp.shmbuffer~; the target is always a bachmcp.pshmbuffer~: one run
             writes <target>.1 and leaves exactly one memory. With "variations": N (> 1), the file
             runs N times with p["variation"] = 1 .. N, each into <target>.<n> (the set made, or
@@ -24,7 +24,8 @@ A request:  {"run": {"file": ..., "spec": {params}, "values": {...}, "source": <
             ("materials" of its .json, or of the request): audio_compose.material gives them first.
             With "member": n (a point of the space, runner.py), into <target>.<n> only, the other
             members kept ("fresh": the set left with that one; "size": n, the set cut to n members
-            after it); the answer adds "member" and "materials" ({role: [unit ids]} the roles gave)
+            after it); the answer adds "member", "materials" ({role: [unit ids]} the roles gave) and
+            "in_use" (in_use: its files, where each comes from, its layers: the panel's tabs)
             An option of a batch (runner.py: a run makes `variations` options): "option": k of
             "options": N, "variety": 0..1, "variation": p["variation"] for it, "base": the first
             option's (audio_compose.set_batch: each option's material its own); "manifest": false
@@ -85,15 +86,17 @@ import os
 import sys
 import time
 import traceback
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import warnings
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "library"))                  # import audio_core
+LIBRARY = os.path.abspath(os.path.join(HERE, "library"))
+sys.path.insert(0, LIBRARY)                                         # import audio_core
 sys.path.insert(1, os.path.abspath(os.path.join(HERE, "..", "..")))  # bach_mcp
 
 import numpy as np  # noqa: E402
 
-from bach_mcp.utilities.shmbuffer import NoShmBuffer, PShmBuffer, ShmBuffer  # noqa: E402
+from bach_mcp.utilities.shmbuffer import NoShmBuffer, PShmBuffer, ShmBuffer, is_plain  # noqa: E402
 
 MAX_CHANNELS = 64
 TEST_SR = 48000.0
@@ -120,15 +123,41 @@ def load(path: str) -> Callable[..., Any]:
         return cached[1]
     spec = importlib.util.spec_from_file_location(f"bachmcp_process_{len(_loaded)}_{int(time.time() * 1e6)}", path)
     module = importlib.util.module_from_spec(spec)
+    writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True   # no __pycache__ beside recipes
     try:
         spec.loader.exec_module(module)
     except Exception as exc:  # noqa: BLE001 — the model's code, any error
         raise _error(exc, path, "while loading the file") from None
+    finally:
+        sys.dont_write_bytecode = writes
     fn = getattr(module, "process", None)
     if not callable(fn):
-        raise ProcessError("the file defines no function process(x, sr, p)")
+        fn = plan_dispatch(module)
+    if fn is None:
+        raise ProcessError("the file defines no function process(x, sr, p), and no plan_<name>(x, sr, p) for its plans")
     _loaded[path] = (key, fn)
     return fn
+
+
+def plan_dispatch(module: Any) -> Optional[Callable[..., Any]]:
+    """A file of plans with no process: the function of p["plan"] (recipe_spec.plan_function, "bell morph"
+    -> plan_bell_morph) called for it. None when the file has no plan_ function."""
+    from bach_mcp.audio_processing import recipe_spec
+    made = {n: f for n, f in vars(module).items() if n.startswith("plan_") and callable(f)}
+    if not made:
+        return None
+
+    def process(x, sr, p):
+        plan = p.get("plan")
+        if plan is None:
+            raise ProcessError(f"the file makes plans ({', '.join(sorted(made))}) but no plan is chosen: the recipe "
+                               "needs its plans")
+        fn = made.get(recipe_spec.plan_function(plan))
+        if fn is None:
+            raise ProcessError(f"plan {plan!r} has no function {recipe_spec.plan_function(plan)}(x, sr, p) "
+                               f"(the file has: {', '.join(sorted(made))})")
+        return fn(x, sr, p)
+    return process
 
 
 def _error(exc: BaseException, path: str, when: str = "") -> ProcessError:
@@ -136,10 +165,18 @@ def _error(exc: BaseException, path: str, when: str = "") -> ProcessError:
     line = None
     if isinstance(exc, SyntaxError) and exc.filename == path:
         line = exc.lineno
-    for frame in traceback.extract_tb(exc.__traceback__):
+    frames = traceback.extract_tb(exc.__traceback__)
+    own = -1
+    for k, frame in enumerate(frames):
         if os.path.abspath(frame.filename) == os.path.abspath(path):
-            line = frame.lineno
-    text = f"{type(exc).__name__}: {exc}" + (f" ({when})" if when else "")
+            line, own = frame.lineno, k
+    # raised inside a library call the recipe made: say which, so the model knows it is no line of its own
+    # (2026-12-06: "TypeError: 'NoneType' object is not iterable" at a play line, from inside play itself)
+    inside = frames[-1] if frames and 0 <= own < len(frames) - 1 and not isinstance(exc, KeyboardInterrupt) \
+        and os.path.dirname(os.path.abspath(frames[-1].filename)) == LIBRARY else None
+    text = f"{type(exc).__name__}: {exc}" + (f" ({when})" if when else "") + (
+        f" (raised inside the library, in {os.path.basename(inside.filename)} {inside.name}, called at line {line})"
+        if inside else "")
     return ProcessError(text, line)
 
 
@@ -186,7 +223,12 @@ def output(result: Any, sr: float) -> Tuple[np.ndarray, float, List[str]]:
     if type(result).__name__ in ("Canvas", "Sound") and type(result).__module__ == "audio_compose":
         _result["made"] = result   # the listen test measures a Canvas's layers
         import audio_compose
+        if isinstance(result, audio_compose.Canvas):
+            result.auto_finish = True   # a recipe's mix ends with ae.finish, once, unless a master made it
         samples = result.render() if isinstance(result, audio_compose.Canvas) else result.samples
+        engines = sys.modules.get("audio_engines")
+        if not isinstance(result, audio_compose.Canvas) and engines is not None and engines.FINISHED[0] == _finish_mark[0]:
+            samples = engines.finish(samples, result.sr, **engines.MIX_FINISH)   # a Sound's end, as a mix's
         if isinstance(result, audio_compose.Canvas) and not result.placed:
             raise ProcessError("process returned a canvas with nothing placed on it")
         _made.update(audio_compose.manifest_of(result) or {})
@@ -220,7 +262,86 @@ def output(result: Any, sr: float) -> Tuple[np.ndarray, float, List[str]]:
         warnings.append("the result is silent")
     elif peak > 1.0:
         warnings.append(f"the result peaks at {20 * np.log10(peak):+.1f} dBFS: it clips when played")
+    if peak > 0:
+        warnings += level_falls(y, sr) + level_buried(y, sr)
     return y, sr, warnings
+
+
+BURIED_DB = 24.0      # this far under the loudest second ...
+BURIED_SHARE = 0.5    # ... for this share of the length: the result is mostly not heard
+
+
+def level_buried(y: np.ndarray, sr: float) -> List[str]:
+    """The result loud for a moment and far quieter for most of its length (a hit, then what follows it
+    20-40 dB under: at the output loudness it is hardly heard). Measured on the result alone: its level
+    in 1 s windows (every 0.5 s) against its loudest window; the last second (its own end) left out. Said
+    when more than BURIED_SHARE of it sits BURIED_DB under, with where that starts."""
+    mono = np.mean(y, axis=1) if y.ndim == 2 else y
+    win, hop = int(sr), max(1, int(sr // 2))
+    if mono.shape[0] < 4 * win:
+        return []
+    starts = np.arange(0, mono.shape[0] - win - win + 1, hop)   # the last second left out
+    level = np.array([10 * np.log10(np.mean(mono[a:a + win].astype(np.float64) ** 2) + 1e-12) for a in starts])
+    loudest = float(level.max())
+    under = level < loudest - BURIED_DB
+    share = float(np.mean(under))
+    if share <= BURIED_SHARE:
+        return []
+    first = int(np.argmax(under))
+    at, top = starts[first] / sr, starts[int(np.argmax(level))] / sr
+    return [f"{LEVEL_NOTE}{share:.0%} of the result sits more than {BURIED_DB:.0f} dB under its loudest second "
+            f"({top:.1f} s), from {at:.1f} s on (median {loudest - float(np.median(level[under])):.0f} dB under): "
+            "after the loud moment it is hardly heard"]
+
+
+LEVEL_NOTE = "level: "   # what every level note starts with: send_buffer_process refuses a recipe on them
+FALL_DB = 20.0        # a fall this deep ...
+FALL_MS = 150.0       # ... this fast, from near the loud level, is heard as a cut
+HOLE_MS = 400.0       # and the level stays down at least this long after it
+FALL_MAX = 3          # more falls than this are the music's own rhythm: nothing said
+
+
+def level_falls(y: np.ndarray, sr: float) -> List[str]:
+    """The sudden falls of the result's level: a ring cut, a layer ending before the next arrives. The result
+    alone is measured (its short-term level, 50 ms windows), nothing compared with a source. A fall counts when it
+    starts within 12 dB of the loud level (the 90th percentile), drops FALL_DB within FALL_MS, stays down
+    HOLE_MS, and is not in the last second (the sound's own end). Up to FALL_MAX falls are said; more are the
+    music's rhythm (hits with silence between), so none is."""
+    hop = max(1, int(sr * 0.025))
+    win = 2 * hop
+    mono = np.mean(y, axis=1) if y.ndim == 2 else y
+    if mono.shape[0] < sr * 2:
+        return []
+    n = 1 + (mono.shape[0] - win) // hop
+    frames = np.lib.stride_tricks.as_strided(mono, shape=(n, win), strides=(mono.strides[0] * hop, mono.strides[0]))
+    level = 10 * np.log10(np.mean(frames.astype(np.float64) ** 2, axis=1) + 1e-12)
+    loud = float(np.percentile(level, 90))
+    reach, hold = max(1, int(round(FALL_MS / 25))), max(1, int(round(HOLE_MS / 25)))
+    end = n - int(round(1000 / 25))
+    falls, i = [], 0
+    while i < end - reach - hold:
+        before = level[i]
+        if before >= loud - 12:
+            after = level[i + reach:i + reach + hold]
+            if before - float(np.max(after)) >= FALL_DB:
+                step = i + int(np.argmin(np.diff(level[i:i + reach + 1])))   # the steepest moment of the fall
+                falls.append(((step + 1) * 25.0 / 1000, before - float(np.median(after)),
+                              _hole_ms(level, i + reach, before - FALL_DB)))
+                i += reach + hold
+                continue
+        i += 1
+    if not falls or len(falls) > FALL_MAX:
+        return []
+    return [f"{LEVEL_NOTE}the level falls {db:.0f} dB in {FALL_MS:.0f} ms at {at:.2f} s and stays down {hole / 1000:.1f} s: "
+            "heard as a cut (a ring cut short, a layer that stops before the next arrives)" for at, db, hole in falls]
+
+
+def _hole_ms(level: np.ndarray, start: int, under: float) -> float:
+    """How long the level stays under `under` from frame `start`, in ms."""
+    j = start
+    while j < level.shape[0] and level[j] < under:
+        j += 1
+    return (j - start) * 25.0
 
 
 def start_chances(p: Dict[str, Any]) -> None:
@@ -237,12 +358,93 @@ def start_chances(p: Dict[str, Any]) -> None:
     random.seed(state)
 
 
+_finish_mark = [0]   # audio_engines.FINISHED when process was called: a Sound it returns unfinished is finished
+
+
+def _resident_bytes() -> int:
+    """The worker's memory in use now (resident), 0 when it cannot be read."""
+    try:
+        if sys.platform == "darwin":
+            import ctypes
+            if "lib" not in _proc:
+                _proc["lib"] = ctypes.CDLL("/usr/lib/libproc.dylib")
+            buf = (ctypes.c_uint64 * 12)()   # proc_taskinfo: virtual size, resident size, ...
+            if _proc["lib"].proc_pidinfo(os.getpid(), 4, ctypes.c_uint64(0), buf, ctypes.sizeof(buf)) > 0:
+                return int(buf[1])
+            return 0
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except Exception:  # noqa: BLE001 — no reading: no watch
+        return 0
+
+
+_proc: Dict[str, Any] = {}
+_memory = {"running": False, "over": 0}   # a recipe running; the memory it reached when stopped (0: not stopped)
+
+
+def memory_limit() -> int:
+    """The memory a worker may use while a recipe runs: BACHMCP_WORKER_MEMORY_GB, else 40% of the computer's."""
+    try:
+        return int(float(os.environ["BACHMCP_WORKER_MEMORY_GB"]) * 2 ** 30)
+    except (KeyError, ValueError):
+        pass
+    try:
+        return int(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") * 0.4)
+    except (ValueError, OSError):
+        return 0
+
+
+def _watch_memory(limit: int, every: float = 0.2) -> None:
+    """While a recipe runs, its memory: past limit, the recipe is stopped where it is (KeyboardInterrupt in the
+    main thread, which call turns into an error naming its line) instead of growing until the system kills the
+    worker (2026-12-06: a chain of 40 effects on every event grew for 8 minutes, then 'the worker ended')."""
+    import _thread
+    while True:
+        time.sleep(every)
+        if _memory["running"] and not _memory["over"]:
+            used = _resident_bytes()
+            if used > limit:
+                _memory["over"] = used
+                _thread.interrupt_main()
+
+
+def start_memory_watch() -> None:
+    limit = memory_limit()
+    if limit > 0 and _resident_bytes() > 0:
+        import threading
+        threading.Thread(target=_watch_memory, args=(limit,), name="bach-memory", daemon=True).start()
+
+
+def _too_much_memory(exc: BaseException, path: str) -> ProcessError:
+    line = _error(exc, path).line if path else None
+    gb = _memory["over"] / 2 ** 30
+    return ProcessError(f"stopped: the recipe used {gb:.1f} GB of memory and was still growing (limit "
+                        f"{memory_limit() / 2 ** 30:.1f} GB)" + (f", at line {line}" if line else "") +
+                        ". Something makes sounds without end: a chain applied many times (an fx list read as one "
+                        "chain for every event, a treatment inside a loop), a stretch or slow-down repeated, or "
+                        "many long sounds kept at once", line)
+
+
 def call(fn: Callable[..., Any], path: str, x: np.ndarray, sr: float, p: Dict[str, Any]) -> Any:
+    _memory["running"], _memory["over"] = True, 0
+    try:
+        return _call(fn, path, x, sr, p)
+    except KeyboardInterrupt as exc:
+        if not _memory["over"]:
+            raise
+        raise _too_much_memory(exc, path) from None
+    finally:
+        _memory["running"] = False
+
+
+def _call(fn: Callable[..., Any], path: str, x: np.ndarray, sr: float, p: Dict[str, Any]) -> Any:
     start_chances(p)
+    if "audio_engines" in sys.modules:
+        _finish_mark[0] = sys.modules["audio_engines"].FINISHED[0]
     if "audio_compose" in sys.modules:   # each run takes its roles' units from the first again
         sys.modules["audio_compose"].start_run()
     try:
-        return fn(x, sr, dict(p))
+        return fn(x, int(round(sr)), dict(p))   # a whole number: int(n * k) + sr stays a valid index
     except ProcessError:
         raise
     except Exception as exc:  # noqa: BLE001 — the model's code, any error
@@ -280,7 +482,7 @@ def roles_taken(manifest: Optional[Dict[str, Any]]) -> Dict[str, List[Any]]:
 
 
 def _recipe_json(file: str) -> Dict[str, Any]:
-    """The recipe's .json (<recipes>/<name>.json, also for its draft in .history), {} when there is none."""
+    """The recipe's .json (<recipes>/<name>.json, also for its draft), {} when there is none."""
     path = _manifest_path(file)[:-len(".manifest.json")] + ".json"
     try:
         with open(path, encoding="utf-8") as f:
@@ -310,7 +512,7 @@ def set_batch(request: Dict[str, Any]) -> None:
     if "audio_compose" in sys.modules or request.get("options"):
         import audio_compose
         audio_compose.set_batch(int(request.get("option") or 1), int(request.get("options") or 1),
-                                float(request.get("variety", 1.0)), request.get("base"))
+                                float(request.get("variety", 1.0)), request.get("base"), request.get("kept"))
 
 
 def set_seed(request: Dict[str, Any]) -> None:
@@ -333,11 +535,149 @@ def set_scope(request: Dict[str, Any]) -> None:
         if "audio_compose" in sys.modules or (request["scope"] or {}).get("become") is False:
             import audio_compose
             audio_compose.set_become((request["scope"] or {}).get("become", True))
+        import audio_plugins   # the user's own plugins: only with allow_vst 1
+        audio_plugins.configure(bool((request["scope"] or {}).get("allow_vst")), audio_corpus._playground_folder())
+
+
+def _output_lufs() -> Optional[float]:
+    """The loudness every result ends at (ae.level: the limiter presses at most 6 dB to reach it, no peak
+    over -1 dBFS): -16 LUFS; the environment's BACH_MCP_OUTPUT_LUFS another number, or "off" (the result
+    as the recipe made it, options then brought to option 1's loudness)."""
+    said = os.environ.get("BACH_MCP_OUTPUT_LUFS", "").strip().lower()
+    if said in ("off", "none", "0"):
+        return None
+    try:
+        return float(said) if said else OUTPUT_LUFS
+    except ValueError:
+        return OUTPUT_LUFS
+
+
+OUTPUT_LUFS = -16.0
+
+
+def master_level(y: np.ndarray, sr: float) -> Tuple[np.ndarray, Optional[Dict[str, float]]]:
+    """y at _output_lufs (ae.level), and what was done ({"lufs": before, "to": after}), or None (off, silent)."""
+    lufs = _output_lufs()
+    if lufs is None or not len(y) or not np.any(y):
+        return y, None
+    import audio_engines
+    import audio_treat
+    before = audio_treat.loudness(y, sr)
+    if not np.isfinite(before) or before < -90.0:
+        return y, None
+    out = audio_engines.level(y, sr, lufs)
+    return out, {"lufs": round(float(before), 1), "to": round(float(audio_treat.loudness(out, sr)), 1)}
+
+
+LEVEL_PEAK_DB = -1.0   # options brought to option 1's loudness never peak over this
+LEVEL_MOST_DB = 24.0   # ... nor move by more than this
+_levels: Dict[tuple, float] = {}   # a batch's option 1 loudness, by (target, recipe, base)
+
+
+def _batch_key(request: Dict[str, Any]) -> tuple:
+    return (request.get("target"), os.path.basename(str(request.get("file") or "")), int(request.get("base") or 0))
+
+
+def _member_one(target: Optional[str]) -> Optional[Tuple[np.ndarray, float]]:
+    """What <target>.1 holds (option 1 of the batch, once written), or what a plain target holds, or None."""
+    if not target:
+        return None
+    try:
+        if is_plain(target):
+            plain = ShmBuffer(target)
+            y, rate = plain.read(), plain.sr
+            plain.close()
+            return (y, rate) if len(y) else None
+        poly = PShmBuffer(target)
+        if not len(poly):
+            return None
+        member = ShmBuffer(poly.member(1))
+        y, rate = member.read(), member.sr
+        member.close()
+        return (y, rate) if len(y) else None
+    except Exception:  # noqa: BLE001 — no memory to read: not matched
+        return None
+
+
+def level_match(y: np.ndarray, sr: float, request: Dict[str, Any],
+                reference: Optional[Tuple[np.ndarray, float]] = None) -> Tuple[np.ndarray, Optional[float]]:
+    """An option of a batch at option 1's loudness, so that options are heard against each other at the same
+    level (louder sounds better): option 1 is kept as the recipe made it and remembered; option k is brought
+    to it (reference: option 1's samples and rate; else the one remembered, else what <target>.1 holds), its
+    peak never over LEVEL_PEAK_DB. (y, the gain in dB, or None when nothing was done)."""
+    option, options = int(request.get("option") or 1), int(request.get("options") or 1)
+    if options <= 1 or request.get("no_level") or os.environ.get("BACH_MCP_LEVEL_MATCH", "1") == "0":
+        # 0: options as the recipe made them; no_level: an explored version, brought to level when placed
+        return y, None
+    import audio_treat
+    key = _batch_key(request)
+    if option == 1:
+        if len(y):
+            _levels[key] = audio_treat.loudness(y, sr)
+            if len(_levels) > 64:
+                _levels.pop(next(iter(_levels)))
+        return y, None
+    if reference is None and key not in _levels:
+        reference = _member_one(request.get("target"))
+    want = audio_treat.loudness(reference[0], reference[1]) if reference is not None else _levels.get(key)
+    if want is None or not np.isfinite(want) or not len(y):
+        return y, None
+    have = audio_treat.loudness(y, sr)
+    peak = float(np.max(np.abs(y)))
+    if not np.isfinite(have) or have < -90.0 or peak <= 0:
+        return y, None
+    gain = float(np.clip(want - have, -LEVEL_MOST_DB, LEVEL_MOST_DB))
+    gain = min(gain, LEVEL_PEAK_DB - 20.0 * np.log10(peak))
+    if abs(gain) < 0.1:
+        return y, None
+    return (y * np.float32(10.0 ** (gain / 20.0))).astype(np.float32), round(gain, 2)
+
+
+def option_values(request: Dict[str, Any], path: str, p: Dict[str, Any], option: int) -> Dict[str, Any]:
+    """What option `option` (2 ..) of a run sets over the panel's values: the recipe's spread, then a quality
+    point of its own and its plan (recipe_spec.option_values). The request's spread, qualities and plans (the
+    listen test's), else the recipe's .json."""
+    from bach_mcp.audio_processing import recipe_spec
+    import audio_core
+    about = None
+
+    def recipe() -> Dict[str, Any]:
+        nonlocal about
+        if about is None:
+            about = _recipe_json(path)
+        return about
+
+    spec = request.get("spec") or {}
+    options = int(request.get("options") or 0)
+    seeds = audio_core.seeds(p)
+    out: Dict[str, Any] = {}
+    spread = request["spread"] if "spread" in request else recipe().get("spread")
+    if spread:
+        out.update(recipe_spec.spread_values(spread, spec, p, option, seeds, options))
+    qualities = request["qualities"] if "qualities" in request else recipe().get("qualities")
+    plans = request["plans"] if "plans" in request else recipe().get("plans")
+    if qualities and plans:   # the listen test's qualities hold the panel plan's own too: only the shared ones here
+        own = {q for plan in plans if isinstance(plan, dict)
+               for q, v in (plan.get("qualities") or {}).items() if isinstance(v, dict)}
+        qualities = {q: v for q, v in qualities.items() if q not in own}
+    try:
+        qualities = recipe_spec.qualities_of({"qualities": qualities}, spec) if qualities else {}
+    except recipe_spec.SpecError:
+        qualities = {}
+    plans = [q for q in plans or [] if isinstance(q, dict) and q.get("name")]
+    out.update(recipe_spec.option_values(qualities, plans, spec, {**p, **out}, option, seeds, options))
+    return out
+
+
+_last_values: Dict[str, Any] = {}   # the parameters the last _process ran with (its plan among them)
 
 
 def _process(request: Dict[str, Any], x: np.ndarray, sr: float,
-             variation: Optional[int] = None) -> Tuple[np.ndarray, float, List[str], float]:
-    """The file's process on x: (result, its rate, warnings, ms it took)."""
+             variation: Optional[int] = None,
+             reference: Optional[Tuple[np.ndarray, float]] = None) -> Tuple[np.ndarray, float, List[str], float]:
+    """The file's process on x: (result, its rate, warnings, ms it took), at the output loudness
+    (master_level); with that off, an option of a batch comes at option 1's loudness (level_match;
+    reference: option 1's samples and rate when known)."""
     path = request["file"]
     set_scope(request)
     if request.get("originals") or "audio_corpus" in sys.modules:   # write: Freesound originals, not previews
@@ -354,15 +694,20 @@ def _process(request: Dict[str, Any], x: np.ndarray, sr: float,
     if variation is not None:
         p["variation"] = variation
     option = int(request.get("option") or 1)
-    if option > 1 and not request.get("no_spread"):   # the recipe's spread: options differ by more than material
-        spread = request.get("spread")
-        if spread is None:
-            spread = _recipe_json(path).get("spread") or {}
-        if spread:
-            from bach_mcp.audio_processing import space
-            import audio_core
-            p.update(space.spread_values(spread, request.get("spec") or {}, p, option, audio_core.seeds(p)))
+    if option > 1 and not request.get("no_spread"):   # options differ by more than material: plan, qualities, spread
+        p.update(option_values(request, path, p, option))
+    _last_values.clear()   # what this run runs with, also when it fails (a failing plan is named by it)
+    _last_values.update(p)
     y, out_sr, warnings = output(call(fn, path, x, sr, p), sr)
+    if "audio_compose" in sys.modules:   # the instance's use: what it could not place
+        warnings += sys.modules["audio_compose"].placed_notes()
+    y, leveled = master_level(y, out_sr)   # every result at one loudness, the limiter once: options alike
+    if leveled is not None and _made:
+        _made["output_level"] = leveled
+    if leveled is None:
+        y, gain = level_match(y, out_sr, request, reference)
+        if gain is not None and _made:
+            _made["level_matched_db"] = gain   # brought to option 1's loudness
     millis = (time.perf_counter() - start) * 1000.0
     if len(x) == 0 and not uses_corpus(path):
         warnings.insert(0, f"no sound in {request['source']}: the code got 0 frames")
@@ -372,11 +717,9 @@ def _process(request: Dict[str, Any], x: np.ndarray, sr: float,
 
 
 def _manifest_path(file: str) -> str:
-    """<recipes>/<name>.manifest.json for <name>.py, or for its draft in .history."""
-    folder, base = os.path.split(os.path.abspath(file))
-    if base.startswith(".") and base.endswith(".draft.py"):
-        folder, base = os.path.dirname(folder), base[1:-len(".draft.py")] + ".py"
-    return os.path.join(folder, os.path.splitext(base)[0] + ".manifest.json")
+    """<recipes>/<name>.manifest.json for <name>.py, or for its draft (in the scratch folder)."""
+    from bach_mcp.utilities import scratch
+    return os.path.splitext(scratch.final(file))[0] + ".manifest.json"
 
 
 def _keep_manifest(file: str, manifest: Dict[str, Any]) -> None:
@@ -392,11 +735,107 @@ def _keep_manifest(file: str, manifest: Dict[str, Any]) -> None:
         pass
 
 
-def _made_of(manifest: Dict[str, Any]) -> Optional[Dict[str, int]]:
+MADE_OF_NAMES = 10   # the files the answer names (by role), at most
+
+
+def _made_of(manifest: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """{"sounds", "units", "files", "names"}: how many, and the files by name ("<role>: <folder/file>", or
+    the file alone when it was taken by find), so that the model reads which sounds went in."""
     if not manifest:
         return None
     units = {s.get("unit") for p in manifest.get("placed", []) for s in p.get("sources", []) if s.get("unit") is not None}
-    return {"sounds": len(manifest.get("placed", [])), "units": len(units), "files": len(manifest.get("files", []))}
+    names: List[str] = []
+    for p in manifest.get("placed", []):
+        for s in p.get("sources", []):
+            if not s.get("path"):
+                continue
+            short = "/".join([q for q in str(s["path"]).replace("\\", "/").split("/") if q][-2:])
+            said = f'{s["role"]}: "{short}"' if s.get("role") else f'"{short}"'
+            if said not in names:
+                names.append(said)
+    credits: List[str] = []   # each Freesound sound's author and license, from search.db: no request
+    for path in manifest.get("files", []):
+        if "freesound" not in str(path):
+            continue
+        try:
+            import audio_corpus
+            info = audio_corpus.freesound_info(path)
+        except Exception:  # noqa: BLE001 - a credit line is never worth a failed run
+            info = {}
+        if info:
+            credits.append(f'"{info.get("name")}" by {info.get("username")} ({info.get("license")}, freesound {info.get("id")})')
+    return {"sounds": len(manifest.get("placed", [])), "units": len(units), "files": len(manifest.get("files", [])),
+            "names": names[:MADE_OF_NAMES], "more": max(0, len(names) - MADE_OF_NAMES), "credits": credits}
+
+
+IN_USE_UNITS = 12   # the units of one file the panel lists, at most
+
+
+def in_use(manifest: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """What one option is made of, for the panel's files and layers tabs: {"files": [{"path", "name",
+    "folder", "origin", "database", "freesound", "roles", "layers", "placed", "units", "more_units"}],
+    "layers": the manifest's layers, "values": the parameters it ran with}. origin: "freesound" (a Freesound preview or original: who made it,
+    its license and page in "freesound"), "database" (a unit of a database: its name in "database") or
+    "file" (a sound file read as it is). {"files": [], "layers": {}} when the result says nothing."""
+    if not manifest:
+        return {"files": [], "layers": {}}
+    primary = ""
+    files: Dict[str, Dict[str, Any]] = {}
+    for placed in manifest.get("placed", []) or []:
+        for s in placed.get("sources", []) or []:
+            path = s.get("path")
+            if not path:
+                continue
+            f = files.get(path)
+            if f is None:
+                f = files[path] = {"path": path, "name": os.path.basename(path), "folder": os.path.dirname(path),
+                                   "origin": "file", "database": "", "roles": [], "layers": [], "placed": 0,
+                                   "units": [], "more_units": 0}
+            f["placed"] += 1
+            for key, value in (("roles", s.get("role")), ("layers", placed.get("layer"))):
+                if value and value not in f[key]:
+                    f[key].append(value)
+            unit = s.get("unit")
+            if unit is None:
+                continue
+            if isinstance(unit, str) and ":" in unit:
+                db = unit.rpartition(":")[0]
+            else:
+                if not primary:
+                    try:
+                        import audio_corpus
+                        primary = os.path.splitext(os.path.basename(audio_corpus._primary_path()))[0] or "database"
+                    except Exception:  # noqa: BLE001 — no database to name: said as such
+                        primary = "database"
+                db = primary
+            f["origin"], f["database"] = "database", f["database"] or db
+            said = {"unit": unit, "level": s.get("level", ""), "start_ms": round(float(s.get("start_ms") or 0)),
+                    "end_ms": round(float(s.get("end_ms") or 0))}
+            try:   # what bachmcp.database.render~ takes: the unit's id in its database file
+                import audio_corpus
+                found = audio_corpus.unit(unit)
+                said["id"], said["database_path"] = int(found.id), str(found.corpus.path)
+            except Exception:  # noqa: BLE001 — a unit the database no longer knows: heard as its file part
+                pass
+            if said in f["units"]:
+                continue
+            if len(f["units"]) < IN_USE_UNITS:
+                f["units"].append(said)
+            else:
+                f["more_units"] += 1
+    for f in files.values():
+        if "freesound" not in f["path"]:
+            continue
+        try:
+            import audio_corpus
+            info = audio_corpus.freesound_info(f["path"])
+        except Exception:  # noqa: BLE001 — Freesound's store unreadable: the path still says it
+            info = {}
+        if info or f["database"] == "freesound":
+            f["origin"], f["freesound"] = "freesound", info
+    ran = {k: v for k, v in (manifest.get("values") or {}).items() if isinstance(v, (int, float, str, bool))}
+    return {"files": list(files.values()), "layers": dict(manifest.get("layers") or {}),
+            **({"values": ran} if ran else {})}   # what this option ran with: its plan, quality point, spread
 
 
 def _ran(y: np.ndarray, sr: float, warnings: List[str], millis: float, manifest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -404,9 +843,20 @@ def _ran(y: np.ndarray, sr: float, warnings: List[str], millis: float, manifest:
             "sr": sr, "warnings": warnings, **({"made_of": _made_of(manifest)} if manifest else {})}
 
 
+def _write_plain(target: str, y: np.ndarray, sr: float) -> None:
+    """A result into the target when it is a bachmcp.shmbuffer~: it holds one sound (runner.py makes
+    one option for it)."""
+    plain = ShmBuffer(target)
+    plain.write(y, sr=sr)
+    plain.close()
+
+
 def _write(target: str, results: List[Tuple[np.ndarray, float]]) -> None:
     """Each result into <target>.<n> of the pshmbuffer <target>, which ends with exactly that many
-    (one run: <target>.1). Whatever else holds the name (an old plain shmbuffer) is replaced."""
+    (one run: <target>.1). A bachmcp.shmbuffer~ under the name: the first result into it."""
+    if is_plain(target):
+        _write_plain(target, *results[0])
+        return
     try:
         poly = PShmBuffer(target)
     except NoShmBuffer:
@@ -440,7 +890,7 @@ def run_variations(request: Dict[str, Any]) -> Dict[str, Any]:
     results, warnings, total = [], [], 0.0
     for n in range(1, count + 1):
         option = {**request, "option": n, "options": count, "base": 1}
-        y, out_sr, said, millis = _process(option, x, sr, variation=n)
+        y, out_sr, said, millis = _process(option, x, sr, variation=n, reference=results[0] if results else None)
         results.append((y, out_sr))
         warnings += [f"variation {n}: {w}" for w in said]
         total += millis
@@ -462,7 +912,11 @@ def roles_used(manifest: Dict[str, Any]) -> Dict[str, List[Any]]:
 
 def _write_member(target: str, n: int, y: np.ndarray, sr: float, size: int = 0) -> None:
     """One result into <target>.<n> of the pshmbuffer, which grows to n members if it has fewer; with
-    size, members past it are dropped (a batch of size options: runner.py)."""
+    size, members past it are dropped (a batch of size options: runner.py). A bachmcp.shmbuffer~ under
+    the name: into it, whichever n."""
+    if is_plain(target):
+        _write_plain(target, y, sr)
+        return
     try:
         poly = PShmBuffer(target)
     except NoShmBuffer:
@@ -499,17 +953,164 @@ def run(request: Dict[str, Any]) -> Dict[str, Any]:
         _keep_manifest(request["file"], dict(_made))
     answer = _ran(y, out_sr, warnings, millis, dict(_made))
     if member:
-        answer.update(member=member, materials=roles_taken(_made), files=list(_made.get("files") or []))
+        answer.update(member=member, materials=roles_taken(_made), files=list(_made.get("files") or []),
+                      in_use=in_use(_made))
     return answer
 
 
+# ── Exploring: many versions rendered, a few kept (runner.py, the setting explore) ── #
+#
+# The runner asks its workers (several processes, in parallel) to render versions of a batch into this
+# pool, not into the target: each answers a fingerprint (fingerprint()). It then chooses the options to
+# keep (explore.choose) and asks the worker that holds each to place it into a member of the target
+# (brought to option 1's loudness there). pool_clear drops what is left.
+
+_pool: Dict[str, Dict[int, Dict[str, Any]]] = {}   # batch token -> option -> the version, kept until placed
+FINGER_BANDS = 24
+FINGER_STEPS = 16
+
+
+def fingerprint(y: np.ndarray, sr: float, goal: str = "", models: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """What tells versions apart, cheaply: {"silent", "desc": [numbers], "clap": [unit embedding] or None,
+    "match": CLAP cosine to the goal or None}. desc: the spectrum's shape (FINGER_BANDS mel bands, mean
+    log energy less its mean), the loudness contour (FINGER_STEPS steps, dB under its loudest / 60), how
+    dense (onsets a second), how noisy (flatness), how bright (log centroid), how wide (side over mid) and
+    how much of it sounds."""
+    import librosa
+    y = np.asarray(y, dtype=np.float32)
+    if y.ndim == 1:
+        y = y[:, None]
+    if not len(y) or not np.any(y) or float(np.max(np.abs(y))) < 1e-5:
+        return {"silent": True, "desc": None, "clap": None, "match": None}
+    mono = y.mean(axis=1)
+    rate = float(sr)
+    if rate > 24000 and len(mono) > 4096:   # half the rate is plenty for these numbers
+        mono, rate = librosa.resample(mono, orig_sr=rate, target_sr=22050.0), 22050.0
+    if len(mono) < 4096:   # a very short sound: padded, the numbers still made
+        mono = np.pad(mono, (0, 4096 - len(mono)))
+    mel = librosa.feature.melspectrogram(y=mono, sr=rate, n_fft=2048, hop_length=512, n_mels=FINGER_BANDS)
+    logmel = np.log10(mel + 1e-10)
+    shape = logmel.mean(axis=1)
+    shape = shape - shape.mean()
+    rms = librosa.feature.rms(y=mono, frame_length=2048, hop_length=512)[0]
+    db = 20.0 * np.log10(rms + 1e-9)
+    db = np.clip(db - db.max(), -60.0, 0.0) / 60.0
+    steps = np.array([seg.mean() if len(seg) else -1.0 for seg in np.array_split(db, FINGER_STEPS)])
+    seconds = len(mono) / rate
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        onsets = librosa.onset.onset_detect(y=mono, sr=rate, hop_length=512)
+    flat = float(np.mean(librosa.feature.spectral_flatness(S=mel)))
+    centroid = float(np.mean(librosa.feature.spectral_centroid(y=mono, sr=rate, n_fft=2048, hop_length=512)))
+    if y.shape[1] >= 2:
+        mid, side = (y[:, 0] + y[:, 1]) / 2, (y[:, 0] - y[:, 1]) / 2
+        width = float(np.sqrt(np.mean(side ** 2)) / (np.sqrt(np.mean(mid ** 2)) + 1e-9))
+    else:
+        width = 0.0
+    active = float(np.mean(db > -40.0 / 60.0))
+    desc = list(map(float, shape)) + list(map(float, steps)) + [
+        float(np.log1p(len(onsets) / max(seconds, 1e-3))), flat, float(np.log2(max(centroid, 20.0))),
+        min(width, 2.0), active]
+    out: Dict[str, Any] = {"silent": False, "desc": desc, "clap": None, "match": None}
+    if models and models.get("clap"):
+        found = _clap_embedding(y, sr, models)
+        if not isinstance(found, str):
+            clap, e = found
+            out["clap"] = [float(v) for v in e]
+            if goal.strip():
+                out["match"] = float(e @ np.asarray(clap.embed_text(goal.strip()[:300]), dtype=np.float64))
+    return out
+
+
+def explore(request: Dict[str, Any]) -> Dict[str, Any]:
+    """One version of a batch into the pool (request "token"), not into the target, at no level match:
+    answers its fingerprint, the units its roles gave and what run answers (no member written)."""
+    x, sr = _source(request["source"], request["target"])
+    import audio_compose
+    shared = request.get("shared")
+    if shared and os.path.isfile(shared):   # what the instance's own worker tried for option 1: not tried again
+        stamp = os.stat(shared).st_mtime_ns
+        if _shared_in.get(shared) != stamp:
+            audio_compose.share_in(shared)
+            _shared_in[shared] = stamp
+    before = audio_compose.AUDITION_WORKERS, audio_compose.AUDITION_SECONDS
+    audio_compose.AUDITION_WORKERS = 1   # the versions already run in parallel processes: one thread each
+    if shared:
+        audio_compose.AUDITION_SECONDS = 0.0   # only what was tried already: a helper does not audition again
+    try:
+        y, out_sr, warnings_, millis = _process({**request, "no_level": True}, x, sr)
+    finally:
+        audio_compose.AUDITION_WORKERS, audio_compose.AUDITION_SECONDS = before
+    manifest = dict(_made)
+    token, option = str(request["token"]), int(request.get("option") or 1)
+    _pool.setdefault(token, {})[option] = {"y": y, "sr": out_sr, "warnings": warnings_, "ms": millis,
+                                           "manifest": manifest}
+    for old in [t for t in _pool if t != token]:   # one batch's pool at a time
+        del _pool[old]
+    answer = _ran(y, out_sr, warnings_, millis, manifest)
+    try:
+        found = fingerprint(y, out_sr, request.get("goal") or "", request.get("models")) \
+            if request.get("fingerprint", True) else None
+    except Exception as exc:  # noqa: BLE001 - a version is never lost for its fingerprint
+        found = {"silent": False, "desc": None, "clap": None, "match": None, "error": _why(exc)}
+    answer.update(option=option, materials=roles_taken(manifest), files=list(manifest.get("files") or []),
+                  fingerprint=found, silent=_silent(y), plan=_last_values.get("plan"))
+    return answer
+
+
+def place(request: Dict[str, Any]) -> Dict[str, Any]:
+    """A version of the pool ("token", "option") into <target>.<member> (the set cut to "size"), brought
+    to option 1's loudness (what <target>.1 holds); answers as run does for a member."""
+    kept = (_pool.get(str(request["token"])) or {}).get(int(request["option"]))
+    if kept is None:
+        return {"ok": False, "error": f"version {request['option']} is not in this worker's pool"}
+    member, size = int(request["member"]), int(request.get("size") or 0)
+    y, gain = kept["y"], None
+    if member > 1 and _output_lufs() is None:   # else at the output loudness already (master_level)
+        y, gain = level_match(y, kept["sr"], {"option": member, "options": max(size, member),
+                                              "target": request["target"]}, _member_one(request["target"]))
+    _write_member(request["target"], member, y, kept["sr"], size)
+    manifest = dict(kept["manifest"])
+    if gain is not None:
+        manifest["level_matched_db"] = gain
+    answer = _ran(y, kept["sr"], kept["warnings"], kept["ms"], manifest)
+    answer.update(member=member, materials=roles_taken(manifest), files=list(manifest.get("files") or []),
+                  in_use=in_use(manifest))
+    return answer
+
+
+_shared_in: Dict[str, int] = {}   # share files loaded, by their date
+
+
+def share_out(request: Dict[str, Any]) -> Dict[str, Any]:
+    """This worker's tried candidates and chosen ways into request["path"] (audio_compose.share_out), for
+    the helpers of an explored run."""
+    if "audio_compose" not in sys.modules:
+        return {"ok": True, "shared": 0}
+    import audio_compose
+    return {"ok": True, "shared": audio_compose.share_out(request["path"])}
+
+
+def pool_clear(request: Dict[str, Any]) -> Dict[str, Any]:
+    _pool.clear()
+    return {"ok": True}
+
+
+def member_fingerprint(request: Dict[str, Any]) -> Dict[str, Any]:
+    """The fingerprint of what <target>.1 holds (option 1, written by a run or a commit)."""
+    found = _member_one(request.get("target"))
+    if found is None:
+        return {"ok": False, "error": "nothing in the target's first member"}
+    return {"ok": True, "fingerprint": fingerprint(found[0], found[1], request.get("goal") or "", request.get("models"))}
+
+
 def candidates(request: Dict[str, Any]) -> Dict[str, Any]:
-    """A material role's candidates as points of its space (space.placed: each channel 0..1 and the
+    """A material role's candidates as points of its space (recipe_spec.placed: each channel 0..1 and the
     descriptors), with their files: {"file", "role", "parent": unit id or none, "scope"}. With a
     parent, the units directly inside that unit (a level down) instead of the role's search."""
     import audio_compose
     import audio_corpus
-    from bach_mcp.audio_processing import space
+    from bach_mcp.audio_processing import recipe_spec
     if "scope" in request:
         audio_corpus.set_scope(request["scope"])
     set_materials(request)
@@ -522,7 +1123,7 @@ def candidates(request: Dict[str, Any]) -> Dict[str, Any]:
         columns = {k for c in audio_corpus.corpora(spec.get("from")) for k in c.columns}
     except audio_corpus.CorpusError as exc:
         return {"ok": False, "error": str(exc)}
-    show = space.show_of(spec, columns)
+    show = recipe_spec.show_of(spec, columns)
     fields = list(dict.fromkeys(show.values()))
     parent = request.get("parent")
     about = None
@@ -533,9 +1134,94 @@ def candidates(request: Dict[str, Any]) -> Dict[str, Any]:
             units = [u for u in units if u.level != "grid"]
         about = {"unit": unit.key, "name": unit.name, "level": unit.level, "start_ms": round(unit.start_ms),
                  "end_ms": round(unit.end_ms)}
+    elif request.get("free"):   # the panel's use only tab: every sound the role could take, whatever was chosen
+        with audio_corpus.only_paths(None):
+            units = audio_compose.candidates(role, fields=fields, own_only=False)
     else:
         units = audio_compose.candidates(role, fields=fields)
-    return {"ok": True, "role": role, "parent": about, "show": show, "units": space.placed(units, show)}
+    return {"ok": True, "role": role, "parent": about, "show": show, "units": recipe_spec.placed(units, show)}
+
+
+def solo(request: Dict[str, Any]) -> Dict[str, Any]:
+    """One layer of an option alone, as it is processed (its chain, its level, what it sends, the
+    canvas's own chain), for the panel to play: the option's run again (its request, its units
+    pinned), its canvas rendered with every other layer muted, into the bachmcp.pshmbuffer~
+    request["solo_target"] (its only member). The target is not touched. {"ok", "ms"}; a result
+    that is not a canvas with that layer: {"ok": False, "error"}."""
+    import audio_compose
+    layer = str(request["layer"])
+    x, sr = _source(request["source"], request["target"])
+    _process(request, x, sr)
+    made = _result.get("made")
+    if not isinstance(made, audio_compose.Canvas):
+        return {"ok": False, "error": "this recipe returns no canvas: its layers cannot be heard alone"}
+    paths = [lay.path for lay in made.all_layers()]
+    if layer not in paths:
+        return {"ok": False, "error": f"no layer {layer} in this option (it has: {', '.join(paths) or 'none'})"}
+    mute = [p for p in paths if p != layer and not layer.startswith(p + "/") and not p.startswith(layer + "/")]
+    y = made.render(mute=mute)
+    leveled = _made.get("output_level")
+    if leveled and len(y):   # as loud as it is in the mix: the gain the whole result got at its end
+        y = y * np.float32(10.0 ** ((leveled["to"] - leveled["lufs"]) / 20.0))
+        peak = float(np.max(np.abs(y)))
+        if peak > 10.0 ** (LEVEL_PEAK_DB / 20.0):
+            y = y * np.float32(10.0 ** (LEVEL_PEAK_DB / 20.0) / peak)
+    _write(request["solo_target"], [(y, float(made.sr))])
+    return {"ok": True, "ms": round(len(y) * 1000.0 / made.sr)}
+
+
+def _as_mixed(y: np.ndarray) -> np.ndarray:
+    """y as loud as it is in the mix: the gain the whole result got at its end (the option's loudness)."""
+    leveled = _made.get("output_level")
+    if leveled and len(y):
+        y = y * np.float32(10.0 ** ((leveled["to"] - leveled["lufs"]) / 20.0))
+        peak = float(np.max(np.abs(y)))
+        if peak > 10.0 ** (LEVEL_PEAK_DB / 20.0):
+            y = y * np.float32(10.0 ** (LEVEL_PEAK_DB / 20.0) / peak)
+    return y
+
+
+def export(request: Dict[str, Any]) -> Dict[str, Any]:
+    """An option written to <request["out_dir"]> as wav files: the option's run again (its request, its
+    units pinned). request["stem"]: the files' name; "per_layer": one file per layer (each alone, as it is
+    processed) instead of the whole; "dry": no fx (no chain on a layer or the canvas, no buses, no
+    finish; the layers' level and side stay). A result that is not a canvas can be written whole only.
+    {"ok", "files": [paths]}."""
+    import audio_compose
+    import soundfile
+    x, sr = _source(request["source"], request["target"])
+    dry = bool(request.get("dry"))
+    stem, out_dir = str(request["stem"]), str(request["out_dir"])
+    os.makedirs(out_dir, exist_ok=True)
+    audio_compose.DRY[0] = dry
+    try:
+        heard, heard_sr, _, _ = _process(request, x, sr)
+        made = _result.get("made")
+        jobs: List[Tuple[str, np.ndarray, float]] = []
+        if request.get("per_layer"):
+            if not isinstance(made, audio_compose.Canvas):
+                return {"ok": False, "error": "this recipe returns no canvas: it has no layers to write"}
+            paths = [lay.path for lay in made.all_layers()]
+            for layer in paths:
+                mute = [p for p in paths if p != layer and not layer.startswith(p + "/") and not p.startswith(layer + "/")]
+                y = made.render(mute=mute)
+                jobs.append((f"{stem}.{layer.replace('/', '-')}", y if dry else _as_mixed(y), float(made.sr)))
+        elif dry and isinstance(made, audio_compose.Canvas):
+            jobs.append((stem, made.render(), float(made.sr)))
+        else:   # as it is heard
+            jobs.append((stem, heard, float(heard_sr)))
+    finally:
+        audio_compose.DRY[0] = False
+    files = []
+    for name, y, rate in jobs:
+        if _silent(y):
+            continue
+        path = os.path.join(out_dir, name + (".dry" if dry else "") + ".wav")
+        soundfile.write(path, np.clip(y, -1.0, 1.0), int(round(rate)), subtype="FLOAT")
+        files.append(path)
+    if not files:
+        return {"ok": False, "error": "nothing to write: every result was silent"}
+    return {"ok": True, "files": files}
 
 
 _pending: Dict[str, Any] = {}  # what the last listen made, until commit writes it
@@ -549,6 +1235,124 @@ def _text(path: str) -> Optional[str]:
         return None
 
 
+SILENT_DB = -70.0   # a render whose peak stays under this is silent: refused
+
+
+def _silent(y: np.ndarray) -> bool:
+    return not len(y) or not np.all(np.isfinite(y)) or float(np.max(np.abs(y))) < 10.0 ** (SILENT_DB / 20.0)
+
+
+def timings_line(timings: Dict[str, float]) -> str:
+    """"Times: check 4.1 s, option 1 3.0 s, ..." for the answer."""
+    return "Times: " + ", ".join(f"{k} {v:.1f} s" for k, v in timings.items())
+
+
+def _failed_options(failed: List[Tuple[Optional[int], str]], stage: str) -> Dict[str, Any]:
+    """Every option that failed or was silent, in one refusal: one resend fixes them all."""
+    if len(failed) == 1:
+        return {"ok": False, "line": failed[0][0], "stage": stage, "error": failed[0][1]}
+    listed = "; ".join(f"{i}) " + (f"line {line}: " if line else "") + what for i, (line, what) in enumerate(failed, 1))
+    return {"ok": False, "line": None, "stage": "options",
+            "error": f"{len(failed)} options fail, every one rendered: {listed}"}
+
+
+def _quick_listen(request: Dict[str, Any], x: np.ndarray, sr: float, started: float, timings: Dict[str, float],
+                  checked: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The listen test with listen 0 (the default): only what the model can still fix. Option 1 and
+    every other option of the batch (each its plan) rendered once, as a run renders them, and kept for
+    commit (Max plays exactly these); a plan that fails or is silent is refused ({"ok": False}), with
+    the times each step took. Nothing is measured or described: after OK the recipe is final for this
+    prompt, so measures could only become words."""
+    failed: List[Tuple[Optional[int], str]] = []   # (line, what): every option that fails, said together
+    # options_elsewhere: the runner renders options 2 .. on its helper workers at the same time (runner
+    # _listen_at_once): here only the test sound and option 1
+    batch = 1 if request.get("options_elsewhere") else int(request.get("batch_options") or 0)
+
+    def named(k: int, plan: Any) -> str:
+        return f"option {k}" + (f" (plan {plan!r})" if plan else "")
+
+    t = time.perf_counter()
+    y = None
+    try:
+        y, out_sr, warnings, millis = _process(request, x, sr)
+    except ProcessError as exc:
+        failed.append((exc.line, f"{named(1, _last_values.get('plan'))} fails: {exc}"))
+    timings["option 1"] = time.perf_counter() - t
+    if y is None:   # the other options still run: what fails in them comes back in this same answer
+        for k in range(2, batch + 1):
+            option = {**request, "option": k, "options": batch, "variety": float(request.get("batch_variety", 1.0)),
+                      "base": _base(request), "variation": _base(request) + k - 1}
+            try:
+                yk = _process(option, x, sr)[0]
+                if _silent(yk):
+                    failed.append((None, f"{named(k, _last_values.get('plan'))} is silent on the real sound: nothing "
+                                         "placed is heard. Fix what makes it silent"))
+            except ProcessError as exc:
+                failed.append((exc.line, f"{named(k, _last_values.get('plan'))} fails: {exc}"))
+        return _failed_options(failed, "listen")
+    manifest, taken = dict(_made), roles_taken(_made)
+    plan_now = (manifest.get("values") or _last_values).get("plan")
+    if _silent(y):
+        failed.append((None, f"{named(1, plan_now)} is silent on the real sound: nothing placed is heard. "
+                             "Fix what makes it silent"))
+    _pending.update(y=y, sr=out_sr, warnings=warnings, ms=millis, manifest=manifest, materials=taken,
+                    file=request["file"], code=_text(request["file"]))
+    ran = _ran(y, out_sr, warnings, millis, manifest)
+    if checked:
+        ran["checked"] = checked
+    try:   # which files the roles took: the answer says what the sound is made of
+        mod = sys.modules.get("audio_compose")
+        said = mod.selection_line() if mod is not None and hasattr(mod, "selection_line") else ""
+        if said:
+            ran["selection_line"] = said
+    except Exception:  # noqa: BLE001 — words only
+        pass
+    variety = float(request.get("batch_variety", 1.0))
+    plans_named = [plan_now]
+    if batch >= 2:
+        base = _base(request)
+        made: List[Dict[str, Any]] = []
+        for k in range(2, batch + 1):
+            t = time.perf_counter()
+            option = {**request, "option": k, "options": batch, "variety": variety, "base": base, "variation": base + k - 1}
+            try:
+                yk, srk, said, ms_k = _process(option, x, sr, reference=(y, out_sr))
+            except ProcessError as exc:
+                failed.append((exc.line, f"{named(k, _last_values.get('plan'))} fails: {exc}"))
+                continue
+            plan_k = _last_values.get("plan")
+            if _silent(yk):
+                failed.append((None, f"{named(k, plan_k)} is silent on the real sound: nothing placed is heard. "
+                                     "Fix what makes it silent"))
+                continue
+            made.append({"y": yk, "sr": srk, "warnings": said, "ms": ms_k, "manifest": dict(_made),
+                         "materials": roles_taken(_made)})
+            plans_named.append(plan_k)
+            timings[f"option {k}"] = time.perf_counter() - t
+        _pending.update(options=made, variety=variety)
+    if failed:
+        _pending.clear()
+        return _failed_options(failed, "options")
+    timings["all"] = time.perf_counter() - started
+    rendered = (", ".join(f"{k} {p}" for k, p in enumerate(plans_named, 1)) if any(plans_named)
+                else f"{len(plans_named)} option" + ("s" if len(plans_named) > 1 else ""))
+    ran["text"] = (f"Rendered on the real sound, every option once (Max plays these): {rendered}. "
+                   f"Not measured (listen 0): the user listens. {timings_line(timings)}.")
+    ran.update(features={}, similarity=None, before={"features": {}, "similarity": None}, changes=[], qualities=[],
+               quick=True, timings={k: round(v, 2) for k, v in timings.items()})
+    return _with_option_notes(ran)
+
+
+def _with_option_notes(ran: Dict[str, Any]) -> Dict[str, Any]:
+    """The answer with the notes of options 2 .. (those the batch rendered here, kept for commit) after option
+    1's: a note of one option is as much the recipe's as option 1's (each takes other material)."""
+    notes = [f"option {k}: {w}" for k, made in enumerate(_pending.get("options") or [], 2)
+             for w in made.get("warnings") or []]
+    if notes:
+        ran["warnings"] = list(ran.get("warnings") or []) + notes
+    return ran
+
+
 def listen(request: Dict[str, Any]) -> Dict[str, Any]:
     """The listen test: the file's process on the real source, kept here (the target is not
     touched, Max hears nothing), described and compared with the source. commit puts what it
@@ -556,18 +1360,30 @@ def listen(request: Dict[str, Any]) -> Dict[str, Any]:
     from bach_mcp.audio_processing import analysis
     _pending.clear()
     started = time.perf_counter()
+    full = bool(request.get("full_listen"))
+    timings: Dict[str, float] = {}
     checked = None
     if request.get("check"):   # the test sound first, here: the instance's databases, no second process
         set_scope(request)
         try:
-            checked = check(request["file"], request.get("spec") or {}, request.get("materials"), request.get("seed"))
+            # every plan on the test sound too, unless the runner's helpers render each plan on the real sound
+            # at the same time (options_elsewhere): a recipe that composes from the database renders its whole
+            # length on the test sound as well (2026-12-05: 7 runs, 135 s, one after another, before option 1)
+            checked = check(request["file"], request.get("spec") or {}, request.get("materials"), request.get("seed"),
+                            plans=not request.get("options_elsewhere"))
         except ProcessError as exc:
             return {"ok": False, "error": str(exc), "line": exc.line, "stage": "check"}
+        timings["check"] = time.perf_counter() - started
     x, sr = _source(request["source"], request["target"])
     if len(x) == 0 and not uses_corpus(request["file"]):
         return {"ok": True, "skipped": f"no sound in {request['source']} yet",
                 **({"checked": checked} if checked else {})}
-    y, out_sr, warnings, millis = _process(request, x, sr)
+    if not full:
+        return _quick_listen(request, x, sr, started, timings, checked)
+    from bach_mcp.audio_processing import effect_audit
+    with effect_audit.recording(request["file"]) as recorded:   # every effect the file calls, with its line
+        y, out_sr, warnings, millis = _process(request, x, sr)
+    sites = list(recorded.sites)
     manifest, taken = dict(_made), roles_taken(_made)
     _pending.update(y=y, sr=out_sr, warnings=warnings, ms=millis, manifest=manifest, materials=taken,
                     file=request["file"], code=_text(request["file"]))
@@ -593,7 +1409,8 @@ def listen(request: Dict[str, Any]) -> Dict[str, Any]:
         ran["layers_line"] = f"Layers: not measured (the measure failed: {_why(exc)})."
     # The code ran: from here on a failure is the measures', said as not measured, never a refusal.
     found = None
-    if request.get("check_materials", True):
+    plans = request["plans"] if "plans" in request else _recipe_json(request["file"]).get("plans")
+    if request.get("check_materials", True) and not plans:   # with plans the options differ by construction
         try:
             found = material_check(request, x, sr, y, out_sr, manifest, used=taken)
         except Exception as exc:  # noqa: BLE001
@@ -604,13 +1421,43 @@ def listen(request: Dict[str, Any]) -> Dict[str, Any]:
         ran["materials_check"] = {k: v for k, v in found.items() if k != "made"}
         if found.get("made") and same_variety:   # options 2 .. of the batch, made already: commit writes them as they are
             _pending.update(options=found["made"], variety=1.0)
-    if not (found and "error" in found and "option" in found):   # an option that fails: its own line says so
+    table = None
+    if plans and request.get("check_options", True):   # every plan's option rendered and measured side by side
         try:
-            said = options_check(request, x, sr, y, (found or {}).get("made") if same_variety else None, out_sr)
+            table = plans_check(request, x, sr, y, out_sr, manifest, started)
+        except Exception as exc:  # noqa: BLE001
+            table = {"line": f"Options: not measured (the measure failed: {_why(exc)})."}
+        if table and table.get("failed"):   # a plan that fails is fixed before OK: after it nothing can change
+            return {"ok": False, "stage": "options", "error": table.get("error") or table["line"].splitlines()[-1]}
+        if table:
+            ran["options_table"] = table["line"]
+            if table.get("made"):   # options 2 .. of the batch, made already: commit writes them as they are
+                _pending.update(options=table["made"], variety=variety)
+    if not (found and "error" in found and "option" in found) and not (table and table.get("failed")):
+        made_options = (found or {}).get("made") if same_variety else None
+        if table and table.get("made"):
+            made_options = table["made"]
+        try:
+            said = options_check(request, x, sr, y, made_options, out_sr)
         except Exception as exc:  # noqa: BLE001
             said = f"Options: not measured (the measure failed: {_why(exc)})."
         if said:
             ran["options_check"] = said
+    if sites and request.get("audit_effects", True):
+        try:   # each effect switched off once; half of the time left at most, the quality ends keep the rest
+            left = started + LISTEN_BUDGET_SECONDS - time.perf_counter()
+
+            def without(key: str):
+                with effect_audit.switched_off(request["file"], key):
+                    off, off_sr, _, _ = _process(request, x, sr)
+                return off, off_sr
+            said = effect_audit.audit(request["file"], sites, without, y, out_sr,
+                                      deadline=time.perf_counter() + max(0.0, left / 2.0),
+                                      per_render=millis / 1000.0 + MEASURE_SECONDS)
+        except Exception as exc:  # noqa: BLE001
+            said = f"Effects: not measured (the measure failed: {_why(exc)})."
+        if said:
+            ran["effects_line"] = said
     ends: List[str] = []
     if request.get("qualities"):
         try:
@@ -632,10 +1479,10 @@ def listen(request: Dict[str, Any]) -> Dict[str, Any]:
         changes = analysis.compare(before["features"], after["features"]) if before["features"] else []
     except Exception as exc:  # noqa: BLE001
         why = _why(exc)
-        return {**ran, "text": f"RESULT (not yet in Max): not described, the analysis failed ({why}); "
+        return {**_with_option_notes(ran), "text": f"RESULT (not yet in Max): not described, the analysis failed ({why}); "
                                "the code itself ran", "features": {}, "similarity": None,
                 "before": {"features": {}, "similarity": None}, "changes": [], "qualities": ends}
-    return {**ran, "text": after["text"], "features": after["features"], "similarity": after["similarity"],
+    return {**_with_option_notes(ran), "text": after["text"], "features": after["features"], "similarity": after["similarity"],
             "before": {"features": before["features"], "similarity": before["similarity"]}, "changes": changes,
             "qualities": ends}
 
@@ -688,7 +1535,7 @@ def material_check(request: Dict[str, Any], x: np.ndarray, sr: float, y: np.ndar
     for k in range(2, min(options, size) + 1):
         option = {**request, "option": k, "options": size, "variety": 1.0, "base": base, "variation": base + k - 1}
         try:
-            yk, srk, said, millis = _process(option, x, sr)
+            yk, srk, said, millis = _process(option, x, sr, reference=(y, out_sr))
         except ProcessError as exc:
             found = {"option": k, "options": size, "error": str(exc)}
             return {**found, "line": material_line(found)}
@@ -697,6 +1544,40 @@ def material_check(request: Dict[str, Any], x: np.ndarray, sr: float, y: np.ndar
         kept.append({"y": yk, "sr": srk, "warnings": said, "ms": millis, "manifest": dict(_made), "materials": roles})
     found = apart_of(made, corpus)
     return {**found, "line": material_line(found), **({"made": kept} if batch >= 2 else {})}
+
+
+OPTIONS_SHARE = 0.5   # with plans, the listen test renders the other options within this share of its budget
+
+
+def plans_check(request: Dict[str, Any], x: np.ndarray, sr: float, y: np.ndarray, out_sr: float,
+                manifest: Dict[str, Any], started: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """With plans: options 2 .. of the batch (request["batch_options"]), each its own plan, rendered as a
+    run renders them (y is option 1) and measured side by side (options_table). "made" keeps them for
+    commit, so Max gets exactly these; those past the time (OPTIONS_SHARE of the listen budget) are
+    left to the run. "failed": an option whose code fails (its row says so). None: a run of one."""
+    batch = int(request.get("batch_options") or 0)
+    if batch < 2:
+        return None
+    from bach_mcp.audio_processing import options_table
+    base = _base(request)
+    variety = float(request.get("batch_variety", 1.0))
+    deadline = (started if started is not None else time.perf_counter()) + LISTEN_BUDGET_SECONDS * OPTIONS_SHARE
+    rows = [(1, (manifest.get("values") or _last_values).get("plan"), options_table.measure(y, out_sr))]
+    made: List[Dict[str, Any]] = []
+    for k in range(2, batch + 1):
+        if time.perf_counter() > deadline:
+            return {"made": made, "line": options_table.line(rows, skipped=batch - k + 1)}
+        option = {**request, "option": k, "options": batch, "variety": variety, "base": base, "variation": base + k - 1}
+        try:
+            yk, srk, said, millis = _process(option, x, sr, reference=(y, out_sr))
+        except ProcessError as exc:
+            plan_k = _last_values.get("plan")
+            return {"made": made, "failed": True, "line": options_table.line(rows),
+                    "error": f"option {k}" + (f" (plan {plan_k!r})" if plan_k else "") + f" fails: {exc}"}
+        made.append({"y": yk, "sr": srk, "warnings": said, "ms": millis, "manifest": dict(_made),
+                     "materials": roles_taken(_made)})
+        rows.append((k, _last_values.get("plan"), options_table.measure(yk, srk)))
+    return {"made": made, "line": options_table.line(rows)}
 
 
 def options_line(first: np.ndarray, second: np.ndarray, variation: int, apart: Optional[float] = None) -> str:
@@ -736,16 +1617,16 @@ def options_check(request: Dict[str, Any], x: np.ndarray, sr: float, y: np.ndarr
     base = _base(request)
     if made:   # the material check's option 2, rendered at the batch's variety (listen passes it only then)
         second, sr2 = made[0]["y"], made[0]["sr"]
-        return options_line(y, second, base + 1, clap_apart(_clap_space(), (y, rate or sr), (second, sr2)))
+        return options_line(y, second, base + 1)
     variety = float(request.get("batch_variety", 1.0))
     option = {**request, "option": 2, "options": batch, "variety": variety, "base": base, "variation": base + 1}
     try:
-        second, sr2, said, millis = _process(option, x, sr)
+        second, sr2, said, millis = _process(option, x, sr, reference=(y, rate or sr))
     except ProcessError as exc:
         return f'Options: option 2 (p["variation"] = {base + 1}) fails: {exc}.'
     _pending.update(options=[{"y": second, "sr": sr2, "warnings": said, "ms": millis, "manifest": dict(_made),
                               "materials": roles_taken(_made)}], variety=variety)
-    return options_line(y, second, base + 1, clap_apart(_clap_space(), (y, rate or sr), (second, sr2)))
+    return options_line(y, second, base + 1)
 
 
 def apart_of(made: List[Tuple[np.ndarray, float, Dict[str, List[int]]]], corpus: Any) -> Dict[str, Any]:
@@ -859,17 +1740,16 @@ MEASURE_SECONDS = 0.5           # what measuring one end takes, before one has b
 def quality_ends(request: Dict[str, Any], x: np.ndarray, sr: float, most: int = 8, started: Optional[float] = None,
                  done: Optional[Tuple[np.ndarray, float, float]] = None) -> List[str]:
     """Each quality (request["qualities"], at most `most`) rendered at 0 and at 1, the others where
-    they start: one line each (ends_line), with where in time the ends differ and how far apart they
-    sound (CLAP, when the database has it); measured light (analysis.features(light=True)).
+    they start: one line each (ends_line), with where in time the ends differ (no CLAP: the measures say
+    whether the quality does something); measured light (analysis.features(light=True)).
     The ends are all overhead (nothing of them reaches the target), so they keep to a budget: a
     quality's ends are rendered only while the listen test, begun at `started` (time.perf_counter),
     is expected to stay within LISTEN_BUDGET_SECONDS; the qualities left are named in a last line.
     done: (y, its rate, ms) of the listen's own render: an end at exactly its parameters is that
     render, not rendered again."""
-    from bach_mcp.audio_processing import analysis, space
+    from bach_mcp.audio_processing import analysis, recipe_spec
     qualities, spec = request["qualities"], request.get("spec") or {}
     models = request.get("models") or {}
-    corpus = _clap_space()
     deadline = (time.perf_counter() if started is None else started) + LISTEN_BUDGET_SECONDS
     own = parameters(spec, request.get("values"))
     per_end = (float(done[2]) / 1000.0 if done else 0.0) + MEASURE_SECONDS
@@ -878,9 +1758,9 @@ def quality_ends(request: Dict[str, Any], x: np.ndarray, sr: float, most: int = 
         if time.perf_counter() + 2 * per_end > deadline:
             left.append(name)
             continue
-        found, motions, sounds = [], [], []
+        found, motions = [], []
         for end in (0.0, 1.0):
-            values = {**(request.get("values") or {}), **space.values_at(qualities, spec, {name: end})}
+            values = {**(request.get("values") or {}), **recipe_spec.values_at(qualities, spec, {name: end})}
             began = time.perf_counter()
             if done is not None and parameters(spec, values) == own:   # where the listen test rendered already
                 y, out_sr = done[0], done[1]
@@ -892,11 +1772,9 @@ def quality_ends(request: Dict[str, Any], x: np.ndarray, sr: float, most: int = 
                     break
             found.append(analysis.features(y, out_sr, light=True))
             motions.append(analysis.motion(y, out_sr, _pitch_steps(y, out_sr, models)))
-            sounds.append((y, out_sr))
             per_end = max(per_end, time.perf_counter() - began)
         if len(found) == 2:
-            out.append(ends_line(name, qualities[name], *found, over_time=analysis.differ_over_time(*motions),
-                                 apart=clap_apart(corpus, *sounds)))
+            out.append(ends_line(name, qualities[name], *found, over_time=analysis.differ_over_time(*motions)))
     if left:
         out.append(f"not measured, for time (the listen test keeps to {LISTEN_BUDGET_SECONDS:.0f} s; one end takes "
                    f"about {per_end:.1f} s): {', '.join(left)}")
@@ -924,7 +1802,7 @@ def commit(request: Dict[str, Any]) -> Dict[str, Any]:
     for k, m in enumerate(made, 1):
         answer = _ran(m["y"], m["sr"], m["warnings"], m["ms"], m["manifest"])
         answer.update(member=k, materials=m.get("materials") or roles_used(m["manifest"]),
-                      files=list(m["manifest"].get("files") or []))
+                      files=list(m["manifest"].get("files") or []), in_use=in_use(m["manifest"]))
         members.append(answer)
     _pending.clear()
     return {"ok": True, "members": members}
@@ -1172,9 +2050,10 @@ def test_sound(sr: float = TEST_SR, millis: int = TEST_MS) -> np.ndarray:
 
 
 def check(path: str, spec: Dict[str, Any], materials: Optional[Dict[str, Any]] = None,
-          seed: Optional[int] = None) -> Dict[str, Any]:
-    """The file on the test sound at its declared values and at both ends of every slider.
-    materials: the recipe's material roles (None: its .json's); seed: its own (None: its .json's)."""
+          seed: Optional[int] = None, plans: bool = True) -> Dict[str, Any]:
+    """The file on the test sound at its declared values, at both ends of every slider and (plans) as every
+    plan. materials: the recipe's material roles (None: its .json's); seed: its own (None: its .json's).
+    plans False: the plans are rendered on the real sound right after (the quick listen), not here."""
     set_materials({"file": path, **({"materials": materials} if materials is not None else {})})
     set_seed({"file": path, **({"seed": seed} if seed is not None else {})})
     set_batch({"options": 1})   # a single run, whatever option the last run of this worker was
@@ -1190,18 +2069,31 @@ def check(path: str, spec: Dict[str, Any], materials: Optional[Dict[str, Any]] =
     else:
         for name, (low, high) in sliders.items():
             runs += [(f"with {name} = {low}", {name: low}), (f"with {name} = {high}", {name: high})]
+    plan = (spec or {}).get("plan")
+    if plans and isinstance(plan, dict) and plan.get("type") == "menu":   # every plan made once: each is its own code
+        runs += [(f"as the plan {n!r}", {"plan": n}) for n in plan.get("options") or [] if n != plan.get("value")]
     first: Dict[str, Any] = {}
     warnings: List[str] = []
+    failed: List[Tuple[Optional[int], str]] = []   # every run that fails, said together: one resend fixes them
+    seen: Set[Tuple[Optional[int], str]] = set()
     for when, values in runs:
         start = time.perf_counter()
         try:
             y, sr, said = output(call(fn, path, x.copy(), TEST_SR, parameters(spec, values)), TEST_SR)
         except ProcessError as exc:
-            raise ProcessError(f"{exc} — {when}", exc.line) from None
+            if (exc.line, str(exc)) not in seen:   # one mistake met at several values: said once
+                seen.add((exc.line, str(exc)))
+                failed.append((exc.line, f"{exc} — {when}"))
+            continue
         millis = (time.perf_counter() - start) * 1000.0
         if not first:
             first = {"ms": round(millis), "frames": int(y.shape[0]), "channels": int(y.shape[1]), "sr": sr}
         warnings += [f"{w} ({when})" for w in said if f"{w} ({when})" not in warnings]
+    if len(failed) == 1:
+        raise ProcessError(failed[0][1], failed[0][0])
+    if failed:
+        raise ProcessError(f"{len(failed)} runs fail, every one tried: " + "; ".join(
+            f"{i}) " + (f"line {line}: " if line else "") + what for i, (line, what) in enumerate(failed, 1)), None)
     return {"ok": True, "runs": len(runs), "warnings": warnings, **first}
 
 
@@ -1226,6 +2118,8 @@ def forget(request: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _failure(exc: BaseException) -> Dict[str, Any]:
+    if isinstance(exc, KeyboardInterrupt) and _memory["over"]:
+        exc = _too_much_memory(exc, "")
     if isinstance(exc, ProcessError):
         return {"ok": False, "error": str(exc), "line": exc.line}
     return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
@@ -1250,6 +2144,7 @@ def main(argv: List[str]) -> int:
         except BaseException as exc:  # noqa: BLE001
             _answer(out, _failure(exc))
         return 0
+    start_memory_watch()
     for text in sys.stdin:
         if not text.strip():
             continue
@@ -1257,10 +2152,13 @@ def main(argv: List[str]) -> int:
             request = json.loads(text)
             kind = next(iter(request))
             _answer(out, {"run": run, "load": load_file, "describe": describe, "listen": listen, "commit": commit,
-                         "candidates": candidates, "forget": forget, "references": references}[kind](request[kind]))
+                         "candidates": candidates, "forget": forget, "references": references,
+                         "solo": solo, "export": export, "explore": explore, "place": place, "pool_clear": pool_clear,
+                         "member_fingerprint": member_fingerprint, "share_out": share_out}[kind](request[kind]))
         except BaseException as exc:  # noqa: BLE001 — answer, keep serving
-            if isinstance(exc, KeyboardInterrupt):
+            if isinstance(exc, KeyboardInterrupt) and not _memory["over"]:
                 raise
+            _memory["running"] = False
             _answer(out, _failure(exc))
     return 0
 

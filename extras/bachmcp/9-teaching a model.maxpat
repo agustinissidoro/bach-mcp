@@ -74,7 +74,7 @@
                     "numinlets": 1,
                     "numoutlets": 0,
                     "patching_rect": [ 919.0, 346.5, 903.0, 154.0 ],
-                    "text": "You can create your own profiles or modify the existing ones to include your own skills. You can pass a profile using @profile to a bachmcp.server (it becomes global) or to single instances of bachmcp.algorithm, bachmcp.score or bachmcp.algorithm~.\n\nTwo more important things about profiles and skills.\n\n1) In the same object, profiles and skills add up: if you use a profile and also pass skills, both are used. For example, \"@profile minimal-algorithmic-composer @skills my-noteheads\", where my-noteheads is a skill file of your own in /skills.\n\n2) An instance's own choice replaces the global one: it does not add to it. If bachmcp.server uses \"@profile minimal-algorithmic-composer\" and a bachmcp.algorithm~ sets \"@profile minimal-electronic-composer\" (which, by the way, is the case by default), that bachmcp.algorithm~ reads only its own choice. An instance set to global (@profile global @skills global, both by default) reads the server's choice."
+                    "text": "You can create your own profiles or modify the existing ones to include your own skills. You can pass a profile using @profile to a bachmcp.server (it becomes global) or to single instances of bachmcp.algorithm, bachmcp.score or bachmcp.algorithm~.\n\nTwo more important things about profiles and skills.\n\n1) In the same object, profiles and skills add up: if you use a profile and also pass skills, both are used. For example, \"@profile minimal-algorithmic-composer @skills my-noteheads\", where my-noteheads is a skill file of your own in /context/skills.\n\n2) An instance's own choice replaces the global one: it does not add to it. If bachmcp.server uses \"@profile minimal-algorithmic-composer\" and a bachmcp.algorithm~ sets \"@profile minimal-electronic-composer\" (which, by the way, is the case by default), that bachmcp.algorithm~ reads only its own choice. An instance set to global (@profile global @skills global, both by default) reads the server's choice."
                 }
             },
             {
@@ -85,7 +85,7 @@
                     "numinlets": 1,
                     "numoutlets": 0,
                     "patching_rect": [ 917.0, 42.0, 767.0, 47.0 ],
-                    "text": "But there's also one cooler thing: profiles. Profiles are just a collection of skills for easy prototyping and experimenting. Profiles are also saved in your playground in /skills/profiles. By default, two profiles are created with your playground: minimal-algorithmic-composer and minimal-electronic-composer."
+                    "text": "But there's also one cooler thing: profiles. Profiles are just a collection of skills for easy prototyping and experimenting. Profiles are also saved in your playground in /context/profiles. By default, two profiles are created with your playground: minimal-algorithmic-composer and minimal-electronic-composer."
                 }
             },
             {
@@ -160,7 +160,7 @@
                     "numinlets": 1,
                     "numoutlets": 0,
                     "patching_rect": [ 15.0, 912.5, 858.0, 127.0 ],
-                    "text": "bachmcp manages skills in a specific way. Not every skill is passed with every prompt. To be as concise as possible and take as little of the context window as possible, bachmcp compiles the skills you chose into one file, and then each object keeps only the parts marked for its type (see markers). The compiled file is written in your playground: skills/.compiled.md, or skills/.compiled/<instance>.md for an object with its own choice, with an estimate of its tokens at the top. Open it to see what the model reads. This not only means that skills in bachmcp are dynamic, but that they are a crucial part of the creative process: everyone using the software might want something slightly different out of the models.\n\nYou can create your own skill files and test them. This is quite easy: save the file in your playground's /skills folder, then pass its name (without .md and without a path) with the @skills attribute. If you set it in bachmcp.server, those skills will be used as default for every object. If you set it in a single instance of bachmcp.algorithm, bachmcp.score or bachmcp.algorithm~, it will only affect that instance's prompts."
+                    "text": "bachmcp manages skills in a specific way. Not every skill is passed with every prompt. To be as concise as possible and take as little of the context window as possible, bachmcp compiles the skills you chose into one file, and then each object keeps only the parts marked for its type (see markers). The compiled file is written in your playground: skills/.compiled.md, or skills/.compiled/<instance>.md for an object with its own choice, with an estimate of its tokens at the top. Open it to see what the model reads. This not only means that skills in bachmcp are dynamic, but that they are a crucial part of the creative process: everyone using the software might want something slightly different out of the models.\n\nYou can create your own skill files and test them. This is quite easy: save the file in your playground's /context/skills folder, then pass its name (without .md and without a path) with the @skills attribute. If you set it in bachmcp.server, those skills will be used as default for every object. If you set it in a single instance of bachmcp.algorithm, bachmcp.score or bachmcp.algorithm~, it will only affect that instance's prompts."
                 }
             },
             {
@@ -171,7 +171,7 @@
                     "numinlets": 1,
                     "numoutlets": 0,
                     "patching_rect": [ 15.0, 749.5, 858.0, 60.0 ],
-                    "text": "Skill files live in your playground in /skills. By default, there are 2 core skill files, one for symbolic algorithmic composition (core-algorithmic) and another one for electronic composition (core-electronic), since they require quite different tasks. They are copied from the base files of the package when the playground is set (a bachmcp.server does it when it starts), and only if they are missing: your edits are never overwritten. You can edit them. If you mess something up, delete them and the next time the playground is set they will be copied again."
+                    "text": "Skill files live in your playground in /context/skills. By default, there are 2 core skill files, one for symbolic algorithmic composition (core-algorithmic) and another one for electronic composition (core-electronic), since they require quite different tasks. They are copied from the base files of the package when the playground is set (a bachmcp.server does it when it starts), and only if they are missing: your edits are never overwritten. You can edit them. If you mess something up, delete them and the next time the playground is set they will be copied again."
                 }
             },
             {

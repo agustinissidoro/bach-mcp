@@ -744,7 +744,7 @@
                                     "numinlets": 1,
                                     "numoutlets": 0,
                                     "patching_rect": [ 9.0, 255.0, 621.0, 36.0 ],
-                                    "text": "Instrument docs: py/bach_mcp/prompt/docs/<family>/<instrument>.md. A new instrument is a new file that starts with its names, then its facts (see docs/README.md there):"
+                                    "text": "Instrument docs: <playground>/context/docs/instruments/<family>/<instrument>.md (copied from py/bach_mcp/prompt/docs). A new instrument is a new file that starts with its names, then its facts (see docs/README.md there):"
                                 }
                             },
                             {

@@ -20,10 +20,10 @@ be read as that command.
 Into the hub:
 
     set_playground <path>                     the folder for everything the model makes
-    set_profile [<name>]                      the skill's profile: skills/profiles/<name>.json
-                                              (no name: none)
-    set_skills [<name> ...]                   skills added after the profile's: skills/<name>.md
-                                              (none: none). Each builds skills/.compiled.md
+    set_profile [<name>]                      the skill's profile: context/profiles/<name>.json, its
+                                              skills and the doc folders it reads (no name: none)
+    set_skills [<name> ...]                   skills added after the profile's: context/skills/<name>.md
+                                              (none: none). Each builds context/.compiled.md
                                               (prompt/skills.py) and answers `server skills ...`
     get_skills                                build it again from the files and answer the same
     <name> set_profile [<name>]               the same for one instance: it reads only what it
@@ -56,9 +56,9 @@ buffer prompt gets a REFERENCES block (each reference in a few lines, from its a
 
 A buffer instance (offline audio in Python) is run by its own runner in Max ([bachmcp.python] with
 audio_processing/max_runner.py), the only one that renders; the hub renders nothing. Its prompts
-carry the instance's settings as that runner wrote them (recipes/.settings/<name>.json) and its
+carry the instance's settings as that runner publishes them (shared memory) and its
 sound described by the hub. send_buffer_process asks that runner for its listen test through files
-in recipes/.history (the runner looks for the request itself; nothing goes through the patch), then:
+in the scratch folder (the runner looks for the request itself; nothing goes through the patch), then:
 
     <name> load_buffer_process <name>.json    to Max: the file passed and is saved; the patch loads
                                               and runs it, and that run starts from the listened sound
@@ -161,7 +161,8 @@ from ..audio_processing.runner import ProcessRunner, sound_models
 from ..audio_processing.settings import read_memories, read_settings
 from ..bridge.protocol import Word, line, words
 from ..prompt.skill import with_built_in, with_verbosity
-from ..prompt.skills import SkillError, build, estimate_tokens, remove_compiled
+from ..prompt.docs import DocLibrary
+from ..prompt.skills import DOCS, SkillError, build, estimate_tokens, remove_compiled
 from ..tools.playground import prepare
 from ..tools.buffer_process_tools import serve_runner
 from ..tools.session import BUFFER_REFERENCE, READ_ONLY, RECEIVER, TYPES, NoTarget, Target, direct, serve_instances, serve_targets
@@ -209,8 +210,8 @@ class Hub:
         self.profile = ""  # the shared choice of skills
         self.skills: List[str] = []
         self.own: Dict[str, Tuple[str, List[str]]] = {}  # an instance's own choice: (profile, skills)
-        self._built: Dict[str, Tuple[str, List[str], int]] = {}  # "" (shared) or an instance -> the last
-                                                                 # skill built: (text, files, tokens)
+        self._built: Dict[str, Tuple[str, List[str], int, Optional[List[str]]]] = {}  # "" (shared) or an
+        # instance -> the last skill built: (text, files, tokens, the profile's doc folders or None: no profile)
         self._began_with: Dict[str, Selection] = {}  # what each conversation in memory began with
         self.instances: Dict[str, str] = {}
         self.active = ""
@@ -229,6 +230,7 @@ class Hub:
         self._worker = threading.Thread(target=self._work, name="bach-hub", daemon=True)
         self._worker.start()
         audio = getattr(getattr(status, "config", None), "audio", None)
+        self._plugin_scan = getattr(audio, "plugin_scan", "once") if audio else "off"   # no config (a test): never
         # Only to describe a buffer instance's sound for its prompts: Max's runner renders, and holds the settings
         self.processes = ProcessRunner(self._send, lambda: self.playground, analysis=audio.sound_analysis if audio else False,
                                        models=sound_models(audio) if audio else {}, owner=False)
@@ -394,6 +396,12 @@ class Hub:
             self.playground = root
             names = list(self.instances)
         self._send("set_playground", root, to_max=echo)
+        if moved:   # the user's plugins: scanned once per installation (or at each start, [audio] plugin_scan)
+            try:
+                from bach_mcp.audio_processing import plugins
+                plugins.startup(root, self._plugin_scan)
+            except Exception as exc:  # noqa: BLE001 — never a failed start for the plugins
+                self._warn(f"plugins: {type(exc).__name__}: {exc}")
         if moved:
             self._histories(names)
             if self.profile or self.skills:
@@ -453,7 +461,7 @@ class Hub:
         """<server|name> skills <files> / ... skills length <tokens>: what new conversations read."""
         with self._lock:
             whose = self._selection(name)[0]
-            _, files, tokens = self._built.get(whose, ("", [], 0))
+            _, files, tokens, _ = self._built.get(whose, ("", [], 0, None))
         head = name or "server"
         self._send(head, "skills", *files)
         self._send(head, "skills", "length", tokens)
@@ -466,7 +474,7 @@ class Hub:
         with self._lock:
             playground = self.playground
             whose, profile, skills = self._selection(name)
-            last = self._built.get(whose, ("", [], 0))[0]
+            last = self._built.get(whose, ("", [], 0, None))[0]
         if not playground or not (profile or skills):
             return ""
         try:
@@ -480,8 +488,24 @@ class Hub:
                 self._warn(f"skills{' of ' + whose if whose else ''}: {warning}")
         text = with_built_in(with_verbosity(compiled.text, self.verbose), self.verbose)
         with self._lock:
-            self._built[whose] = (text, [file for file, _ in compiled.used], compiled.tokens)
+            self._built[whose] = (text, [file for file, _ in compiled.used], compiled.tokens, compiled.docs)
         return text
+
+    def _choose_docs(self, conversation: Any, name: str) -> None:
+        """The docs the conversation reads: with a profile, the folders of context/docs it names
+        (none named: none); without one, the package's docs, for the modes that write notes
+        (prompt/docs.py). [chat] docs = false: none, whatever was chosen."""
+        if getattr(conversation, "docs", None) is None:
+            return
+        with self._lock:
+            playground = self.playground
+            whose, profile, _ = self._selection(name)
+            built = self._built.get(whose)
+        folders = built[3] if built and profile else None
+        if folders is None:
+            return  # the package's docs, gated by mode
+        conversation.docs = DocLibrary(os.path.join(playground, DOCS), folders) if folders and playground else None
+        conversation.docs_by_profile = True
 
     def _skill_changed(self, name: str) -> bool:
         """Before a prompt: if what the instance reads changed since its conversation began, the
@@ -635,6 +659,8 @@ class Hub:
 
     def _prompt(self, name: str, text: str, echo: bool) -> None:
         self._report(name, "received")
+        if not echo:  # sent from Max: the chat shows the instance it went to
+            self._follow(name)
         if not text:
             self._send(name, "error", "the prompt is empty")
             self._report(name, "error", "the prompt is empty")
@@ -654,6 +680,15 @@ class Hub:
             self._report(name, "queued", ahead)
         with self._wake:
             self._wake.notify()
+
+    def _follow(self, name: str) -> None:
+        """Make an instance prompted from Max the active one, telling Max and the pages. One not in
+        the map, or only read, is left to the prompt's refusal."""
+        with self._lock:
+            switch = name != self.active and self.instances.get(name) not in (None, *READ_ONLY)
+        if switch:
+            self._set_active(name, "", echo=True)
+            self._write_references()
 
     def _stop(self, name: str) -> None:
         with self._lock:
@@ -768,6 +803,8 @@ class Hub:
                 self._send(name, "done", 0, 0)
                 self._report(name, "error", f"{type(exc).__name__}: {exc}")
             finally:
+                if self.processes.end_prompt(name):   # the recipe sent during the answer: its panel now, not before
+                    self.bridge.send(line(name, "load_buffer_process", f"{name}.json"))
                 with self._lock:
                     self._answering = ""
                     self._turn = None
@@ -822,7 +859,7 @@ class Hub:
                     tokens += (event.get("usage") or {}).get("completion_tokens", 0)
                     context = context_tokens(event.get("usage") or {}) or context
                 elif kind == "docs":
-                    self._send(name, "note", f"instrument docs: {', '.join(event['added'])}", web_only=True)
+                    self._send(name, "note", f"docs: {', '.join(event['added'])}", web_only=True)
                 elif kind == "retry":
                     self._send(name, "note", event["reason"], web_only=True)
                 elif kind == "error":
@@ -858,7 +895,7 @@ class Hub:
     # ── Conversations, kept in the playground ──────────────────────────── #
 
     def _with_sound(self, name: str, target: Target, text: str) -> str:
-        """A buffer instance's prompt, with its settings (as its runner in Max wrote them) and its
+        """A buffer instance's prompt, with its settings (as its runner in Max holds them) and its
         sound described after it (runner.prompt_analysis); the conversation's file keeps the prompt
         as typed."""
         if target.type != "buffer":
@@ -869,7 +906,7 @@ class Hub:
             self.processes.set_source(name, memories["source"])
         if memories.get("target"):
             self.processes.set_target(name, memories["target"])
-        settings = read_settings(self.playground, name).prompt_block()
+        settings = read_settings(self.playground, name).prompt_block(text, self.playground)
         if settings:
             text = f"{text}\n\n{settings}"
         self._stage(name, "analysing")
@@ -919,6 +956,7 @@ class Hub:
             skill = self._build_skill(target.name, warn=False)
             if skill:
                 conversation.skill = skill  # read by instance_skill at each request (engine, headless)
+            self._choose_docs(conversation, target.name)
             self._began_with[target.name] = self._selection(target.name)
             saved = self._saved(target.name)
             conversation.history = [{k: v for k, v in m.items() if k not in ("prompt", "session")} for m in saved]

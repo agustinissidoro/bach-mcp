@@ -1787,8 +1787,8 @@ class MirrorDatabase:
     def __init__(self, path: str, settings: Optional[Dict[str, Any]] = None) -> None:
         self.path = os.path.abspath(path)
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        self.db = sqlite3.connect(self.path)
-        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db = sqlite3.connect(self.path, timeout=30)
+        self.db.execute("PRAGMA journal_mode=DELETE")   # one file: no -wal, no -shm
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -1844,7 +1844,7 @@ class MirrorDatabase:
     def close(self) -> None:
         if self.db is not None:
             try:
-                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self.db.commit()
             finally:
                 self.db.close()
                 self.db = None
@@ -1932,7 +1932,7 @@ class MirrorDatabase:
             report["changed" if row is not None else "analysed"] += 1
         report["warnings"] = list(dict.fromkeys(warn))
         self.warnings = report["warnings"]
-        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.db.commit()
         return report
 
     def _disk(self, path: str) -> Tuple[int, float]:

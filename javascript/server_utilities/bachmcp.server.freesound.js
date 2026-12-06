@@ -3,11 +3,13 @@ bachmcp.server.freesound.js
 ---------------------------
 Node for Max ([node.script]): Freesound (https://freesound.org/docs/api/) without the Python hub.
 It searches, keeps what it found in a small store, fetches previews into a cache and, when a
-result is written to a file, the originals of the sounds it used. What it fetches is analysed by [bachmcp.database] into
-<playground>/databases/freesound.db, which recipes read as audio_corpus.freesound().
+result is written to a file, the originals of the sounds it used. It never writes the analysis:
+<playground>/databases/freesound.db is Python's alone (the freesound tool's preview analyses what the
+recipe may use, with the core of bachmcp.database.mxo; recipes read it as audio_corpus.freesound()).
+Previews fetched here are for listening; this script only reads freesound.db, so as never to remove
+a preview analysed there (Python's own cache keeps those).
 
-    <playground>/databases/freesound.db      the analysis (bachmcp.database writes it, from the
-                                             `database ...` messages this script sends out)
+    <playground>/databases/freesound.db      the analysis: Python writes it, this script only reads it
     <playground>/freesound/search.db         what was found: name, tags, license, author,
                                              Freesound's descriptors, CLAP vector (laion_clap)
     <playground>/freesound/previews/<id>.mp3 the previews, a cache: the least used go first
@@ -33,13 +35,14 @@ Messages in:
                                       sounds like that one, or near that CLAP vector
                                       (LAION 630k-audioset-fusion: not our own CLAP models)
     info <id>                         one sound (from the store when it is there)
-    preview <id ...>                  the previews into the cache, then analysed
+    preview <id ...>                  the previews into the cache (for listening: not analysed)
     original <id ...>                 the originals into freesound/ (needs the login); the runner's
                                       write fetches them itself (freesound.py), the same files
-    forget <id ...>                   out of the store, the cache and the analysis (originals stay)
+    forget <id ...>                   out of the store and the cache (originals stay); one analysed
+                                      into freesound.db is refused (Python's)
     reverbness <false | true | any>   the default of @reverbness (false)
     license <cc0 by nc sampling+ | all>  the default of @license (cc0 by)
-    clear_cache                       every preview out of the cache and the analysis
+    clear_cache                       every preview out of the cache but those analysed in freesound.db
     cache_size <MB>                   the cache's limit (500 by default)
     login                             opens Freesound's authorization page (and sends its url)
     code <code or the whole url>      finishes the login with what that page shows
@@ -53,10 +56,6 @@ Out of the outlet:
     preview <id> <path>               in the cache
     original <id> <path>              in freesound/
     forgotten <id>
-    database build <file> @path <db>  for [bachmcp.database]: the first sound (a new freesound.db)
-    database add <file>               the next ones
-    database remove <file ...>        left the cache
-    database read <db>                at playground, when freesound.db is there
     login <url>                       open it, then send code <...>
     logged_in <username>
     usage <dictionary>                {minute: {num, limit}, day: {num, limit}} as Freesound says
@@ -107,7 +106,6 @@ const state = {
     cacheMB: 500,
     reverbness: "false",  // @reverbness when a search does not say
     licenses: ["cc0", "by"],
-    buildSent: false,     // `database build` already asked for: the next ones are `add`
     login: null,          // { verifier, state } between login and code
 };
 
@@ -197,7 +195,8 @@ async function setPlayground(...words) {
     for (const dir of [p.previews, path.dirname(p.analysis)]) fs.mkdirSync(dir, { recursive: true });
     state.store = new DatabaseSync(p.store);
     state.store.exec(`
-        PRAGMA journal_mode=WAL;
+        PRAGMA busy_timeout=10000;
+        PRAGMA journal_mode=DELETE;
         CREATE TABLE IF NOT EXISTS sounds(
             id INTEGER PRIMARY KEY, name TEXT, tags TEXT, description TEXT, license TEXT, username TEXT,
             duration REAL, samplerate REAL, channels INTEGER, type TEXT, filesize INTEGER, url TEXT,
@@ -205,9 +204,7 @@ async function setPlayground(...words) {
             preview_path TEXT, used TEXT, original_path TEXT);
         CREATE TABLE IF NOT EXISTS requests(at REAL, kind TEXT);
     `);
-    state.buildSent = fs.existsSync(p.analysis);
     await out("playground", one(folder));
-    if (state.buildSent) await out("database", "read", one(p.analysis));
 }
 
 function now() {
@@ -414,13 +411,23 @@ async function info(id) {
 
 // ── Previews, the cache, the analysis ───────────────────────────────────── //
 
-async function analyse(file) {
-    const p = places();
-    if (!state.buildSent) {
-        state.buildSent = true;
-        return out("database", "build", one(file), "@path", one(p.analysis));
+// The files freesound.db holds (Python analysed them): read only, never written here.
+function analysed() {
+    const file = places().analysis;
+    if (!fs.existsSync(file)) return new Set();
+    let db;
+    try {
+        db = new DatabaseSync(file, { readOnly: true });
+        return new Set(db.prepare("SELECT path FROM files").all().map(r => r.path));
+    } catch (e) {
+        return null;   // not readable now: nothing is removed
+    } finally {
+        if (db) db.close();
     }
-    return out("database", "add", one(file));
+}
+
+function removable(file, held) {
+    return held !== null && !held.has(file);
 }
 
 async function preview(...args) {
@@ -430,11 +437,9 @@ async function preview(...args) {
             const r = await fetchSound(id);
             if (!r.preview_url) throw new Error(`${id} has no preview`);
             const file = path.join(p.previews, `${id}.mp3`);
-            const fresh = !fs.existsSync(file);
-            if (fresh) fs.writeFileSync(file, await request(r.preview_url, { kind: "file", raw: true }));
+            if (!fs.existsSync(file)) fs.writeFileSync(file, await request(r.preview_url, { kind: "file", raw: true }));
             state.store.prepare("UPDATE sounds SET preview_path = ?, used = ? WHERE id = ?").run(file, now(), id);
             await out("preview", id, one(file));
-            if (fresh) await analyse(file);
         }
         await trimCache(ids(args));
     } catch (e) { await fail(e); }
@@ -446,29 +451,30 @@ function cacheFiles() {
         .map(r => ({ ...r, size: fs.statSync(r.preview_path).size }));
 }
 
-// The least used previews out until the cache is under its size (the ones just asked for stay).
+// The least used previews out until the cache is under its size (the ones just asked for stay, and
+// those freesound.db holds: Python's cache removes them, with their analysis).
 async function trimCache(keep = []) {
-    let files = cacheFiles();
+    const files = cacheFiles();
+    const held = analysed();
     let total = files.reduce((n, f) => n + f.size, 0);
-    const gone = [];
     for (const f of files) {
         if (total <= state.cacheMB * 1e6) break;
-        if (keep.includes(f.id)) continue;
+        if (keep.includes(f.id) || !removable(f.preview_path, held)) continue;
         fs.rmSync(f.preview_path, { force: true });
         state.store.prepare("UPDATE sounds SET preview_path = '' WHERE id = ?").run(f.id);
         total -= f.size;
-        gone.push(f.preview_path);
     }
-    if (gone.length) await out("database", "remove", ...gone.map(one));
 }
 
 async function clearCache() {
     try {
         places();
-        const files = cacheFiles();
-        for (const f of files) fs.rmSync(f.preview_path, { force: true });
-        state.store.exec("UPDATE sounds SET preview_path = ''");
-        if (files.length) await out("database", "remove", ...files.map(f => one(f.preview_path)));
+        const held = analysed();
+        const files = cacheFiles().filter(f => removable(f.preview_path, held));
+        for (const f of files) {
+            fs.rmSync(f.preview_path, { force: true });
+            state.store.prepare("UPDATE sounds SET preview_path = '' WHERE id = ?").run(f.id);
+        }
         await out("cleared", files.length);
     } catch (e) { await fail(e); }
 }
@@ -479,11 +485,12 @@ async function forget(...args) {
         for (const id of ids(args)) {
             const r = row(id);
             if (!r) continue;
-            if (r.preview_path && fs.existsSync(r.preview_path)) {
-                fs.rmSync(r.preview_path, { force: true });
-                await out("database", "remove", one(r.preview_path));
+            const held = analysed();
+            if (held === null || (r.preview_path && held.has(r.preview_path))) {
+                await out("error", `forget ${id}: analysed into freesound.db (the recipe may use it): not removed`);
+                continue;
             }
-            if (r.original_path) await out("database", "remove", one(r.original_path));   // the file itself stays
+            if (r.preview_path && fs.existsSync(r.preview_path)) fs.rmSync(r.preview_path, { force: true });
             state.store.prepare("DELETE FROM sounds WHERE id = ?").run(id);
             await out("forgotten", id);
         }

@@ -25,7 +25,7 @@ reasoning = "off"         # "off" or "on". Off: Qwen with reasoning on spends mi
 skill_file = ""           # system prompt. Empty = the built-in skill (py/bach_mcp/prompt/BACH_SKILL.md)
 max_tool_rounds = 8       # rounds of tool calls in one answer (pitch tools, then the score), then one more reply
                           # to answer. A round is one reply of the model with all the calls it makes at once
-docs = true               # add the instrument docs (py/bach_mcp/prompt/docs) to each message that names an instrument
+docs = true               # add the docs (<playground>/context/docs, the folders the profile names) to each message that names one
 open_browser = false      # open the chat page when the model is ready
 
 [claude]
@@ -65,6 +65,10 @@ clap_model = "laion-clap-freesound"   # CLAP: how close a sound is to the words 
 pitch_model = "penn"              # PENN: the pitch of a sound in midicents, and how much of it is pitched
 sound_analysis = true       # add a description of the source (levels, spectrum, a text spectrogram,
                             # labels) to each prompt of a buffer instance, and of the result to send_buffer_process
+plugin_scan = "start"       # your AU/VST3 plugins (buffer setting allow_vst 1): "once" = scanned and tested at the
+                            # first start (once per installation), "start" = looked at again at every start (only
+                            # new or changed plugins are probed), "off" = never. By hand: python py/main.py plugins
+                            # (--force: all again). Each plugin: its own file in <playground>/plugins ("use": false turns it off)
 # Freesound's key and client id (https://freesound.org/apiv2/apply) go in bachmcp.local.toml, next to
 # this file and not in git, under [audio]:
 #   freesound_api_key = "..."       the "Client secret/Api key"

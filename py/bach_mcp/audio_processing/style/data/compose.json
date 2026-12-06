@@ -1,0 +1,9 @@
+{
+ "_about": "Sound-design requests for `bench compose`: `text` is what the sound is (CLAP words), `treatment` names a written profile of prompts.json (how it is treated). Written by Claude, 2026-12-02.",
+ "door-hall":     {"request": "a heavy door slammed far away in a big stone hall", "text": "a heavy door slam", "treatment": "hall"},
+ "glass-8bit":    {"request": "glass breaking, crushed 8-bit", "text": "glass breaking", "treatment": "eightbit"},
+ "voice-phone":   {"request": "a voice on a phone call", "text": "a voice speaking", "treatment": "phone"},
+ "metal-water":   {"request": "a metal hit, underwater and muffled", "text": "a metal hit", "treatment": "underwater"},
+ "steps-tight":   {"request": "footsteps, tight, dry and close", "text": "footsteps", "treatment": "tight"},
+ "drums-slammed": {"request": "a drum hit on a slammed, saturated bus", "text": "a drum hit", "treatment": "slammed"}
+}

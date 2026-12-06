@@ -19,7 +19,17 @@ find() speaks the query language of bachmcp.database (query.cpp), with words add
     level    "file", "section", "attack" (a whole attack: from a strong attack to the next), "layer"
              (the file taken apart into its content layers, each the whole length; the column "layer"
              names it), "event", "phase", "grid" (these three only in databases analysed with them),
-             or a list of them (default: all). A database offers the levels it has (Corpus.levels)
+             or a list of them (default: all). A database offers the levels it has (Corpus.levels).
+             A file the analysis never cut into sections (one character all through: most short
+             files) is its own section: "section" finds its file unit (its level says "file").
+             The instance's database_level (set_scope) keeps every search to its levels: none named,
+             those; several named, those among them; only others named, refused (CorpusError).
+    kind     "sound" (a sound, not music: the files the tagger hears as Music, loops, wavetables,
+             pads, riffs, ranked down by KIND_WEIGHT times that score), "music" (those ranked up), or
+             "any". Default: "sound" for a search by words or a sound at the attack (or event) level
+             only, a hit that happens once; "any" otherwise. A search without words or a sound
+             ranks nothing: there a kind given keeps only (music) or leaves out (sound) the files
+             the tagger hears as Music at KIND_MUSIC or more.
     where    {key: condition}, all must hold: a number or a text (equal), [min, max] (None: no bound),
              ["a", "b"] (one of these texts), {"min": .., "max": ..}. Keys: any descriptor,
              start_ms, end_ms, duration_ms, level, parent, file, id, "path" (the file's path
@@ -37,8 +47,8 @@ find() speaks the query language of bachmcp.database (query.cpp), with words add
     fields   descriptors to bring along ("all": every one); a unit always has id, file, path, name,
              level, parent, start_ms, end_ms, duration_ms, and the keys the query names
 
-Freesound: the sounds found there (bachmcp.server.freesound.js fetches their previews and originals, bachmcp.database
-analyses them into <playground>/databases/freesound.db) are one more database:
+Freesound: the sounds found there (the freesound tool's preview fetches them and analyses them, with the core of
+bachmcp.database.mxo, into <playground>/databases/freesound.db, which only Python writes) are one more database:
 
     fs = audio_corpus.freesound()                 # the same find(), on what was found on Freesound
     audio_corpus.freesound_info(unit)             # its id, name, author, license, url ({} for other sounds)
@@ -51,6 +61,7 @@ database's current core has none of the newer descriptors: `where` on them leave
 from __future__ import annotations
 
 import json
+import contextlib
 import os
 import re
 import sqlite3
@@ -113,7 +124,7 @@ class Unit:
     @property
     def key(self) -> Union[int, str]:
         """The unit across databases: its id in the instance's own database (corpus()), "<database>:<id>"
-        in any other ("freesound:12"): what pins, manifests and the space view name it by (unit(key))."""
+        in any other ("freesound:12"): what pins, manifests and the panel name it by (unit(key))."""
         return self.id if self.corpus.path == _primary_path() else f"{self.corpus.name}:{self.id}"
 
     def source(self) -> Dict[str, Any]:
@@ -140,7 +151,7 @@ class Unit:
             if int(rate) != int(sr) and len(x):
                 import soxr
                 x = soxr.resample(x, rate, sr, quality="HQ").astype(np.float32)
-            return np.ascontiguousarray(x, dtype=np.float32)
+            return _stereo(x)
         return read_span(self.path, self.start_ms - before_ms, self.end_ms + after_ms, sr)
 
     def sound(self, sr: float = 48000, before_ms: float = 0.0, after_ms: float = 0.0, raw: bool = False):
@@ -152,6 +163,7 @@ class Unit:
         if before_ms or after_ms:
             source["start_ms"], source["end_ms"] = max(0.0, self.start_ms - before_ms), self.end_ms + after_ms
         s = audio_compose.Sound(self.samples(sr, before_ms, after_ms), sr, [source])
+        s = _floored(s)
         if raw or before_ms or after_ms or (self.prepare is None and not self.preparation):
             return s
         if self.preparation is None:
@@ -173,6 +185,29 @@ class Unit:
         where = "" if self.corpus.path == _primary_path() else f" in {self.corpus.name}"
         extra += "" if self.distance is None else f" distance {self.distance:.3f}"
         return f"<{self.level} {self.id}{where} {self.name} {self.start_ms:.0f}-{self.end_ms:.0f} ms{extra}>"
+
+
+LOUDNESS_FLOOR = -30.0   # a sound read from the database quieter than this (LUFS) is brought up to it ...
+FLOOR_PEAK_DB = -1.0     # ... its peak never over this
+
+
+def _floored(s):
+    """The sound at LOUDNESS_FLOOR at least (a soft Freesound preview made louder at its source), by
+    one gain, its peak under FLOOR_PEAK_DB; louder sounds as they are. The gain is in its history."""
+    import audio_treat as at
+    import audio_compose
+    y = s.samples
+    if not len(y) or not np.any(y):
+        return s
+    have = at.loudness(y, s.sr)
+    peak = float(np.max(np.abs(y)))
+    if not np.isfinite(have) or have >= LOUDNESS_FLOOR or peak <= 0:
+        return s
+    gain = min(LOUDNESS_FLOOR - have, FLOOR_PEAK_DB - 20.0 * np.log10(peak))
+    if gain < 0.1:
+        return s
+    return audio_compose.Sound((y * 10.0 ** (gain / 20.0)).astype(np.float32), s.sr, s.sources,
+                               s.history + [{"op": "gain", "args": {"db": round(float(gain), 1), "why": "loudness floor"}}])
 
 
 _originals: Dict[str, str] = {}   # Freesound preview path -> its original (set_originals): read instead
@@ -425,6 +460,15 @@ def read_span(path: str, start_ms: float, end_ms: float, sr: float) -> np.ndarra
     if int(rate) != int(sr) and len(x):
         import soxr
         x = soxr.resample(x, rate, sr, quality="HQ").astype(np.float32)
+    return _stereo(x)
+
+
+def _stereo(x) -> np.ndarray:
+    """At most two channels: a file of more (5.1, ambisonic, a 6-mic recording) folded, its
+    even channels to the left, its odd ones to the right, at the level of one."""
+    x = np.asarray(x, dtype=np.float32)
+    if x.ndim == 2 and x.shape[1] > 2:
+        x = np.stack([x[:, 0::2].mean(axis=1), x[:, 1::2].mean(axis=1)], axis=1)
     return np.ascontiguousarray(x, dtype=np.float32)
 
 
@@ -478,6 +522,7 @@ class Corpus:
         self.__dict__.pop("_mfcc_size", None)
         self.__dict__.pop("_labels", None)
         self._tag_rows = None
+        self._uncut_rows: Optional[tuple] = None   # (file unit ids, file ids) of the files with no section (_uncut)
 
     def refresh(self) -> bool:
         """Read the database again if it was written since (new sounds analysed while the worker
@@ -569,6 +614,10 @@ class Corpus:
                 s, a = _inside(folder)
                 clauses.append(f"NOT {s}")
                 args += a
+        if _only["paths"] and (os.path.basename(self.path) != FREESOUND_DB or _only.get("everywhere")):   # use_only: never on Freesound's (a layer's: there too)
+            inside = [_under(p) if _only["recursive"] else _directly(p) for p in _only["paths"]]
+            clauses.append("(" + " OR ".join(sql for sql, _ in inside) + ")")
+            args += [a for _, a_ in inside for a in a_]
         use, exclude = self._listed()
         if use is not None:   # the instance's use list: only these units, files and folders
             units, files, paths = use
@@ -619,24 +668,30 @@ class Corpus:
             self._allowed = (key, np.array(ids, dtype=np.int64))
         return self._allowed[1]
 
-    def _where(self, level, where: Optional[Dict[str, Any]], by_file: bool = False) -> tuple:
+    def _where(self, level, where: Optional[Dict[str, Any]], by_file: bool = False, kind: Optional[str] = None) -> tuple:
         """The search's SQL (on u, f) and its arguments. by_file: the search names its files (by words):
-        SQLite then reads them by file, not every unit of the level."""
+        SQLite then reads them by file, not every unit of the level. kind ("sound", "music"): only for a
+        search that ranks nothing (find's kind)."""
         clauses, args = ["f.state = 'ok'"], []
         scope, scope_args = self._scope_sql()
         clauses += scope
         args += scope_args
-        if level:
-            levels = [level] if isinstance(level, str) else list(level)
-            # "event" where the database has whole attacks instead (core 0.8.0 on): its attacks, so that
-            # recipes written for events go on working
-            levels = ["attack" if l == "event" and "event" not in self.levels and "attack" in self.levels else l
-                      for l in levels]
-            bad = [l for l in levels if l not in self.levels]
-            if bad:
-                raise CorpusError(f"no level {', '.join(bad)} in {self.name} (it has {' '.join(self.levels)})")
-            clauses.append(f"{'+' if by_file else ''}u.level IN ({', '.join('?' * len(levels))})")
+        levels = self._asked(level)
+        if levels is not None and not levels:   # none of the levels database_level keeps is in this database
+            clauses.append("0")
+        elif levels is not None:
+            named = f"{'+' if by_file else ''}u.level IN ({', '.join('?' * len(levels))})"
+            if "section" in levels and "file" not in levels:   # a file never cut is its own section
+                named = (f"({named} OR (u.level = 'file' AND NOT EXISTS (SELECT 1 FROM units s "
+                         "WHERE s.file = u.file AND s.level = 'section')))")
+            clauses.append(named)
             args += levels
+        if kind in ("sound", "music") and "tags" in self.columns and self.labels().get("music"):
+            # a search that ranks nothing: the kind keeps or leaves out what the tagger hears as Music
+            clauses.append(f"{'NOT ' if kind == 'sound' else ''}EXISTS (SELECT 1 FROM units t, json_each(t.tags) j "
+                           "WHERE t.file = u.file AND t.level = 'file' AND t.tags IS NOT NULL AND "
+                           "json_extract(j.value, '$.label') = ? AND json_extract(j.value, '$.score') >= ?)")
+            args += [self.labels()["music"], KIND_MUSIC]
         where = dict(where or {})
         tag_min = float(where.pop("tag_min", TAG_MIN))
         for key, cond in where.items():
@@ -875,12 +930,85 @@ class Corpus:
         at = self._own_row.get(int(unit_id))
         return None if at is None else space[at[0]][2][at[1]].astype(np.float32)
 
-    def _levels_of(self, level) -> List[str]:
-        """The levels a search names (None: every one the database has), "event" read as "attack" as _where does."""
-        levels = list(self.levels) if not level else ([level] if isinstance(level, str) else list(level))
+    def _mapped(self, levels: Sequence[str]) -> List[str]:
+        """"event" read as "attack" where the database has whole attacks instead (core 0.8.0 on), so that
+        recipes written for events go on working."""
         return ["attack" if l == "event" and "event" not in self.levels and "attack" in self.levels else l for l in levels]
 
-    def _units_like(self, text, sound, level, terms: Sequence[str]) -> Optional[tuple]:
+    def kept_levels(self) -> Optional[List[str]]:
+        """The levels of this database the instance's database_level keeps (set_scope), None: every level.
+        Only on the databases of the instance's sources, not on another one read (a reference instance's)."""
+        use = _levels["use"]
+        if use is None or (_scope is not None and self.path not in _scope):
+            return None
+        return [l for l in dict.fromkeys(self._mapped(use)) if l in self.levels]
+
+    def _asked(self, level) -> Optional[List[str]]:
+        """The levels a search keeps to (None: every one, no clause): those it names ("event" as _mapped),
+        within database_level; none named, those database_level keeps. Raises CorpusError for a level this
+        database lacks, and when database_level keeps none of those named."""
+        kept = self.kept_levels()
+        if not level:
+            return kept
+        levels = self._mapped([level] if isinstance(level, str) else list(level))
+        bad = [l for l in levels if l not in self.levels]
+        if bad:
+            raise CorpusError(f"no level {', '.join(bad)} in {self.name} (it has {' '.join(self.levels)})")
+        if kept is None:
+            return levels
+        inside = [l for l in levels if l in kept]
+        if not inside:
+            raise CorpusError(f"level {' '.join(levels)}: the user keeps the material to the levels "
+                              f"{' '.join(_levels['use'])} (database_level): search those, or name no level")
+        return inside
+
+    def _levels_of(self, level) -> List[str]:
+        """The levels a search keeps to (_asked), as a list: every one the database has when nothing limits them."""
+        asked = self._asked(level)
+        return list(self.levels) if asked is None else asked
+
+    def _uncut(self) -> tuple:
+        """(file unit ids, file ids) of the files the analysis never cut into sections: each is its own section."""
+        if self._uncut_rows is None:
+            rows = self.db.execute("SELECT u.id, u.file FROM units u WHERE u.level = 'file' AND NOT EXISTS "
+                                   "(SELECT 1 FROM units s WHERE s.file = u.file AND s.level = 'section')").fetchall()
+            self._uncut_rows = (np.fromiter((r[0] for r in rows), dtype=np.int64, count=len(rows)),
+                                np.fromiter((r[1] for r in rows), dtype=np.int64, count=len(rows)))
+        return self._uncut_rows
+
+    def kind_of(self, kind: Optional[str], level=None) -> str:
+        """The kind a search asks for (find's kind): given, else "sound" when every level it names is a hit
+        that happens once (attack, event), else "any"."""
+        if kind is None:
+            try:
+                levels = self._levels_of(level) if level or self.kept_levels() is not None else []
+            except CorpusError:   # find says why
+                levels = []
+            return "sound" if levels and all(l in ("attack", "event") for l in levels) else "any"
+        kind = str(kind).strip().lower()
+        if kind not in KINDS:
+            raise CorpusError(f"kind {kind!r}: one of {', '.join(KINDS)}")
+        return kind
+
+    def kind_shift(self, file_ids: Sequence[int], kind: str) -> np.ndarray:
+        """What the kind adds to each file's match: -KIND_WEIGHT x the tagger's Music score for "sound",
+        + that for "music", nothing for "any" (or a database with no tagger)."""
+        music = self.labels().get("music") if kind in ("sound", "music") else None
+        if not music:
+            return np.zeros(len(file_ids), dtype=np.float32)
+        return (KIND_WEIGHT if kind == "music" else -KIND_WEIGHT) * self._label_scores(file_ids, [music])
+
+    def music_score(self, file_id: int) -> float:
+        """How much the tagger hears the file as Music (0..1; 0 with no tagger)."""
+        music = self.labels().get("music")
+        return float(self._label_scores([int(file_id)], [music])[0]) if music else 0.0
+
+    def top_labels(self, file_id: int, count: int = 2) -> List[tuple]:
+        """[(label, score), ...]: the tagger's best labels for a file (the units of every level share them)."""
+        row = self._tag_table().get(int(file_id), {})
+        return sorted(row.items(), key=lambda kv: -kv[1])[:count]
+
+    def _units_like(self, text, sound, level, terms: Sequence[str], kind: str = "any") -> Optional[tuple]:
         """(unit ids, scores), best first, of every unit of the levels asked for, each by its own CLAP
         embedding where it has one (_unit_space) and by its file's match where it has none (files, units
         too short, a level not embedded): the search by words or a sound at the units themselves, not only
@@ -895,15 +1023,15 @@ class Corpus:
         own = [l for l in levels if l in space]
         if not own:
             return None
-        files = dict(self.files_like(text, 1 << 30, sound=sound, avoid=terms))
+        files = dict(self.files_like(text, 1 << 30, sound=sound, avoid=terms, kind=kind))
         if not files:
             return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float32)
         file_ids = np.fromiter(files, dtype=np.int64, count=len(files))
         file_score = np.fromiter(files.values(), dtype=np.float32, count=len(files))
         order = np.argsort(file_ids)
         file_ids, file_score = file_ids[order], file_score[order]
-        # the files' own additions, by file: the tagger (boost and penalty)
-        extra = self.tag_boost(file_ids, text) - self.tag_penalty(file_ids, terms)
+        # the files' own additions, by file: the tagger (boost and penalty) and the kind
+        extra = self.tag_boost(file_ids, text) - self.tag_penalty(file_ids, terms) + self.kind_shift(file_ids, kind)
         words = self._words(text) if isinstance(text, str) else None
         negatives = [self._words(t) for t in terms]
         ids_out, scores_out = [], []
@@ -928,6 +1056,9 @@ class Corpus:
             scores_out.append(score)
         # the units with none of their own: their file's match
         rest_ids, rest_files = self._without_own(tuple(levels), space)
+        if "section" in levels and "file" not in levels:   # a file never cut is its own section
+            uncut_ids, uncut_files = self._uncut()
+            rest_ids, rest_files = np.concatenate([rest_ids, uncut_ids]), np.concatenate([rest_files, uncut_files])
         at = np.searchsorted(file_ids, rest_files)
         known = (at < len(file_ids)) & (file_ids[np.minimum(at, len(file_ids) - 1)] == rest_files)
         ids_out.append(rest_ids[known])
@@ -1002,20 +1133,26 @@ class Corpus:
         labels = self.term_labels(terms) if terms else []
         return NEGATIVE_TAG_WEIGHT * self._label_scores(file_ids, labels)
 
+    def _tag_table(self) -> Dict[int, Dict[str, float]]:
+        """{file id: {label: score}} of the tagger, read once (until the database is written)."""
+        if getattr(self, "_tag_rows", None) is None:
+            self._tag_rows = {}
+            if "tags" in self.columns:
+                for f, t in self.db.execute("SELECT file, tags FROM units WHERE level = 'file' AND tags IS NOT NULL"):
+                    try:
+                        self._tag_rows[int(f)] = {str(d["label"]): float(d["score"]) for d in json.loads(t)}
+                    except (ValueError, TypeError, KeyError):
+                        continue
+        return self._tag_rows
+
     def _label_scores(self, file_ids: Sequence[int], labels: Sequence[str]) -> np.ndarray:
         """Each file's highest tagger score among these labels (0 where it carries none of them)."""
         out = np.zeros(len(file_ids), dtype=np.float32)
         if not labels:
             return out
-        if getattr(self, "_tag_rows", None) is None:
-            self._tag_rows = {}
-            for f, t in self.db.execute("SELECT file, tags FROM units WHERE level = 'file' AND tags IS NOT NULL"):
-                try:
-                    self._tag_rows[int(f)] = {str(d["label"]): float(d["score"]) for d in json.loads(t)}
-                except (ValueError, TypeError, KeyError):
-                    continue
+        rows = self._tag_table()
         for i, f in enumerate(file_ids):
-            row = self._tag_rows.get(int(f), {})
+            row = rows.get(int(f), {})
             out[i] = max(row.get(l, 0.0) for l in labels)
         return out
 
@@ -1049,13 +1186,15 @@ class Corpus:
             return np.zeros(len(file_ids), dtype=np.float32)
         return TEXT_TAG_WEIGHT * self._label_scores(file_ids, self.text_labels(text))
 
-    def files_like(self, text, limit: int = 200, sound=None, avoid: Sequence[str] = (), scoped: bool = True) -> List[tuple]:
+    def files_like(self, text, limit: int = 200, sound=None, avoid: Sequence[str] = (), scoped: bool = True,
+                   kind: str = "any") -> List[tuple]:
         """[(file id, similarity), ...]: the files that sound most like the words (or like an embedding
         of a sound, or both: `sound`), best first. Both sides are centred (the files' mean embedding
         taken out of every file and sound, what any words share taken out of the words): otherwise the
         few files that are near every caption come first, whatever the words. Files whose embedding is
         another CLAP's (a database being reanalysed with a new one) are left out. scoped: only the files
-        the instance's scope leaves (its folders, its use and exclude lists), ranked among themselves."""
+        the instance's scope leaves (its folders, its use and exclude lists), ranked among themselves.
+        kind: "sound" or "music" moves the files the tagger hears as Music (kind_shift)."""
         given = [e for e in (None if text is None or isinstance(text, str) else text, sound) if e is not None]
         size = len(self.text_embedding(text)) if isinstance(text, str) else len(given[0]) if given else 0
         if not size:
@@ -1068,7 +1207,8 @@ class Corpus:
             a = np.asarray(e, dtype=np.float32) - mean
             query += a / max(float(np.linalg.norm(a)), 1e-12)
         query /= max(float(np.linalg.norm(query)), 1e-12)
-        sims = matrix @ query - self.penalty(matrix, avoid) - self.tag_penalty(ids, avoid) + self.tag_boost(ids, text)
+        sims = (matrix @ query - self.penalty(matrix, avoid) - self.tag_penalty(ids, avoid) + self.tag_boost(ids, text)
+                + self.kind_shift(ids, kind))
         allowed = self._allowed_files() if scoped else None
         if allowed is not None:
             sims = np.where(np.isin(ids, allowed), sims, -np.inf)
@@ -1078,10 +1218,12 @@ class Corpus:
     def find(self, text: Optional[str] = None, level=None, where: Optional[Dict[str, Any]] = None,
              near: Optional[Dict[str, Any]] = None, order: Optional[str] = None, limit: int = 20,
              fields: Union[str, Sequence[str], None] = None, text_files: int = 200, rng=None,
-             per_file: Optional[int] = None, like=None, sr: Optional[float] = None, avoid=None) -> List[Unit]:
+             per_file: Optional[int] = None, like=None, sr: Optional[float] = None, avoid=None,
+             kind: Optional[str] = None) -> List[Unit]:
         """Units by words (text), by a sound (like), by descriptors (where, near, order). avoid: what not to
         find, terms ("delay, music" or a list), with the instance's negative prompt (set_scope): a
         search by words or by a sound ranks away from them (files_like); other searches ignore them.
+        kind: "sound", "music" or "any" (kind_of: "sound" by default for hits searched by words).
         Every search looks at every unit that matches (near, random: the whole database, not a part)."""
         self.refresh()
         terms = negative() + _terms(avoid)
@@ -1090,9 +1232,11 @@ class Corpus:
         similarity: Dict[int, float] = {}
         sound = self.sound_embedding(like, sr) if like is not None else None
         words = text if text is not None and (not isinstance(text, str) or text) else None
-        if (words is not None or sound is not None) and not near and not order and limit > 0:
+        ranks = words is not None or sound is not None
+        kind = self.kind_of(kind, level) if ranks else (self.kind_of(kind) if kind is not None else "any")
+        if ranks and not near and not order and limit > 0:
             # by the units' own embeddings where the database has them: every unit of the levels asked for
-            ranked = self._units_like(words, sound, level, terms)
+            ranked = self._units_like(words, sound, level, terms, kind)
             if ranked is not None:
                 clause, args = self._where(level, where, by_file=True)
                 named = [k for k in (where or {}) if k in self.columns]
@@ -1102,12 +1246,12 @@ class Corpus:
                     u.similarity = score[u.id]
                 return units
         if words is not None or sound is not None:   # the best files among those the scope leaves
-            similarity = dict(self.files_like(words, text_files, sound=sound, avoid=terms))
+            similarity = dict(self.files_like(words, text_files, sound=sound, avoid=terms, kind=kind))
             if not similarity:
                 return []
         if limit <= 0:
             return []
-        clause, args = self._where(level, where, by_file=bool(similarity))
+        clause, args = self._where(level, where, by_file=bool(similarity), kind=None if ranks else kind)
         files_in = f" AND u.file IN ({', '.join(str(i) for i in similarity)})" if similarity else ""
         named = [k for k in (where or {}) if k in self.columns]
         base = f"FROM units u JOIN files f ON f.id = u.file WHERE {clause}{files_in}"
@@ -1307,6 +1451,145 @@ class Corpus:
             raise CorpusError(f"near: no descriptor {', '.join(unknown)} in this database")
         return by, target
 
+    # ── Paths ──────────────────────────────────────────────────────────── #
+    # A chain of real sounds from one character to another, each step a near neighbour of the last.
+    # The pool (the two ends' best matches and a random draw of the level) is a graph: each unit joined
+    # to its nearest; the path is the shortest way through it, each link costing its distance squared
+    # (many small steps beat a few long jumps, as a geodesic on the sounds' own surface, not the
+    # straight line through empty space between them). It is then walked at even distances, a unit
+    # nearest each point, no file more than per_file times.
+
+    PATH_NEIGHBOURS = (8, 14, 24, 40)   # tried in turn until the two ends are joined
+
+    def _path_ends(self, end, level, where, kind) -> List[Unit]:
+        if isinstance(end, Unit):
+            return [end]
+        if isinstance(end, str):
+            found = self.find(text=end, level=level, where=where, limit=60, per_file=2, kind=kind, fields=["mfcc_mean"])
+        else:
+            found = self.find(like=end, level=level, where=where, limit=60, per_file=2, kind=kind, fields=["mfcc_mean"])
+        if not found:
+            raise CorpusError(f"route: nothing found for {end if isinstance(end, str) else 'the sound'} "
+                              f"at level {level}{' with ' + str(where) if where else ''}")
+        return found
+
+    def _path_features(self, units: List[Unit], by: str) -> tuple:
+        """(units kept, their features: rows comparable by distance, each part's typical distance 1)."""
+        units = [u for u in units if u["mfcc_mean"] is not None]
+        if not units:
+            raise CorpusError("route: the units found have no timbre (mfcc_mean): reanalyse the database")
+        parts = []
+        if by in ("timbre", "both"):
+            t = np.stack([np.asarray(u["mfcc_mean"], dtype=np.float32)[1:13] for u in units])   # colour, not level
+            parts.append((t - t.mean(axis=0)) / (t.std(axis=0) + 1e-9))
+        if by in ("sound", "both"):
+            own = [self.own_vector(u.id) for u in units]
+            have = [v is not None for v in own]
+            if by == "sound" or sum(have) >= 0.5 * len(units):
+                units = [u for u, h in zip(units, have) if h]
+                parts = [p[np.array(have)] for p in parts]
+                parts.append(np.stack([v for v in own if v is not None]).astype(np.float32))
+            if not units:
+                raise CorpusError("route: by 'sound' needs the units' own CLAP (this level has none): by='timbre'")
+        scaled = []
+        rng = np.random.default_rng(0)
+        for p in parts:   # each part's typical distance made 1, so neither outweighs the other
+            i, j = rng.integers(len(p), size=(2, min(2000, len(p) * 4)))
+            typical = float(np.median(np.linalg.norm(p[i] - p[j], axis=1))) or 1.0
+            scaled.append(p / typical)
+        return units, np.concatenate(scaled, axis=1)
+
+    def route(self, start, end, steps: int = 8, level="event", where: Optional[Dict[str, Any]] = None,
+             by: str = "both", wander: float = 0.0, per_file: int = 1, pool: int = 2000, kind: Optional[str] = None,
+             rng=None) -> List[Unit]:
+        """steps units leading from start to end by small steps: start and end are words, a Sound, or a
+        unit. by: what "near" means: "timbre" (the colour heard), "sound" (the CLAP: what it is), "both"
+        (default). wander 0..1: another way each variation, less straight. per_file: at most so many
+        steps from one file. Each unit says its .step and .position (0..1 along the way); a list for
+        scatter(choose=<a curve>), a sequence of then(), mosaic's sources, morph's ends ..."""
+        from scipy.sparse import csr_matrix
+        from scipy.sparse.csgraph import dijkstra
+        import audio_core
+        rng = audio_core.chances(rng)
+        steps = max(2, int(steps))
+        if by not in ("timbre", "sound", "both"):
+            raise CorpusError('path: by "timbre", "sound" or "both"')
+        a_ends = self._path_ends(start, level, where, kind)
+        b_ends = self._path_ends(end, level, where, kind)
+        top = 5 if wander > 0 else 1
+        first = a_ends[int(rng.integers(min(top, len(a_ends))))]
+        last = next((u for u in b_ends[:top][::-1 if rng.integers(2) else 1] if u.id != first.id), None)
+        if last is None:
+            raise CorpusError("route: the start and the end are the same unit")
+        drawn = self.find(level=level, where=where, order="random", rng=rng, limit=int(pool), fields=["mfcc_mean"])
+        seen: Dict[int, Unit] = {}
+        for u in [first, last] + a_ends + b_ends + drawn:
+            seen.setdefault(u.id, u)
+        units, X = self._path_features(list(seen.values()), by)
+        ids = [u.id for u in units]
+        if first.id not in ids or last.id not in ids:
+            raise CorpusError("route: an end has no timbre or CLAP to measure; another end, or by='timbre'")
+        s, e = ids.index(first.id), ids.index(last.id)
+        n = len(units)
+        sq = (X * X).sum(axis=1)
+        D = np.sqrt(np.maximum(sq[:, None] + sq[None, :] - 2.0 * (X @ X.T), 0.0)).astype(np.float32)
+        np.fill_diagonal(D, np.inf)
+        noise = np.exp(float(wander) * rng.normal(size=(n, n))).astype(np.float32) if wander > 0 else None
+        if noise is not None:
+            noise = np.sqrt(noise * noise.T)   # symmetric
+        route = None
+        for k in self.PATH_NEIGHBOURS:
+            k = min(k, n - 1)
+            near = np.argpartition(D, k - 1, axis=1)[:, :k]
+            rows = np.repeat(np.arange(n), k)
+            cols = near.reshape(-1)
+            w = D[rows, cols] ** 2 * (noise[rows, cols] if noise is not None else 1.0)
+            G = csr_matrix((np.r_[w, w], (np.r_[rows, cols], np.r_[cols, rows])), shape=(n, n))
+            dist, pred = dijkstra(G, directed=False, indices=s, return_predecessors=True)
+            if np.isfinite(dist[e]):
+                route, node = [e], e
+                while node != s:
+                    node = int(pred[node])
+                    route.append(node)
+                route = route[::-1]
+                break
+        if route is None:
+            route = [s, e]   # not joined: the straight way
+        np.fill_diagonal(D, 0.0)
+        P = X[route]
+        legs = np.linalg.norm(np.diff(P, axis=0), axis=1)
+        arc = np.concatenate([[0.0], np.cumsum(legs)])
+        length = float(arc[-1]) or 1.0
+        used_files: Dict[int, int] = {}
+        taken: set = set()
+        out: List[Unit] = []
+        for i in range(steps):
+            if i == 0:
+                pick = s
+            elif i == steps - 1:
+                pick = e
+            else:
+                at = i / (steps - 1) * length
+                j = min(int(np.searchsorted(arc, at, side="right")) - 1, len(P) - 2)
+                f = (at - arc[j]) / (legs[j] or 1.0)
+                point = P[j] + (P[j + 1] - P[j]) * f
+                d = np.linalg.norm(X - point, axis=1)
+                d[[t for t in taken] + [e]] = np.inf
+                for c, u in enumerate(units):
+                    if used_files.get(u.file, 0) >= per_file:
+                        d[c] = np.inf
+                pick = int(np.argmin(d))
+                if not np.isfinite(d[pick]):
+                    continue
+            u = units[pick]
+            taken.add(pick)
+            used_files[u.file] = used_files.get(u.file, 0) + 1
+            u.step, u.position = len(out), round(i / (steps - 1), 4)
+            out.append(u)
+        for k, u in enumerate(out):
+            u.step = k
+        return out
+
     def close(self) -> None:
         self.db.close()
 
@@ -1315,7 +1598,33 @@ _open: Dict[str, Corpus] = {}
 _scope: Optional[Dict[str, Dict[str, List[str]]]] = None  # None: every database, all of it
 _playground = ""  # the instance's playground (the scope says it; else BACHMCP_PLAYGROUND): its databases/
 FREESOUND_DB = "freesound.db"   # in <playground>/databases/: never the default database
-_lists: Dict[str, list] = {"use": [], "exclude": []}   # the instance's material_use / material_exclude
+_lists: Dict[str, list] = {"use": [], "exclude": []}   # the instance's use_only units / material_exclude
+_place: List[Any] = []   # the instance's use: units and paths every run places (audio_compose.material)
+_mix: Dict[str, float] = {}   # the instance's database_mix: {database path: share (-1: none)}, in source order; {}: none
+_only: Dict[str, Any] = {"paths": [], "recursive": True}   # the instance's use_only (not on freesound.db)
+_only_layers: Dict[str, List[str]] = {}   # use_only_layer: {layer or role: files}, only those for its roles
+
+
+def only_for(layer: Optional[str], role: Optional[str] = None) -> Optional[List[str]]:
+    """The files chosen for a layer (or a role that feeds none) with use_only_layer, None when none were."""
+    for key in (layer, role):
+        if key and key in _only_layers:
+            return list(_only_layers[key])
+    return None
+
+
+@contextlib.contextmanager
+def only_paths(paths: Optional[List[str]]):
+    """Searches inside it take only these files (in every database, Freesound's too); None: no use_only
+    at all (the panel's browsing). The instance's own use_only comes back after."""
+    kept = dict(_only)
+    _only.update(paths=list(paths or []), recursive=True, everywhere=paths is not None)
+    try:
+        yield
+    finally:
+        _only.clear()
+        _only.update(kept)
+_levels: Dict[str, Any] = {"use": None}   # the instance's database_level: the levels material comes from (None: all)
 _primary: Dict[str, Any] = {}   # the path corpus() opens, found once per scope (_primary_path)
 _KEY = re.compile(r"^[^/:]+:\d+$")   # "freesound:12": a unit of another database
 _negative: List[str] = []   # the instance's negative prompt, its terms
@@ -1327,6 +1636,12 @@ TEXT_TAG_WEIGHT = 0.25      # score + this x the tagger's score of a label the s
 TEXT_LABEL_ALIASES = {"metal": ("Clang", "Ding"), "metallic": ("Clang", "Ding"), "steel": ("Clang", "Ding"),
                       "iron": ("Clang", "Ding"), "brass": ("Clang", "Gong"), "drops": ("Drip",), "dripping": ("Drip",),
                       "droplets": ("Drip", "Raindrop"), "wooden": ("Wood", "Wood block"), "knock": ("Knock",)}
+KINDS = ("sound", "music", "any")   # find's kind
+KIND_WEIGHT = 0.25          # kind "sound": score - this x the tagger's Music score ("music": +). Measured 2026-12-03 on
+                            # mydatabase.db, "a metal object struck" at the attack level: 0 put wavetables, chromatic
+                            # loops and pads first; 0.15-0.3 put metal hits, a rack ding and plates first, and left
+                            # "rain" and "a door slam" (no Music among their best) as they were
+KIND_MUSIC = 0.5            # a search that ranks nothing: a file is music when the tagger gives Music this much
 TAG_MIN = 0.4               # where {"tag": ...}: a file carries the label when the tagger gives it this much (where "tag_min")
 LABEL_ALIASES = {"delay": "Echo", "echoes": "Echo", "reverb": "Reverberation", "voice": "Speech", "voices": "Speech",
                  "talking": "Speech", "talk": "Speech", "drums": "Drum kit", "song": "Music", "songs": "Music",
@@ -1354,11 +1669,35 @@ def set_scope(scope: Optional[Dict[str, Any]]) -> None:
      "negative": "delay, music",  the negative prompt: searches by words rank away from its terms
      "use": [...], "exclude": [...],   the instance's lists of units (unit keys: 12, "freesound:12"),
                               files and folders (paths): only those / never those, in every database
+     "place": [...],          use: units, files and folders every run places (audio_compose.material)
+     "mix": [[source, share], ...],  database_mix: each database's share of a run's units, in source order
+                              (source "": bachmcp.toml's, "freesound", a path; share -1: none)
+     "only": [...], "only_recursive": bool,   use_only: only these files and folders (absolute paths),
+                              in every database but freesound.db; a folder's subfolders too when recursive
+     "levels": [...] or None,  database_level: the levels the material comes from (None: all), in the
+                              sources' databases (Corpus.kept_levels)
      "reference": [...]}      the style_reference: unit keys, paths, names (audio_style)"""
     global _scope, _playground
     _primary.clear()
     _lists["use"] = list((scope or {}).get("use") or [])
     _lists["exclude"] = list((scope or {}).get("exclude") or [])
+    _place[:] = list((scope or {}).get("place") or [])
+    _mix.clear()
+    for source, share in (scope or {}).get("mix") or []:
+        try:
+            path = freesound_path() if source == "freesound" else os.path.abspath(source) if source else database_path()
+        except CorpusError:
+            continue
+        _mix[path] = float(share)
+    if len(_mix) < 2 or not any(v >= 0 for v in _mix.values()):
+        _mix.clear()
+    _only["paths"] = [str(p) for p in (scope or {}).get("only") or []]
+    _only["recursive"] = bool((scope or {}).get("only_recursive", True))
+    _only["everywhere"] = False
+    _only_layers.clear()
+    _only_layers.update({str(k): [str(p) for p in v] for k, v in ((scope or {}).get("only_layers") or {}).items() if v})
+    levels = [str(l).strip().lower() for l in (scope or {}).get("levels") or []]
+    _levels["use"] = [l for l in dict.fromkeys(levels) if l in LEVELS] or None
     _negative[:] = _terms((scope or {}).get("negative"))
     reference = list((scope or {}).get("reference") or [])
     if reference or "audio_style" in sys.modules:
@@ -1404,6 +1743,12 @@ def _under(path: str, column: str = "f.path") -> Tuple[str, List[str]]:
         return f"({column}{LIKE} OR {column}{LIKE})", [_esc(p), _esc(p) + "/%"]
     p = _esc(p.strip("/"))
     return f"({column}{LIKE} OR {column}{LIKE})", ["%/" + p, "%/" + p + "/%"]
+
+
+def _directly(path: str, column: str = "f.path") -> Tuple[str, List[str]]:
+    """A file of use_only, or a folder's own files without its subfolders (use_only_recursive 0), as SQL."""
+    p = _esc(str(path).strip().rstrip("/"))
+    return (f"({column}{LIKE} OR ({column}{LIKE} AND {column} NOT{LIKE}))", [p, p + "/%", p + "/%/%"])
 
 
 def _inside(folder: str, column: str = "f.path") -> Tuple[str, List[str]]:
@@ -1472,7 +1817,7 @@ def freesound() -> "Corpus":
     """The sounds found on Freesound (previews and originals), as a database: the same find()."""
     path = freesound_path()
     if not os.path.isfile(path):
-        raise CorpusError("nothing from Freesound yet: search and preview first (bachmcp.server.freesound.js)")
+        raise CorpusError("nothing from Freesound yet: search and preview first (the freesound tool)")
     return corpus(path)
 
 
@@ -1709,9 +2054,11 @@ def find_all(sources: Sequence[Corpus], **query: Any) -> List[Unit]:
                 if u.corpus is not ref:
                     e = _vector_in(u, ref)   # its own embedding where it has one, else its file's
                     if e is not None and len(e) == len(words):
+                        kind = u.corpus.kind_of(query.get("kind"), query.get("level"))
                         u.similarity = float(e @ words - ref.penalty(e[None, :], terms)[0]
                                              - u.corpus.tag_penalty([u.file], terms)[0]
-                                             + u.corpus.tag_boost([u.file], text)[0])
+                                             + u.corpus.tag_boost([u.file], text)[0]
+                                             + u.corpus.kind_shift([u.file], kind)[0])
                     else:
                         u.similarity = None
             compared = True
@@ -1726,7 +2073,104 @@ def find_all(sources: Sequence[Corpus], **query: Any) -> List[Unit]:
         merged.sort(key=lambda u: (u.get(key) is None, flip * float(u.get(key) or 0.0)))
     elif compared:
         merged.sort(key=lambda u: np.inf if u.similarity is None else -u.similarity)
-    return merged[:int(query.get("limit") or 20)]
+    limit = int(query.get("limit") or 20)
+    return _with_mix(merged, limit) if mix() else _with_freesound(merged, limit)
+
+
+def place() -> List[Any]:
+    """The instance's use: unit keys and paths every run places (audio_compose.material)."""
+    return list(_place)
+
+
+SOUND_EXTENSIONS = (".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a", ".caf")
+
+
+def files_in(paths: Sequence[str]) -> List[str]:
+    """The sound files the paths name: a file itself, a folder every sound file under it (absolute)."""
+    out: List[str] = []
+    for p in paths:
+        p = os.path.abspath(os.path.expanduser(str(p)))
+        if os.path.isfile(p):
+            out.append(p)
+        elif os.path.isdir(p):
+            for root, _, names in os.walk(p):
+                out += [os.path.join(root, n) for n in sorted(names) if n.lower().endswith(SOUND_EXTENSIONS)]
+    return list(dict.fromkeys(out))
+
+
+def mix() -> Dict[str, float]:
+    """The instance's database_mix: {database path: its share of a run's units} for the databases that
+    have one (shares scaled to add up to 1 at most), {} when none is set. A database left out (-1)
+    takes what the others leave."""
+    shares = {p: v for p, v in _mix.items() if v >= 0}
+    total = sum(shares.values())
+    return {p: v / total for p, v in shares.items()} if total > 1 else shares
+
+
+def source_of(key: Any) -> str:
+    """The database path a unit key is in: 12 the instance's own, "freesound:12" freesound.db, "<name>:12"
+    the open database of that name ("" when not known)."""
+    if isinstance(key, str) and _KEY.match(key):
+        name = key.rpartition(":")[0]
+        if name == os.path.splitext(FREESOUND_DB)[0]:
+            return freesound_path()
+        for path in list(_mix) + list(_scope or {}) + list(_open):
+            if os.path.splitext(os.path.basename(path))[0] == name:
+                return path
+        return ""
+    try:
+        return _primary_path() or ""
+    except CorpusError:
+        return ""
+
+
+def _with_mix(merged: List[Unit], limit: int) -> List[Unit]:
+    """The merged list cut to limit with each database of the instance's database_mix holding its share
+    of any beginning of it (while it has units left; what it lacks goes to the others, in the merged
+    order). The run's own tally (audio_compose.material) keeps the shares of what is placed."""
+    shares = mix()
+    by: Dict[str, List[Unit]] = {}
+    for u in merged:
+        by.setdefault(u.corpus.path, []).append(u)
+    out: List[Unit] = []
+    taken: Dict[str, int] = {}
+    left = list(merged)
+    while len(out) < limit and left:
+        due = sorted(((shares[p] * (len(out) + 1) - taken.get(p, 0), p) for p in shares if by.get(p)), reverse=True)
+        path = due[0][1] if due and due[0][0] > 0 else None
+        if path is None:   # every share held: the next in the merged order, a free database's first
+            free = [u for u in left if u.corpus.path not in shares]
+            u = (free or left)[0]
+        else:
+            u = by[path][0]
+        by[u.corpus.path].remove(u)
+        left.remove(u)
+        out.append(u)
+        taken[u.corpus.path] = taken.get(u.corpus.path, 0) + 1
+    return out
+
+
+FREESOUND_SHARE = 0.5   # of a search over several databases, Freesound's part at least (when it found that many)
+
+
+def _with_freesound(merged: List[Unit], limit: int) -> List[Unit]:
+    """The merged list cut to limit, in its order, except that Freesound's units are never fewer than
+    FREESOUND_SHARE of any beginning of it (while it has any left): with Freesound on, a role uses its
+    sounds too, however the databases' similarities compare."""
+    fs = [u for u in merged if os.path.basename(u.corpus.path) == FREESOUND_DB]
+    if not fs or len(fs) == len(merged):
+        return merged[:limit]
+    rest = [u for u in merged if os.path.basename(u.corpus.path) != FREESOUND_DB]
+    out: List[Unit] = []
+    taken = 0   # Freesound's so far
+    while len(out) < limit and (fs or rest):
+        due = taken < int((len(out) + 1) * FREESOUND_SHARE)
+        if fs and (not rest or due or merged.index(fs[0]) < merged.index(rest[0])):
+            out.append(fs.pop(0))
+            taken += 1
+        else:
+            out.append(rest.pop(0))
+    return out
 
 
 def _q(name: str) -> str:
@@ -1745,4 +2189,4 @@ def apart(vectors: Sequence[np.ndarray]) -> float:
     return float((n * n - n - (sims.sum() - np.trace(sims))) / (n * n - n))
 
 
-__all__ = ["own_vectors", "negative", "NEGATIVE_WEIGHT", "NEGATIVE_TAG_WEIGHT", "LABEL_ALIASES", "corpus", "corpora", "unit", "find_all", "unit_vectors", "freesound", "freesound_info", "freesound_path", "FREESOUND_DB", "set_originals", "Corpus", "Unit", "CorpusError", "read_span", "database_path", "set_scope", "LEVELS", "apart", "split_layers", "layers_of", "LAYER_KINDS"]
+__all__ = ["own_vectors", "negative", "NEGATIVE_WEIGHT", "NEGATIVE_TAG_WEIGHT", "LABEL_ALIASES", "corpus", "corpora", "unit", "find_all", "FREESOUND_SHARE", "mix", "source_of", "place", "files_in", "unit_vectors", "freesound", "freesound_info", "freesound_path", "FREESOUND_DB", "set_originals", "Corpus", "Unit", "CorpusError", "read_span", "database_path", "set_scope", "LEVELS", "apart", "split_layers", "layers_of", "LAYER_KINDS"]

@@ -24,6 +24,9 @@ only what its type reads: a generator never reads how a transformer works. A
 chat in a mode with no instance (a /algo prefix) gets every type's part; without
 a mode, the whole file is used. The markers themselves never reach the model.
 
+The line <!-- library api --> (in the buffer skill) becomes the recipe library's exact calls and
+arguments, made from its code each time (with_library_api).
+
 A second pair says how much the model says after it sends an algorithm,
 chosen by [algo] verbose in bachmcp.toml (with_verbosity, applied first):
     <!-- verbose -->   what follows is kept when verbose = true
@@ -113,7 +116,19 @@ def skill_for(text: str, mode: Optional[str] = None, verbose: bool = True, insta
         pos = m.end()
     if (opened[-1] if opened else set(_TYPES)) & wanted:
         out.append(text[pos:])
-    return re.sub(r"\n{3,}", "\n\n", "".join(out)).strip() + "\n"
+    return with_library_api(re.sub(r"\n{3,}", "\n\n", "".join(out)).strip() + "\n")
+
+
+LIBRARY_API_MARKER = "<!-- library api -->"
+
+
+def with_library_api(text: str) -> str:
+    """The text with the line <!-- library api --> replaced by the recipe library's exact calls, made
+    from its code (tools/library_api.py): the buffer skill's sheet of names and arguments."""
+    if LIBRARY_API_MARKER not in text:
+        return text
+    from ..tools.library_api import expand
+    return expand(text)
 
 
 def closed(text: str) -> str:
@@ -167,4 +182,4 @@ def load_skill(mode: Optional[str] = None, raw: bool = False, path: str = SKILL_
 
 
 __all__ = ["SKILL_PATH", "GEN_SKILL_PATH", "BUFFER_SKILL_PATH", "QUANTIZER_SKILL_PATH", "MODE_TYPES", "read_skill", "with_verbosity",
-           "skill_for", "closed", "with_gen", "with_buffer", "with_built_in", "load_skill"]
+           "skill_for", "with_library_api", "closed", "with_gen", "with_buffer", "with_built_in", "load_skill"]

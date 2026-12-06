@@ -26,6 +26,10 @@ import numpy as np
 MOST_LAYERS = 12          # layers measured (the rest named)
 MATERIALS_PER_LAYER = 2   # units measured as found, per layer
 SILENT_DB = -60.0
+HIT_WORDS = ("hit", "hits", "strike", "struck", "stroke", "impact", "knock", "clang", "slam", "thud", "bang",
+             "crash", "blow", "attack", "onset", "tap", "smash", "punch")   # a layer whose words name a hit
+HIT_RISE_DB = 15.0   # its attack: the level rises this much ...
+HIT_RISE_MS = 25.0   # ... within this long, somewhere in the layer (from silence at its start counts)
 RISE = 0.1    # a layer said closer to a negative term when it rose this much over its material as found
 HIGH = 0.9    # or, with no material to compare, when it is this close
 
@@ -43,6 +47,35 @@ def _loudness(y: np.ndarray, sr: float) -> Optional[float]:
     if not y.size or float(np.max(np.abs(y))) <= 0:
         return None
     return float(at.loudness(y, sr))
+
+
+def names_hit(text: str) -> bool:
+    """Whether a layer's words name a hit (HIT_WORDS)."""
+    import re
+    return any(w in HIT_WORDS for w in re.findall(r"[a-z]+", (text or "").lower()))
+
+
+def attack_db(y: np.ndarray, sr: float) -> float:
+    """The steepest rise of the level, in dB within HIT_RISE_MS (5 ms frames, silence before the start):
+    a struck sound rises 20-40 dB, a held, granulated or faded-in one a few."""
+    mono = np.asarray(y, dtype=np.float64)
+    mono = mono.mean(axis=1) if mono.ndim > 1 else mono
+    hop = max(1, int(sr * 0.005))
+    n = len(mono) // hop
+    if n < 2:
+        return 0.0
+    rms = np.sqrt(np.mean(mono[:n * hop].reshape(n, hop) ** 2, axis=1))
+    lev = np.concatenate([[-120.0], 20.0 * np.log10(np.maximum(rms, 1e-6))])
+    top = float(lev.max())
+    lev = np.maximum(lev, top - 40.0)   # the floor: 40 dB under its loudest
+    k = max(1, int(round(HIT_RISE_MS / 5.0)))
+    best = 0.0
+    for lag in range(1, k + 1):
+        rise = lev[lag:] - lev[:-lag]
+        loud = lev[lag:] >= top - 10.0   # a rise that ends near its loudest: the hit, not a small grain
+        if loud.any():
+            best = max(best, float(np.max(rise[loud])))
+    return best
 
 
 def _materials(canvas: Any, path: str, sr: float) -> List[Any]:
@@ -94,6 +127,27 @@ def _toward_steps(canvas: Any, path: str) -> List[str]:
     return said[:3]
 
 
+def _units_of(lay: Any) -> List[Any]:
+    """The different sounds a layer was built from (its placements' sources, its own layers' too): a unit by
+    its key (12, "freesound:12"), else the file and span."""
+    seen: Dict[Any, None] = {}
+    for placed in lay.placed:
+        for src in placed.get("sources") or []:
+            if not isinstance(src, dict):
+                continue
+            key = src["unit"] if src.get("unit") is not None else (src.get("path"), src.get("start_ms"), src.get("end_ms"))
+            seen[key] = None
+    return list(seen)
+
+
+def made_of(lay: Any) -> str:
+    """'made of 5 sounds, placed 9 times': the layer's density, as a fact."""
+    count, placed = len(_units_of(lay)), len(lay.placed)
+    if count == 0:
+        return "made of no found sound (generated)"
+    return f"made of {count} sound{'s' if count != 1 else ''}, placed {placed} time{'s' if placed != 1 else ''}"
+
+
 def report(canvas: Any, y: np.ndarray, sr: float, declared: Optional[Dict[str, Any]] = None,
            budget_seconds: float = 60.0) -> Dict[str, Any]:
     """{"line": the Layers block of the listen test, "layers": [{path, ...numbers}]} for a Canvas result
@@ -131,7 +185,8 @@ def report(canvas: Any, y: np.ndarray, sr: float, declared: Optional[Dict[str, A
             continue
         stem = stem * trim
         row: Dict[str, Any] = {"layer": lay.path}
-        parts: List[str] = []
+        parts: List[str] = [made_of(lay)]
+        row["sounds"] = len(_units_of(lay))
         level = _loudness(stem, sr)
         if level is None:
             parts.append("silent in the result")
@@ -139,6 +194,14 @@ def report(canvas: Any, y: np.ndarray, sr: float, declared: Optional[Dict[str, A
             if whole is not None:
                 row["share_lu"] = round(level - whole, 1)
                 parts.append(f"{abs(row['share_lu']):.1f} LU {'under' if row['share_lu'] <= 0 else 'over'} the whole")
+            if names_hit(lay.text or ""):   # its words name a hit: the hit must be heard as one
+                rise = attack_db(stem, sr)
+                row["attack_db"] = round(rise, 1)
+                if rise < HIT_RISE_DB:
+                    parts.append(f"its words name a hit, but it has no attack (its level rises at most {rise:.0f} dB "
+                                 f"within {HIT_RISE_MS:.0f} ms; a struck sound rises over {HIT_RISE_DB:.0f}): the hit is "
+                                 "not heard. Place the struck sound itself, its transient kept, before any hold, "
+                                 "stretch, grains or morph")
             c = audio_compose._centroid(audio_compose.Sound(_active(stem, sr), sr))
             if c:
                 row["centroid_hz"] = round(c)
@@ -204,4 +267,4 @@ def report(canvas: Any, y: np.ndarray, sr: float, declared: Optional[Dict[str, A
     return {"line": head + "\n" + "\n".join(lines), "layers": rows}
 
 
-__all__ = ["report", "MOST_LAYERS"]
+__all__ = ["report", "made_of", "MOST_LAYERS"]

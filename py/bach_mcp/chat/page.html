@@ -37,7 +37,7 @@
     }
   }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
+  html, body { height: 100%; margin: 0; overflow: hidden; }
   body { background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
          display: flex; flex-direction: column; }
   header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line);
@@ -62,14 +62,19 @@
   .instance:hover { background: var(--bg); }
   .instance.on { background: var(--select); }
   .instance .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+  .instance { cursor: pointer; }
+  .instance .rm { flex: none; border: 0; background: transparent; color: var(--muted); padding: 0 5px; font-size: 15px; line-height: 1.3;
+                  border-radius: 6px; opacity: 0; }
+  .instance:hover .rm, .instance.on .rm, .instance .rm:focus-visible { opacity: 1; }
+  .instance .rm:hover { color: var(--error); background: var(--bg); }
   .instance .type { font-size: 11px; color: var(--muted); }
   .instance .dot { visibility: hidden; }
   .instance .dot.busy { visibility: visible; background: var(--busy); }
   .instance .dot.unread { visibility: visible; background: var(--accent); }
   .empty { color: var(--muted); font-size: 13px; padding: 4px 8px; }
-  .column { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .column { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   #banner { display: none; padding: 8px 16px; font-size: 13px; color: var(--error); border-bottom: 1px solid var(--line); background: var(--panel); }
-  main { flex: 1; overflow-y: auto; padding: 16px; }
+  main { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; }
   .log { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
   .placeholder { max-width: 860px; margin: 40px auto; color: var(--muted); text-align: center; }
   .user { align-self: flex-end; background: var(--user); padding: 8px 12px; border-radius: 12px; max-width: 85%;
@@ -91,7 +96,7 @@
   details > div { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
   details.tool { background: var(--tool); border-color: var(--tool-line); }
   details.tool summary b { color: var(--text); font-weight: 600; }
-  footer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; }
+  footer { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; }
   form { max-width: 860px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
   textarea { flex: 1; min-width: 0; resize: none; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
              background: var(--bg); color: var(--text); max-height: 40vh; }
@@ -130,6 +135,8 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const input = $("input"), sendButton = $("send"), scroller = $("scroll");
+// Kept here: while a conversation is shown the placeholder is out of the document, where $() cannot find it.
+const placeholder = $("placeholder");
 const max = window.max;  // present inside a Max [jweb]
 
 const model = { state: "", model: "", message: "" };
@@ -324,6 +331,11 @@ function hear(text) {
   follow(wasAtBottom || w[0] === "set_active_instance");
 }
 
+function forget(name) {
+  instances.delete(name); busy.delete(name); logs.delete(name);
+  if (active === name) active = "";
+}
+
 function instanceLine(name, what, args) {
   const log = logOf(name);
   switch (what) {
@@ -331,6 +343,7 @@ function instanceLine(name, what, args) {
       log.el.appendChild(add("div", "user")).textContent = args.join(" ");
       log.answer = null; busy.add(name);
       break;
+    case "remove": forget(name); break;
     case "queued": answerOf(name).note("waiting for another instance's answer…"); busy.add(name); break;
     case "thinking": answerOf(name); busy.add(name); break;
     case "delta": answerOf(name).onText(args[0] || ""); break;
@@ -386,11 +399,18 @@ function render() {
   aside.innerHTML = "<h2>Instances</h2>";
   if (!instances.size) aside.appendChild(add("div", "empty", "none yet: the patch sends them"));
   for (const [name, type] of instances) {
-    const b = add("button", "instance" + (name === active ? " on" : ""));
-    b.type = "button";
+    const b = add("div", "instance" + (name === active ? " on" : ""));
+    b.setAttribute("role", "button");
     const log = logs.get(name);
     const mark = busy.has(name) ? " busy" : (log && log.unread ? " unread" : "");
-    b.innerHTML = `<i class="dot${mark}"></i><span class="name"></span><span class="type"></span>`;
+    b.innerHTML = `<i class="dot${mark}"></i><span class="name"></span><span class="type"></span><button type="button" class="rm" title="Remove this instance" aria-label="Remove"></button>`;
+    b.querySelector(".rm").textContent = "×";
+    b.querySelector(".rm").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      say(name, "remove");
+      forget(name);
+      render();
+    });
     b.querySelector(".name").textContent = name;
     b.querySelector(".type").textContent = type;
     b.addEventListener("click", () => { if (name !== active) say("set_active_instance", name); });
@@ -398,7 +418,7 @@ function render() {
   }
 
   const shown = active && instances.has(active);
-  const main = $("scroll"), placeholder = $("placeholder");
+  const main = $("scroll");
   const log = shown ? logOf(active).el : null;
   if (log && log.parentNode !== main) { main.innerHTML = ""; main.appendChild(log); }
   if (!log) {

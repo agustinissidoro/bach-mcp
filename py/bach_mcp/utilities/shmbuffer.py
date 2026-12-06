@@ -49,6 +49,8 @@ PREFIX = "/bachmcp."
 NOTIFY_PREFIX = "bachmcp.shmbuffer."
 NOTIFY_FROM_MAX = ".max"
 NAME_MAX = 31                       # macOS: the leading slash included
+SOLO = ".solo"                      # "<instance>.solo": a layer alone; may pass the pshmbuffer's room
+POLY_ROOM = 17                      # a pshmbuffer's name: NAME_MAX less PREFIX and ".9999"
 MAGIC = b"BMSB"
 VERSION = 1
 HEADER_SIZE = 64
@@ -75,8 +77,20 @@ class NoShmBuffer(Exception):
     """No live shared memory under this name."""
 
 
+def _short(base: str) -> str:
+    """The memory's name of a pshmbuffer: its own, or for a "<name>.solo" too long for macOS's 31
+    characters, "#" and a hash of it (the same rule in bachmcp.pshmbuffer~)."""
+    if not base.endswith(SOLO) or len(base) <= POLY_ROOM or "/" in base:
+        return base
+    h = 0xCBF29CE484222325                 # FNV-1a, 64 bits
+    for byte in base.encode("utf-8"):
+        h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"#{h:016x}"
+
+
 def shm_name(name: str) -> str:
-    full = PREFIX + name
+    base, dot, number = name.rpartition(".")
+    full = PREFIX + (_short(base) + dot + number if dot and number.isdigit() else _short(name))
     if not name or "/" in name or len(full) > NAME_MAX:
         raise ValueError(f"shmbuffer name {name!r}: 1 to {NAME_MAX - len(PREFIX)} characters, no slash")
     return full
@@ -304,6 +318,16 @@ class _Member(ShmBuffer):
         self._poly.touch()
 
 
+def is_plain(name: str) -> bool:
+    """True when <name> is the memory of a bachmcp.shmbuffer~ (one sound), not the index of a
+    bachmcp.pshmbuffer~ (their headers differ) nor nothing."""
+    try:
+        ShmBuffer(name).close()
+        return True
+    except (NoShmBuffer, ValueError, OSError):
+        return False
+
+
 class PShmBuffer:
     """The memories of the bachmcp.pshmbuffer~ of this name: poly[1] .. poly[len(poly)], from 1
     like polybuffer~. Raises NoShmBuffer if there is no index under the name."""
@@ -318,7 +342,7 @@ class PShmBuffer:
 
     @staticmethod
     def _check(name: str) -> None:
-        if len(PREFIX + name) + 1 + INDEX_DIGITS > NAME_MAX:
+        if len(PREFIX + _short(name)) + 1 + INDEX_DIGITS > NAME_MAX:
             raise ValueError(f"pshmbuffer name {name!r}: {NAME_MAX - len(PREFIX) - 1 - INDEX_DIGITS} characters at most")
 
     @classmethod

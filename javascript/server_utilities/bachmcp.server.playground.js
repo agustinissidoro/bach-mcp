@@ -9,31 +9,48 @@ Node for Max ([node.script]): makes sure a playground folder is there, with
     <path>/gen
     <path>/recipes
     <path>/databases
-    <path>/skills              the skill files the model's skill is built from (<name>.md)
-    <path>/skills/profiles     lists of skills (<name>.json)
-    <path>/skills/core-algorithmic.md
+    <path>/context             everything the model reads:
+    <path>/context/skills      the skill files the model's skill is built from (<name>.md)
+    <path>/context/docs        reference docs, in folders (<folder>/.../<name>.md)
+    <path>/context/profiles    the skills and doc folders of each profile (<name>.json)
+
+Every folder of context is recursive: skills, docs and profiles may sit in subfolders.
+And these files, made when missing:
+
+    <path>/context/skills/core-algorithmic.md
                                a copy of the package's skill (py/bach_mcp/prompt/BACH_SKILL.md)
-    <path>/skills/core-electronic.md
+    <path>/context/skills/core-electronic.md
                                a copy of the sound skill (py/bach_mcp/prompt/GEN_SKILL.md): gen~,
                                for synth and fx instances
-    <path>/skills/quantizer.md
+    <path>/context/skills/core-sound-design.md
+                               a copy of the buffer skill (py/bach_mcp/prompt/BUFFER_SKILL.md)
+    <path>/context/skills/quantizer.md
                                a copy of the quantizer skill (py/bach_mcp/prompt/QUANTIZER_SKILL.md)
-    <path>/skills/profiles/minimal-algorithmic-composer.json
-                               {"skills": ["core-algorithmic"]}
-    <path>/skills/profiles/minimal-electronic-composer.json
-                               {"skills": ["core-electronic"]}
-                               profiles are made only when missing
+    <path>/context/docs/...    a copy of each of the package's docs (py/bach_mcp/prompt/docs/...)
+    <path>/context/profiles/minimal-algorithmic-composer.json
+                               {"skills": ["core-algorithmic"], "docs": ["instruments"]}
+    <path>/context/profiles/minimal-electronic-composer.json
+                               {"skills": ["core-electronic"], "docs": []}
+    <path>/context/profiles/minimal-sound-designer.json
+                               {"skills": ["core-sound-design"], "docs": []}
+                               profiles are made only when missing; a minimal-algorithmic-composer.json
+                               that is still the old default ({"skills": ["core-algorithmic"]}) gets its "docs"
 
-A copy of a package skill stays in step with the package as long as the user has not
-edited it: <path>/skills/.copied.json keeps a sha256 of each copy as it was made, and a
-copy that still has it is replaced when the package's skill changes. An edited copy is
-the user's and is never touched; deleting it brings back the package's. A copy made
-before .copied.json existed is recorded once it equals the package's. The same rules
-as py/bach_mcp/tools/playground.py, which the hub runs at set_playground.
+A copy of a package file stays in step with the package as long as the user has not
+edited it: <path>/context/.copied.json keeps a sha256 of each copy as it was made (by its
+path inside context), and a copy that still has it is replaced when the package's file
+changes. An edited copy is the user's and is never touched; deleting it brings back the
+package's. A copy made before .copied.json existed is recorded once it equals the package's.
+
+A playground of the old layout (<path>/skills, <path>/skills/profiles) is moved into
+context once: each file goes where it belongs unless one is already there (then it stays
+where it was), .copied.json is carried over, the old .compiled files are dropped.
+
+The same rules as py/bach_mcp/tools/playground.py, which the hub runs at set_playground.
 
     script start <path>
 
-Whatever is missing is created, the folder itself included. The package's skills are
+Whatever is missing is created, the folder itself included. The package's files are
 found from where this script is (<package>/javascript/server_utilities).
 
 Out of the outlet, once it is done:
@@ -54,19 +71,29 @@ const path = require("path");
 let Max = null;
 try { Max = require("max-api"); } catch (e) { /* outside Max: print instead */ }
 
-const FOLDERS = ["algorithms", "scores", "prompts", "gen", "recipes", "databases", "skills", path.join("skills", "profiles")];
+const CONTEXT = "context";
+const SKILLS = path.join(CONTEXT, "skills");
+const DOCS = path.join(CONTEXT, "docs");
+const PROFILES_DIR = path.join(CONTEXT, "profiles");
+const FOLDERS = ["algorithms", "scores", "prompts", "gen", "recipes", "databases", CONTEXT, SKILLS, DOCS, PROFILES_DIR];
 const PROMPT = path.join(__dirname, "..", "..", "py", "bach_mcp", "prompt");
-// [the package's skill, its copy in the playground], and [a profile, the skills it lists]
+const PACKAGE_DOCS = path.join(PROMPT, "docs");
+// [the package's skill, its copy in the playground]; the docs are added by copies()
 const CORES = [
-    [path.join(PROMPT, "BACH_SKILL.md"), path.join("skills", "core-algorithmic.md")],
-    [path.join(PROMPT, "GEN_SKILL.md"), path.join("skills", "core-electronic.md")],
-    [path.join(PROMPT, "QUANTIZER_SKILL.md"), path.join("skills", "quantizer.md")],
+    [path.join(PROMPT, "BACH_SKILL.md"), path.join(SKILLS, "core-algorithmic.md")],
+    [path.join(PROMPT, "GEN_SKILL.md"), path.join(SKILLS, "core-electronic.md")],
+    [path.join(PROMPT, "QUANTIZER_SKILL.md"), path.join(SKILLS, "quantizer.md")],
+    [path.join(PROMPT, "BUFFER_SKILL.md"), path.join(SKILLS, "core-sound-design.md")],
 ];
-const COPIED = path.join("skills", ".copied.json");  // {copy file name: sha256 of the copy as it was made}
+const COPIED = path.join(CONTEXT, ".copied.json");  // {path inside context: sha256 of the copy as it was made}
+// [a profile, what it holds, its old default (brought up to date) or null]
 const PROFILES = [
-    [path.join("skills", "profiles", "minimal-algorithmic-composer.json"), ["core-algorithmic"]],
-    [path.join("skills", "profiles", "minimal-electronic-composer.json"), ["core-electronic"]],
+    [path.join(PROFILES_DIR, "minimal-algorithmic-composer.json"), { skills: ["core-algorithmic"], docs: ["instruments"] },
+     { skills: ["core-algorithmic"] }],
+    [path.join(PROFILES_DIR, "minimal-electronic-composer.json"), { skills: ["core-electronic"], docs: [] }, null],
+    [path.join(PROFILES_DIR, "minimal-sound-designer.json"), { skills: ["core-sound-design"], docs: [] }, null],
 ];
+const OLD_SKILLS = "skills";  // the old layout: <path>/skills, <path>/skills/profiles
 
 // Max quotes an atom with spaces in it, so a message is words; the path stays one atom.
 function out(...atoms) {
@@ -105,6 +132,67 @@ function isFolder(dir) {
     return fs.existsSync(dir) && fs.statSync(dir).isDirectory();
 }
 
+// The docs under a folder, at any depth: [key, path], .md files, not README.md, not hidden (docs.py doc_paths).
+function docPaths(root) {
+    const found = [];
+    const walk = (dir) => {
+        if (!isFolder(dir)) return;
+        const entries = fs.readdirSync(dir, { withFileTypes: true }).filter(e => !e.name.startsWith("."));
+        for (const e of entries.filter(e => e.isFile()).map(e => e.name).sort()) {
+            if (e.endsWith(".md") && e.toLowerCase() !== "readme.md") {
+                const file = path.join(dir, e);
+                found.push([path.relative(root, file).slice(0, -3).split(path.sep).join("/"), file]);
+            }
+        }
+        for (const d of entries.filter(e => e.isDirectory()).map(e => e.name).sort()) walk(path.join(dir, d));
+    };
+    walk(root);
+    return found;
+}
+
+// [the package's file, its copy inside the playground]: the core skills, then every doc.
+function copies() {
+    return [...CORES, ...docPaths(PACKAGE_DOCS).map(([key, file]) => [file, path.join(DOCS, ...key.split("/")) + ".md"])];
+}
+
+function sameJson(file, value) {
+    try { return JSON.stringify(JSON.parse(fs.readFileSync(file, "utf8"))) === JSON.stringify(value); }
+    catch (e) { return false; }
+}
+
+// <root>/skills (old layout) into <root>/context; returns how many files moved.
+async function moveOldLayout(root) {
+    const old = path.join(root, OLD_SKILLS);
+    if (!isFolder(old)) return 0;
+    let moved = 0;
+    const oldRecord = readRecord(path.join(old, ".copied.json"));
+    if (Object.keys(oldRecord).length) {
+        const recordFile = path.join(root, COPIED);
+        const record = readRecord(recordFile);
+        for (const [name, sha] of Object.entries(oldRecord)) {  // keyed by file name, now by the path inside context
+            if (!(`skills/${name}` in record)) record[`skills/${name}`] = sha;
+        }
+        await writeRecord(recordFile, record);
+    }
+    for (const dropped of [".copied.json", ".compiled.md", ".DS_Store"]) {
+        if (fs.existsSync(path.join(old, dropped))) await fs.promises.rm(path.join(old, dropped));
+    }
+    if (isFolder(path.join(old, ".compiled"))) await fs.promises.rm(path.join(old, ".compiled"), { recursive: true });
+    for (const [source, target] of [[path.join(old, "profiles"), path.join(root, PROFILES_DIR)], [old, path.join(root, SKILLS)]]) {
+        if (!isFolder(source)) continue;
+        for (const name of fs.readdirSync(source).sort()) {
+            if (source === old && name === "profiles") continue;
+            if (name === ".DS_Store") { await fs.promises.rm(path.join(source, name)); continue; }
+            if (fs.existsSync(path.join(target, name))) continue;  // its place is taken: it stays where it was
+            await fs.promises.rename(path.join(source, name), path.join(target, name));
+            moved++;
+        }
+        if (!fs.readdirSync(source).length) await fs.promises.rmdir(source);
+    }
+    if (isFolder(old) && !fs.readdirSync(old).length) await fs.promises.rmdir(old);
+    return moved;
+}
+
 async function playground(folder) {
     try {
         if (!folder) throw new Error("use: script start <path>");
@@ -116,28 +204,30 @@ async function playground(folder) {
         const missing = dirs.filter(dir => !isFolder(dir));
         for (const dir of missing) await fs.promises.mkdir(dir, { recursive: true });
         let made = missing.length;
+        made += await moveOldLayout(root);
         const recordFile = path.join(root, COPIED);
         const record = readRecord(recordFile);
         const before = JSON.stringify(record);
-        for (const [skill, copy] of CORES) {
-            const core = path.join(root, copy);
-            const key = path.basename(copy);
-            if (!fs.existsSync(skill)) throw new Error(`the package's skill is not at ${skill}`);
-            const shipped = sha256(skill);
-            if (fs.existsSync(core)) {
-                const current = sha256(core);
+        for (const [source, copy] of copies()) {
+            const target = path.join(root, copy);
+            const key = path.relative(CONTEXT, copy).split(path.sep).join("/");  // "skills/core-algorithmic.md", "docs/..."
+            if (!fs.existsSync(source)) throw new Error(`the package's file is not at ${source}`);
+            const shipped = sha256(source);
+            if (fs.existsSync(target)) {
+                const current = sha256(target);
                 if (current === shipped) { record[key] = shipped; continue; }  // in step
                 if (record[key] !== current) continue;  // edited by the user, or of unknown origin: theirs
             }
-            await fs.promises.copyFile(skill, core);
+            await fs.promises.mkdir(path.dirname(target), { recursive: true });
+            await fs.promises.copyFile(source, target);
             record[key] = shipped;
             made++;
         }
         if (JSON.stringify(record) !== before) await writeRecord(recordFile, record);
-        for (const [file, skills] of PROFILES) {
+        for (const [file, content, oldDefault] of PROFILES) {
             const profile = path.join(root, file);
-            if (fs.existsSync(profile)) continue;
-            await fs.promises.writeFile(profile, JSON.stringify({ skills }, null, 2) + "\n");
+            if (fs.existsSync(profile) && !(oldDefault && sameJson(profile, oldDefault))) continue;
+            await fs.promises.writeFile(profile, JSON.stringify(content, null, 2) + "\n");
             made++;
         }
         if (made) await out("playground created at", root);

@@ -15,7 +15,7 @@ writes produce(p), a transformer transform(source, p), a selector select(source,
 
 Before a file reaches Max it is run here in Node, with the same library: at
 its declared values and at the edges of every parameter. Only a file that passes
-replaces the previous version (kept in algorithms/.history) and is loaded,
+replaces the previous version and is loaded,
 without waiting for an answer:
 
     <name> load_algo <name>.js                       to Max
@@ -35,8 +35,8 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import subprocess
-import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from mcp.server.fastmcp import FastMCP
@@ -190,37 +190,33 @@ def register_algo_tools(mcp: FastMCP, bridge: MaxBridge, node: str = "node") -> 
             return f"ERROR: {wrong}. Nothing was loaded."
 
         name, folder = t.name, t.algorithms
-        os.makedirs(os.path.join(folder, ".history"), exist_ok=True)
         final = t.algorithm_file
-        draft = os.path.join(folder, ".history", f".{name}.draft.js")
-        with open(draft, "w", encoding="utf-8") as f:
-            f.write(code.rstrip() + "\n")
+        os.makedirs(folder, exist_ok=True)
+        with tempfile.TemporaryDirectory() as scratch:   # the draft, while it is checked
+            draft = os.path.join(scratch, f"{name}.draft.js")
+            with open(draft, "w", encoding="utf-8") as f:
+                f.write(code.rstrip() + "\n")
 
-        source, origin = _source_for(t) if t.type in ("transformer", "selector") else (None, "")
-        result = check_algorithm(draft, node=node, source=source)
-        if not result.get("ok"):
-            os.remove(draft)
-            return _error_text(name, result)
-        if not result.get("description"):
-            os.remove(draft)
-            return ("ERROR: the file must open with a // comment: what the algorithm does, in one line "
-                    "(shown above its panel). Nothing was loaded.")
-        same = ""
-        if os.path.exists(final):
-            carry_presets(final, draft, node=node)
-            with open(final, encoding="utf-8") as f:
-                previous = f.read()
-            with open(draft, encoding="utf-8") as f:
-                written = f.read()
-            unchanged = previous == written
-            if _bare(previous) == _bare(written):
-                same = ("\nNOTHING CHANGED: apart from comments this is the same code as the file it replaces, so "
-                        "the music is the same as before. If you meant to correct something, the line that "
-                        "causes it is still there: change that line. Otherwise do not send again.")
-            if not unchanged:
-                stamp = time.strftime("%Y%m%d-%H%M%S")
-                shutil.copy2(final, os.path.join(folder, ".history", f"{name}-{stamp}.js"))
-        os.replace(draft, final)
+            source, origin = _source_for(t) if t.type in ("transformer", "selector") else (None, "")
+            result = check_algorithm(draft, node=node, source=source)
+            if not result.get("ok"):
+                return _error_text(name, result)
+            if not result.get("description"):
+                return ("ERROR: the file must open with a // comment: what the algorithm does, in one line "
+                        "(shown above its panel). Nothing was loaded.")
+            same = ""
+            if os.path.exists(final):
+                carry_presets(final, draft, node=node)
+                with open(final, encoding="utf-8") as f:
+                    previous = f.read()
+                with open(draft, encoding="utf-8") as f:
+                    written = f.read()
+                if _bare(previous) == _bare(written):
+                    same = ("\nNOTHING CHANGED: apart from comments this is the same code as the file it replaces, so "
+                            "the music is the same as before. If you meant to correct something, the line that "
+                            "causes it is still there: change that line. Otherwise do not send again.")
+            shutil.move(draft, final + ".tmp")   # the temporary folder may be on another disk
+            os.replace(final + ".tmp", final)
 
         bridge.flush()
         file = os.path.basename(final)

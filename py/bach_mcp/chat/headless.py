@@ -40,7 +40,7 @@ from typing import Any, Dict, Iterator, List, Optional, Set
 
 from ..claude import login_command
 from ..config import Config
-from ..prompt.docs import DocLibrary
+from ..prompt.docs import DOC_MODES, DocLibrary
 from ..prompt.modes import TYPE_MODE, MODE_TOOLS, instance_skill
 from ..tools.session import new_conversation, new_turn, use_conversation
 from .engine import Event
@@ -52,6 +52,11 @@ PREFIX = f"mcp__{SERVER}__"
 # that folder) to the context; here it adds neither. Its sessions are kept under this path.
 WORKDIR = os.path.join(tempfile.gettempdir(), "bach-mcp-claude")
 NO_SESSION = "No conversation found"
+# How long Claude Code lets one tool call stay silent (ms), the server's "timeout" in its MCP config. Its
+# default dropped send_buffer_process at 300 s while Max's listen test ran (up to LISTEN_SECONDS when
+# Freesound is searched first). The tools also send progress every 20 s (registry.PROGRESS_SECONDS); this
+# is for a client that does not count it.
+TOOL_TIMEOUT_MS = 900_000
 
 
 def _workdir() -> str:
@@ -66,6 +71,7 @@ class ClaudeConversation:
         self.command = command
         self.skill = config.skill_source()
         self.docs = DocLibrary() if config.chat.docs else None
+        self.docs_by_profile = False  # True: a profile chose these docs (chat/hub.py); else only DOC_MODES
         self.max_tool_rounds = config.chat.max_tool_rounds
         self.instance_type = instance_type
         self.claude = config.claude  # [claude] claude_model, claude_effort, claude_code_prompt
@@ -89,7 +95,7 @@ class ClaudeConversation:
         return instance_skill(self.skill, self.mode, self.instance_type)
 
     def command_line(self) -> List[str]:
-        config = {"mcpServers": {SERVER: {"type": "http", "url": self.url}}}
+        config = {"mcpServers": {SERVER: {"type": "http", "url": self.url, "timeout": TOOL_TIMEOUT_MS}}}
         line = [self.command or "claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                 "--mcp-config", json.dumps(config), "--strict-mcp-config", "--setting-sources", "",
                 "--tools", "", "--allowedTools", *[PREFIX + tool for tool in MODE_TOOLS[self.mode]],
@@ -105,7 +111,7 @@ class ClaudeConversation:
         """Send one user message and follow Claude until it answers. Yields events."""
         use_conversation(self.number)
         new_turn()
-        if self.docs is not None:
+        if self.docs is not None and (self.docs_by_profile or self.mode in DOC_MODES):
             text, added = self.docs.augment_text(text, self.seen_docs)
             if added:
                 yield {"type": "docs", "added": added}

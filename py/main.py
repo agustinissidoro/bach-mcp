@@ -32,6 +32,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 if sys.argv[1:2] == ["install"]:  # before the imports below: nothing else is there yet, maybe not even Python 3.11
@@ -45,14 +46,16 @@ from bach_mcp.config import ConfigError, load_config  # noqa: E402
 def main() -> None:
     parser = argparse.ArgumentParser(prog="bach", description="Bach: compose in bach.roll with a model.")
     parser.add_argument("command", nargs="?", default="serve",
-                        choices=["run", "serve", "connect", "agent", "eval", "claude", "download", "models", "freesound-login"],
+                        choices=["run", "serve", "connect", "agent", "eval", "claude", "download", "models", "freesound-login", "plugins"],
                         help="run = local model + chat page. serve = the tools for Claude (default). "
                              "connect = what Claude Desktop launches. "
                              "agent = local model in the terminal. eval = evaluation suite. claude = register in Claude. "
-                             "download = a model into models/. models = list them.")
+                             "download = a model into models/. models = list them. "
+                             "plugins = scan and test your AU/VST3 plugins (plugins list: what is on).")
     parser.add_argument("repo", nargs="?", default="",
                         help="download: a name from models/catalog.toml, a Hugging Face repo (user/name[:QUANT]) or a link.")
     parser.add_argument("--use", action="store_true", help="download: also set the model in bachmcp.toml.")
+    parser.add_argument("--force", action="store_true", help="plugins: probe every plugin again.")
     parser.add_argument("--config", default="", help="the config file (default: bachmcp.toml in the repository).")
     parser.add_argument("--stdio", action="store_true", help="serve: over stdio, for a host that starts Bach itself.")
     parser.add_argument("--runs", type=int, default=5, help="eval: runs per case (default 5).")
@@ -107,6 +110,10 @@ def main() -> None:
             from bach_mcp.utilities.download import sound_models
             used = set(sound_models(config).values())
             print("\nSound models in use, [audio] in bachmcp.toml: " + (", ".join(sorted(used)) or "none"))
+        elif args.command == "plugins":
+            from bach_mcp.audio_processing import plugins
+            playground = os.environ.get("BACHMCP_PLAYGROUND", "") or os.path.join(plugins.PACKAGE, "playground")
+            sys.exit(plugins.main(["list" if args.repo == "list" else "scan", playground] + (["--force"] if args.force else [])))
         elif args.command == "freesound-login":
             import webbrowser
             from bach_mcp.audio_processing.freesound import Freesound

@@ -37,7 +37,7 @@ What is written, in <out>/<file's name>-<seed>/:
                    words (CLAP, the database's)
     recipe.py      the file as it was run, and recipe.json its parameters
 
-Points of the recipe's spaces (space.py: "qualities" and "materials" in its .json), rendered only
+Points of the recipe's qualities and materials (recipe_spec.py: "qualities" and "materials" in its .json), rendered only
 where asked, all with the same seed and variation 1, so that only the point changes the sound:
 
     --point distance=0.2,weight=0.9     one point (repeat for more); qualities not named stay at
@@ -77,7 +77,7 @@ import numpy as np  # noqa: E402
 
 import audio_compose  # noqa: E402
 import audio_corpus  # noqa: E402
-from bach_mcp.audio_processing import space, worker  # noqa: E402
+from bach_mcp.audio_processing import recipe_spec, worker  # noqa: E402
 
 CHECK = os.path.join(REPO, "sources", "bachmcp.database", "build", "bachmcp_database_check")
 MEASURES = ("lufs", "peak_db", "centroid_mean", "flatness_mean", "harmonic_share", "onset_density", "width",
@@ -102,24 +102,27 @@ def recipe_json(path: str) -> Dict[str, Any]:
 
 
 def apply_scope(recipe: str, about: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """What the instance's worker gives audio_corpus.set_scope, for this recipe: the material_use /
-    material_exclude lists ("material_lists"), the negative prompt and the style reference its .json
-    keeps (as runner.load reads them), over the instance's sources when its runner wrote them
-    (<playground>/recipes/.settings/<name>.json, for a recipe in <playground>/recipes/; else, or with
+    """What the instance's worker gives audio_corpus.set_scope, for this recipe: the material_exclude
+    list ("material_lists"), the negative prompt and the style reference its .json
+    keeps (as runner.load reads them), over the instance's sources and database_level while its runner
+    runs and publishes them (for a recipe in <playground>/recipes/; else, or with
     --db, every database). Returns the scope set."""
-    from bach_mcp.audio_processing.settings import read_settings, settings_path
+    from bach_mcp.audio_processing.settings import has_settings, read_settings
     about = recipe_json(recipe) if about is None else about
     lists = about.get("material_lists") if isinstance(about.get("material_lists"), dict) else {}
-    scope: Dict[str, Any] = {"use": list(lists.get("use") or []), "exclude": list(lists.get("exclude") or []),
+    scope: Dict[str, Any] = {"exclude": list(lists.get("exclude") or []),
                              "negative": str(about.get("negative_prompt") or ""),
                              "reference": list(about.get("style_reference") or [])}
     folder = os.path.dirname(os.path.abspath(recipe))
     name = os.path.splitext(os.path.basename(recipe))[0]
     playground = os.path.dirname(folder)
     if (os.path.basename(folder) == "recipes" and not os.environ.get("BACHMCP_DATABASE")
-            and os.path.isfile(settings_path(playground, name))):
+            and has_settings(playground, name)):
         sources = read_settings(playground, name).scope()
-        scope.update(databases=sources["databases"], freesound=sources["freesound"], playground=playground)
+        scope.update(databases=sources["databases"], freesound=sources["freesound"], levels=sources["levels"],
+                     use=sources["use"], only=sources["only"], only_recursive=sources["only_recursive"],
+                     place=sources["place"], mix=sources["mix"],
+                     playground=playground)
     audio_corpus.set_scope(scope)
     return scope
 
@@ -170,7 +173,8 @@ def _folder(recipe: str, out: str, label: str, prefix: str) -> str:
 
 
 def _render_one(fn: Callable[..., Any], recipe: str, folder: str, entry: Dict[str, Any], x: np.ndarray, sr: float,
-                p: Dict[str, Any], prompt: str, source: Optional[str], say: Callable[[str], None]) -> None:
+                p: Dict[str, Any], prompt: str, source: Optional[str], say: Callable[[str], None],
+                batch: Optional[Dict[str, Any]] = None) -> None:
     """One run into the folder: <entry's name>.wav and .json (its manifest); the entry gets what was made,
     or "error" (the file's code: the other runs go on)."""
     import soundfile
@@ -178,6 +182,15 @@ def _render_one(fn: Callable[..., Any], recipe: str, folder: str, entry: Dict[st
     started = time.time()
     try:
         y, out_sr, warnings = worker.output(worker.call(fn, recipe, x.copy(), float(sr), p), float(sr))
+        y, leveled = worker.master_level(y, out_sr)   # at the output loudness, as Max's results are
+        if leveled is not None:
+            worker._made["output_level"] = leveled
+        if batch is not None and leveled is None:   # off: the variations at the first one's loudness
+            y, gain = worker.level_match(y, out_sr, batch, batch.get("reference"))
+            if batch.get("option") == 1:
+                batch["reference"] = (y, out_sr)
+            if gain is not None:
+                worker._made["level_matched_db"] = gain
         manifest = dict(worker._made)
         soundfile.write(os.path.join(folder, entry["name"] + ".wav"), y, int(out_sr), subtype="PCM_24")
         with open(os.path.join(folder, entry["name"] + ".json"), "w", encoding="utf-8") as f:
@@ -233,10 +246,11 @@ def render(recipe: str, out: str, n: int = 8, seed: int = 0, fixed: Optional[Dic
     spread = dict(about.get("spread") or {})
     prompt = str(about.get("prompt") or "")
     _check_fixed(params, list(fixed or {}) + list(spread))
-    roles = space.materials_of(about)
+    roles = recipe_spec.materials_of(about)
     x, sr = _source(source, sr)
     folder = _folder(recipe, out, str(seed), "v")
     made: List[Dict[str, Any]] = []
+    level: Dict[str, Any] = {"options": int(n)}   # the variations at v01's loudness (worker.level_match)
     for i in range(1, int(n) + 1):
         entry: Dict[str, Any] = {"name": f"v{i:02d}", **({"pins": pins} if pins else {})}
         values = values_for(params, spread, fixed or {}, np.random.default_rng([int(seed), i, 77]))
@@ -244,8 +258,9 @@ def render(recipe: str, out: str, n: int = 8, seed: int = 0, fixed: Optional[Dic
         p["seed"], p["variation"] = int(seed), i
         audio_compose.set_materials(roles, pins)
         audio_compose.set_batch(i, int(n), variety, 1)
+        level["option"] = i
         try:
-            _render_one(fn, recipe, folder, entry, x, sr, p, prompt, source, say)
+            _render_one(fn, recipe, folder, entry, x, sr, p, prompt, source, say, batch=level)
         finally:
             audio_compose.set_batch()
         made.append(entry)
@@ -292,11 +307,11 @@ def render_points(recipe: str, out: str, points: List[Dict[str, Any]], seed: int
     apply_scope(recipe, about)
     worker.set_seed({"file": recipe, "seed": about.get("seed", 0)})
     prompt = str(about.get("prompt") or "")
-    qualities = space.qualities_of(about, params)
-    roles = space.materials_of(about)
+    qualities = recipe_spec.qualities_of(about, params)
+    roles = recipe_spec.materials_of(about)
     _check_fixed(params, list(fixed or {}))
     for pt in points:   # every point checked before anything is written
-        space.full_point(qualities, pt.get("point"))
+        recipe_spec.full_point(qualities, pt.get("point"))
         bad = [r for r in (pt.get("pins") or {}) if r not in roles]
         if bad:
             raise RecipeError(f"no material {', '.join(bad)} in the recipe's .json (it has: {', '.join(roles) or 'none'})")
@@ -304,9 +319,9 @@ def render_points(recipe: str, out: str, points: List[Dict[str, Any]], seed: int
     folder = _folder(recipe, out, label, "p")
     made: List[Dict[str, Any]] = []
     for i, pt in enumerate(points, 1):
-        entry: Dict[str, Any] = {"name": f"p{i:02d}", "point": space.full_point(qualities, pt.get("point")),
+        entry: Dict[str, Any] = {"name": f"p{i:02d}", "point": recipe_spec.full_point(qualities, pt.get("point")),
                                  **({"pins": pt["pins"]} if pt.get("pins") else {})}
-        values = {**space.values_at(qualities, params, pt.get("point")), **(fixed or {})}
+        values = {**recipe_spec.values_at(qualities, params, pt.get("point")), **(fixed or {})}
         p = worker.parameters(params, values)
         p["seed"], p["variation"] = int(seed), 1
         audio_compose.set_materials(roles, pt.get("pins"))
@@ -354,15 +369,15 @@ def candidates(recipe: str, role: str, out: str, sounds: bool = True,
     recipe = os.path.abspath(recipe)
     about = recipe_json(recipe)
     apply_scope(recipe, about)
-    roles = space.materials_of(about)
+    roles = recipe_spec.materials_of(about)
     if role not in roles:
         raise RecipeError(f"no material {role} in the recipe's .json (it has: {', '.join(roles) or 'none'})")
     audio_compose.set_materials(roles)
     columns = {k for c in audio_corpus.corpora(roles[role].get("from")) for k in c.columns}
-    show = space.show_of(roles[role], columns)
+    show = recipe_spec.show_of(roles[role], columns)
     units = audio_compose.candidates(role, fields=list(show.values()))
     folder = _folder(recipe, out, f"candidates-{role}", "c")
-    found = space.placed(units, show)
+    found = recipe_spec.placed(units, show)
     for i, (u, c) in enumerate(zip(units, found), 1):
         c["name_in_folder"] = f"c{i:02d}.wav" if sounds else None
         if sounds:
@@ -519,7 +534,7 @@ def plan_points(recipe: str, at: Dict[str, float], explicit: List[Dict[str, floa
     role, k = swap
     about = recipe_json(os.path.abspath(recipe))
     apply_scope(recipe, about)
-    roles = space.materials_of(about)
+    roles = recipe_spec.materials_of(about)
     if role not in roles:
         raise RecipeError(f"no material {role} in the recipe's .json (it has: {', '.join(roles) or 'none'})")
     audio_compose.set_materials(roles)
@@ -578,7 +593,7 @@ def main(argv=None) -> int:
         else:
             result = render(args.recipe, args.out, args.n, args.seed, fixed, args.source, measure_them=not args.no_measure, pins=pins,
                             variety=args.variety)
-    except (RecipeError, space.SpaceError, worker.ProcessError, audio_corpus.CorpusError) as exc:
+    except (RecipeError, recipe_spec.SpecError, worker.ProcessError, audio_corpus.CorpusError) as exc:
         print(f"error: {exc}")
         return 1
     print()

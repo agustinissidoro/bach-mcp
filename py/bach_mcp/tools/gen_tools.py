@@ -16,7 +16,7 @@ arguments, names set before they are read, inlets and outlets described, Params
 against the panel's declarations). Then a last check on the gendsp itself, before it is
 written (panel_mismatch): every parameter of the panel is a Param of its codebox and
 sends a number, since gen~ takes no symbols. Only a file that passes replaces the previous
-version (kept in gen/.history) and is loaded, without waiting for an answer. It loads once
+version and is loaded, without waiting for an answer. It loads once
 per turn (session.new_turn: a user message being answered): after an OK, a second call in
 the same turn is refused (ALREADY_LOADED), since nothing new is known until someone listens.
 An ERROR loads nothing and does not count:
@@ -41,9 +41,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
-import time
+import tempfile
 from typing import Any, Dict, List, Optional, Union
 
 from mcp.server.fastmcp import FastMCP
@@ -198,20 +197,18 @@ def register_gen_tools(mcp: FastMCP, bridge: MaxBridge, node: str = "node") -> N
             return f"ERROR: {exc}. Nothing was loaded."
 
         name, folder = t.name, t.gen
-        history = os.path.join(folder, ".history")
-        os.makedirs(history, exist_ok=True)
+        os.makedirs(folder, exist_ok=True)
         final = t.gen_file
         text = code.rstrip() + "\n"
-        draft = os.path.join(history, f".{name}.draft.genexpr")
-        draft_params = os.path.join(history, f".{name}.draft.json")
-        with open(draft, "w", encoding="utf-8") as f:
-            f.write(text)
-        with open(draft_params, "w", encoding="utf-8") as f:
-            json.dump(declared, f)
-        result = check_gen(draft, t.type, draft_params, node=node)
-        os.remove(draft_params)
+        with tempfile.TemporaryDirectory() as scratch:   # the draft, while it is checked
+            draft = os.path.join(scratch, f"{name}.draft.genexpr")
+            draft_params = os.path.join(scratch, f"{name}.draft.json")
+            with open(draft, "w", encoding="utf-8") as f:
+                f.write(text)
+            with open(draft_params, "w", encoding="utf-8") as f:
+                json.dump(declared, f)
+            result = check_gen(draft, t.type, draft_params, node=node)
         if not result.get("ok"):
-            os.remove(draft)
             if result.get("fatal"):
                 return f"ERROR: {result['error']}. Nothing was loaded."
             where = f"{name}.genexpr" + (f" line {result['line']}" if result.get("line") else "")
@@ -221,7 +218,6 @@ def register_gen_tools(mcp: FastMCP, bridge: MaxBridge, node: str = "node") -> N
         patch = gendsp(text, len(result["inlets"]), len(result["outlets"]))
         problems = panel_mismatch(patch, result["params"])
         if problems:
-            os.remove(draft)
             return (f"ERROR in {name}.genexpr: {'; '.join(problems)}. Nothing was loaded. "
                     "Every entry of params is a Param of the code, with the same name, and its value is a number "
                     "(a menu sends the index of its option). Fix this and call send_gen again with the whole file and its params.")
@@ -234,10 +230,9 @@ def register_gen_tools(mcp: FastMCP, bridge: MaxBridge, node: str = "node") -> N
                 same = ("\nNOTHING CHANGED in the code: apart from comments it is the file it replaces, so it sounds "
                         "the same unless a parameter's declaration changed. If you meant to correct something, "
                         "the line that causes it is still there: change that line.")
-            if previous != text:
-                stamp = time.strftime("%Y%m%d-%H%M%S")
-                shutil.copy2(final, os.path.join(history, f"{name}-{stamp}.genexpr"))
-        os.replace(draft, final)
+        with open(final + ".tmp", "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(final + ".tmp", final)
         stem = os.path.splitext(final)[0]
         with open(stem + ".gendsp", "w", encoding="utf-8") as f:
             json.dump(patch, f, indent=1)

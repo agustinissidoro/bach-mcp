@@ -235,6 +235,26 @@ def original_for(preview: str, playground: str, audio) -> str:
     return path
 
 
+def adopt_original(preview: str, original: str, playground: str) -> None:
+    """The original takes the preview's place: the preview file is deleted and leaves freesound.db, the
+    original is analysed into it, and search.db's preview_path is the original, so the sound is used from
+    its original from then on (and is no longer a preview: nothing more to fetch to write it)."""
+    from . import database_core
+    sound_id = int(os.path.splitext(os.path.basename(preview))[0])
+    store = Store(playground)
+    try:
+        if os.path.isfile(store.analysis):
+            database_core.remove(store.analysis, [preview])
+        store.db.execute("UPDATE sounds SET preview_path = ?, original_path = ? WHERE id = ?",
+                         (os.path.abspath(original), os.path.abspath(original), sound_id))
+        store.db.commit()
+        if os.path.isfile(preview):
+            os.remove(preview)
+        database_core.add(store.analysis, [original], recursive=False)
+    finally:
+        store.close()
+
+
 def is_preview(path: str, playground: str) -> bool:
     folder = os.path.abspath(os.path.join(playground, "freesound", "previews"))
     return os.path.dirname(os.path.abspath(path)) == folder and os.path.splitext(path)[0].rsplit("/", 1)[-1].isdigit()
@@ -308,7 +328,7 @@ class Store:
         os.makedirs(self.previews, exist_ok=True)
         self.db = sqlite3.connect(os.path.join(self.base, "search.db"), timeout=10)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA journal_mode=DELETE")   # one file
         self.db.executescript(_SCHEMA)
 
     def close(self) -> None:
@@ -413,14 +433,16 @@ def _named(r, words) -> bool:
 
 
 def find(fs: "Freesound", store: Store, query: str = "", text: str = "", filter: str = "", sort: str = "score",
-         page_size: int = 15, licenses=("cc0", "by"), reverbness: str = "false", negative=()) -> dict:
+         page_size: int = 15, licenses=("cc0", "by"), reverbness: str = "false", negative=(),
+         vector=None) -> dict:
     """Search Freesound and keep what it found in the store. text: a short description of ONE sound, as
     CLAP reads it ("a metal object struck, ringing"): searched by its embedding in Freesound's own space
     (laion-clap-freesound, through the shipped core), each result with `match`, its cosine to the words.
     query: words as Freesound's text search takes them. Both: the words, ranked by the text.
     negative: what the user does not want (terms): sounds tagged with its words are filtered out by
     Freesound, and of twice as many results those named or tagged with them are dropped (the answer's
-    "negative" says how many)."""
+    "negative" says how many). vector: the words' embedding already made (Freesound's space), not made
+    again here."""
     import numpy as np
     avoid = negative_words(negative)
     full = " ".join(x for x in (filter, license_filter(licenses), reverb_filter(reverbness, filter),
@@ -428,7 +450,9 @@ def find(fs: "Freesound", store: Store, query: str = "", text: str = "", filter:
     size = max(1, min(int(page_size), 150))
     asked = min(150, size * 2) if avoid else size
     target = None
-    if text:
+    if vector is not None:
+        target = np.asarray(vector, dtype=np.float32)
+    elif text:
         target = text_vector(text)
     if target is not None and not query:   # by the embedding: ids first, then what the store lacks
         vector = "[" + ",".join(f"{v:.3f}" for v in target) + "]"   # 3 decimals: room for the filter (~4 kB URL)
@@ -468,12 +492,16 @@ def find(fs: "Freesound", store: Store, query: str = "", text: str = "", filter:
     return found
 
 
+DOWNLOADS = 8   # previews fetched at once (they cost no request of the day's)
+
+
 def preview(fs: "Freesound", store: Store, ids) -> list:
     """The previews into the cache (they cost no request of the day's), the new ones analysed into
     <playground>/databases/freesound.db, then the cache kept under CACHE_MB: [{id, path}]."""
+    from concurrent.futures import ThreadPoolExecutor
     from . import database_core
-    done, fresh = [], []
-    for sound_id in [int(i) for i in ids]:
+    done, wanted = [], []
+    for sound_id in dict.fromkeys(int(i) for i in ids):   # once each, in order
         r = store.row(sound_id)
         if r is None:
             store.remember(fs._get(f"/sounds/{sound_id}/", fields=FIELDS))
@@ -481,11 +509,29 @@ def preview(fs: "Freesound", store: Store, ids) -> list:
         if not r["preview_url"]:
             raise FreesoundError(f"{sound_id} has no preview")
         path = os.path.join(store.previews, f"{sound_id}.mp3")
+        if not os.path.exists(path) and r["preview_path"] and os.path.isfile(r["preview_path"]):
+            path = r["preview_path"]   # its original took the preview's place (adopt_original)
         if not os.path.exists(path):
-            _save(fs._request(r["preview_url"]), path)
-            fresh.append(path)
-        store.db.execute("UPDATE sounds SET preview_path = ?, used = ? WHERE id = ?", (path, _now(), sound_id))
+            wanted.append((r["preview_url"], path))
         done.append({"id": sound_id, "path": path})
+    # the downloads at once (only HTTP and the file in the threads; the store stays in this one): a
+    # preview took ~1 s alone, ten of them one after another were most of a role's search
+    def fetch(w):
+        try:
+            _save(fs._request(w[0]), w[1])
+            return None
+        except Exception as exc:  # noqa: BLE001 - said below, after the others
+            return exc
+    with ThreadPoolExecutor(max_workers=min(DOWNLOADS, len(wanted)) or 1) as pool:
+        failed = [e for e in pool.map(fetch, wanted) if e is not None]
+    fresh = [path for _, path in wanted]
+    if failed:   # none kept: a preview on disk counts as analysed, so the next call fetches them all again
+        for path in fresh:
+            if os.path.exists(path):
+                os.remove(path)
+        raise failed[0]
+    for d in done:
+        store.db.execute("UPDATE sounds SET preview_path = ?, used = ? WHERE id = ?", (d["path"], _now(), d["id"]))
     store.db.commit()
     if fresh:
         report = database_core.add(store.analysis, fresh, recursive=False)
@@ -494,6 +540,295 @@ def preview(fs: "Freesound", store: Store, ids) -> list:
             raise FreesoundError(f"not analysed: {bad}")
     trim(store, keep=[d["id"] for d in done])
     return done
+
+
+# ── Every material role, searched on Freesound before a run ───────────── #
+#
+# With Freesound among an instance's sources (freesound 1), each material role that may draw from it (no
+# "from", or "freesound" in it) has its own search made on Freesound with its words, and what it finds
+# previewed and analysed into freesound.db, before the recipe runs: the role then draws from the user's
+# databases and from Freesound together (audio_corpus.find_all gives Freesound its share). Once per search:
+# <playground>/freesound/roles.json remembers each one (its words, bounds, negative and size) and the ids it
+# brought; the same search again only fetches back previews the cache let go (free of the day's requests).
+
+ROLES_FILE = "roles.json"
+LONGEST_S = 60.0   # a role cut from inside its files (attack, event ...): no file longer than this
+
+
+def role_filter(role: dict) -> str:
+    """Freesound's duration filter for a role: its own duration bounds when it takes whole files (level
+    file or section, or none), else only files up to LONGEST_S (its units are cut from inside them)."""
+    where = role.get("where") if isinstance(role.get("where"), dict) else {}
+    bounds = where.get("duration_ms")
+    level = str(role.get("level") or "file")
+    if level in ("file", "section"):
+        if isinstance(bounds, (list, tuple)) and len(bounds) == 2:
+            low = 0.0 if bounds[0] is None else max(0.0, float(bounds[0]) / 1000.0)
+            high = "*" if bounds[1] is None else f"{float(bounds[1]) / 1000.0:g}"
+            return f"duration:[{low:g} TO {high}]"
+        return ""
+    return f"duration:[0 TO {LONGEST_S:g}]"
+
+
+def searches_freesound(role: dict) -> bool:
+    """A role whose words can be searched on Freesound and that may draw from it."""
+    if not isinstance(role, dict) or not str(role.get("text") or "").strip():
+        return False
+    origin = role.get("from")
+    if not origin:
+        return True
+    names = [origin] if isinstance(origin, str) else list(origin)
+    return any(str(n).lower().removesuffix(".db") == "freesound" for n in names)
+
+
+def _roles_file(store: Store) -> str:
+    return os.path.join(store.base, ROLES_FILE)
+
+
+def _read_roles(store: Store) -> dict:
+    try:
+        with open(_roles_file(store), encoding="utf-8") as f:
+            found = json.load(f)
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_roles(store: Store, found: dict) -> None:
+    path = _roles_file(store)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(found, f, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+LOCAL_MATCH = 0.52   # a sound of freesound.db this close to a role's words (cosine, Freesound's CLAP space) counts as found
+# measured 2026-12-06 on 30 role searches: the search's own finds had medians 0.46-0.61 (Freesound's top 3 ~0.06
+# closer than what freesound.db held): a sound at 0.52 or more is as good as most searches bring
+
+
+def _search_key(text: str, flt: str, avoid: list, licenses) -> list:
+    return [text, flt, avoid, sorted(licenses)]
+
+
+def _known_search(known: dict, base: list):
+    """The search made before with these words, bounds, negative and licenses (any size): its key or None."""
+    for key in known:
+        try:
+            if json.loads(key)[:4] == base:
+                return key
+        except (ValueError, TypeError):
+            continue
+    return None
+
+
+def _duration_ok(flt: str, duration) -> bool:
+    import re
+    m = re.match(r"duration:\[([0-9.]+) TO ([0-9.]+|\*)\]", flt or "")
+    if not m or duration is None:
+        return True
+    low, high = float(m.group(1)), (float("inf") if m.group(2) == "*" else float(m.group(2)))
+    return low <= float(duration) <= high
+
+
+def local_matches(store: Store, vector, flt: str = "", avoid=(), licenses=("cc0", "by")) -> list:
+    """The sounds of freesound.db (previewed and analysed) for a role, closest to its words first:
+    [(cosine, id)], within its duration bounds and licenses, none named or tagged with the negative words,
+    none marked reverberant (as Freesound's own search filters them)."""
+    import numpy as np
+    if vector is None:
+        return []
+    target = np.asarray(vector, dtype=np.float32)
+    target = target / max(float(np.linalg.norm(target)), 1e-12)
+    allowed = {LICENSES[k] for k in licenses if k in LICENSES}
+    words = negative_words(list(avoid))
+    out = []
+    for r in store.db.execute("SELECT * FROM sounds WHERE clap IS NOT NULL AND preview_path IS NOT NULL "
+                              "AND preview_path != ''"):
+        if allowed and r["license"] not in allowed:
+            continue
+        if not _duration_ok(flt, r["duration"]) or (words and _named(r, words)):
+            continue
+        if json.loads(r["analysis"] or "{}").get("reverbness") is True or not os.path.exists(r["preview_path"]):
+            continue
+        v = np.frombuffer(r["clap"], dtype="<f4")
+        out.append((float(v @ target / max(float(np.linalg.norm(v)), 1e-12)), int(r["id"])))
+    out.sort(reverse=True)
+    return out
+
+
+def _shares(budget: int, needs: list) -> dict:
+    """The run's Freesound budget (freesound_candidates) over the roles still missing sounds: needs
+    [(role, missing)], each role given at most what it misses, the neediest (most missing) first, one at a
+    time round the roles until the budget or the needs end: {role: sounds to bring}."""
+    left = max(0, int(budget))
+    missing = {name: max(0, int(m)) for name, m in needs if int(m) > 0}
+    order = [name for name, _ in sorted(missing.items(), key=lambda item: -item[1])]
+    out: dict = {}
+    while left and any(out.get(n, 0) < missing[n] for n in order):
+        for name in order:
+            if left and out.get(name, 0) < missing[name]:
+                out[name] = out.get(name, 0) + 1
+                left -= 1
+    return out
+
+
+def ensure_roles(playground: str, roles: dict, candidates: int = 15, negative: str = "",
+                 licenses=("cc0", "by"), say=None, fs: "Freesound" = None, embed=None) -> dict:
+    """Every material role that may draw from Freesound (searches_freesound), before a run, saving the
+    day's requests: each role wants `candidates` sounds, and those of freesound.db (found and previewed before)
+    within LOCAL_MATCH of its words count first. A search made before (roles.json, same words, bounds,
+    negative and licenses) is not made again (its previews only fetched back when the cache let them go: no
+    request). What the roles still miss is brought from Freesound, `candidates` at most for the whole run
+    (_shares, the neediest first), each searched by its words and bounds, its "not" and the user's negative
+    prompt left out, its new finds previewed and
+    analysed into <playground>/databases/freesound.db. say(text): one line per role, for Max. embed(text):
+    the words' embedding in Freesound's space (default: the shipped core, in a child process, so the runner
+    loads no model itself). {role: {"ids": [...], "new": bool, "local": n} or {"error": why}, plus
+    "_requests": the API requests made}; a role that fails does not stop the others."""
+    from ..config import load_config
+    roles = {k: v for k, v in (roles or {}).items() if searches_freesound(v)}
+    if not roles or not playground:
+        return {}
+    with _ensuring:
+        store = Store(playground)
+        requests = []
+        try:
+            known = _read_roles(store)
+            out: dict = {}
+            pending: dict = {}   # role -> (text, key, ids, new, gone): searched, previews not yet fetched
+            plan: dict = {}      # role -> (text, flt, avoid, base, key or None)
+            for name, role in roles.items():
+                text = str(role["text"]).strip()
+                avoid = [t for t in (role.get("not"), negative) if t]
+                flt = role_filter(role)
+                base = _search_key(text, flt, avoid, licenses)
+                plan[name] = (text, flt, avoid, base, _known_search(known, base))
+            texts = {name: p[0] for name, p in plan.items() if p[4] is None}
+            vectors: dict = {}
+            if texts and embed is None:   # every unsearched role's words in one go (one child process)
+                try:
+                    from . import database_core
+                    vectors = dict(zip(texts, database_core.embed_texts(list(texts.values()))))
+                except Exception:  # noqa: BLE001 - each role tries alone below, and says its own failure
+                    vectors = {}
+
+            def fail(name, exc):
+                out[name] = {"error": str(exc)}
+                if say is not None:
+                    say(f"freesound: {name}: not searched ({exc}); the role draws from the databases only")
+
+            def vector_of(name):
+                if name not in vectors:
+                    if embed is not None:
+                        vectors[name] = embed(plan[name][0])
+                    else:
+                        from . import database_core
+                        vectors[name] = database_core.embed(text=plan[name][0])
+                return vectors[name]
+
+            # 0. freesound.db first: what it already holds counts; only the rest of `candidates` is searched
+            needs, local = [], {}
+            for name, (text, flt, avoid, base, key) in plan.items():
+                if key is not None:
+                    continue
+                try:
+                    good = [i for c, i in local_matches(store, vector_of(name), flt, avoid, licenses) if c >= LOCAL_MATCH]
+                except Exception as exc:  # noqa: BLE001
+                    fail(name, exc)
+                    continue
+                local[name] = good[:int(candidates)]
+                if len(good) >= int(candidates):
+                    out[name] = {"ids": local[name], "new": False, "local": len(good)}
+                    if say is not None:
+                        say(f"freesound: {name}: {len(good)} close sounds already in freesound.db, not searched")
+                else:
+                    needs.append((name, int(candidates) - len(good)))
+            shares = _shares(candidates, needs)
+            for name, missing in needs:
+                if name not in shares:
+                    out[name] = {"ids": local[name], "new": False, "local": len(local[name])}
+                    if say is not None:
+                        say(f"freesound: {name}: {len(local[name])} close sounds in freesound.db; not searched for "
+                            f"the {missing} more (the run's {int(candidates)} Freesound candidates went to other roles)")
+
+            # 1. the searches (the store is touched here, so one after another)
+            for name, (text, flt, avoid, base, key) in plan.items():
+                if key is None and name not in shares:
+                    continue
+                try:
+                    ids = list((known.get(key) or {}).get("ids") or []) if key else []
+                    new = key is None
+                    gone = [i for i in ids if not _has_preview(store, i)]
+                    if (new or gone) and fs is None:
+                        fs = Freesound(load_config().audio)
+                    if fs is not None and not hasattr(fs, "_counted"):
+                        _count_requests(fs, requests)
+                    if new:   # asked for as many more as it holds, so that its own ones can be skipped (one request either way)
+                        have = set(local.get(name) or [])
+                        found = find(fs, store, text=text, filter=flt, page_size=shares[name] + len(have),
+                                     licenses=licenses, negative=avoid, vector=vector_of(name))
+                        fresh = [int(r["id"]) for r in found["results"] if int(r["id"]) not in have][:shares[name]]
+                        ids = list(local.get(name) or []) + fresh
+                        gone = [i for i in fresh if not _has_preview(store, i)]
+                        key = json.dumps(base + [shares[name]])
+                    pending[name] = (text, key, ids, new, gone)
+                except Exception as exc:  # noqa: BLE001 - no key, no network, a refused search: the others go on
+                    fail(name, exc)
+
+            # 2. every role's previews at once: downloaded together, analysed in one pass of the core;
+            # if that fails, each role alone, so that one bad preview does not cost the others
+            everything = [i for (_, _, _, _, gone) in pending.values() for i in gone]
+            alone = False
+            if everything:
+                try:
+                    preview(fs, store, everything)
+                except Exception:  # noqa: BLE001 - tried again role by role below
+                    alone = True
+            for name, (text, key, ids, new, gone) in pending.items():
+                try:
+                    if gone and alone:
+                        preview(fs, store, gone)
+                    if new or gone:
+                        known[key] = {"role": name, "ids": ids, "at": _now()}
+                        _write_roles(store, known)
+                    out[name] = {"ids": ids, "new": new}
+                    if say is not None and (new or gone):
+                        say(f"freesound: {name}: {len(ids)} sounds for \"{text}\""
+                            + (f", {len(gone)} previewed and analysed" if gone else ""))
+                except Exception as exc:  # noqa: BLE001
+                    fail(name, exc)
+            if requests:
+                store.db.executemany("INSERT INTO requests(at, kind) VALUES(?, ?)", requests)
+                store.db.commit()
+                if say is not None:
+                    day = store.db.execute("SELECT COUNT(*) FROM requests WHERE at > ?",
+                                           (time.time() - 86400,)).fetchone()[0]
+                    say(f"freesound: {len(requests)} API requests for this run, {day} in the last 24 h (2000 a day)")
+            out["_requests"] = len(requests)
+            return out
+        finally:
+            store.close()
+
+
+def _count_requests(fs, into: list) -> None:
+    """Each API request of fs (its _get: searches and sound information; previews are not requests of the
+    day's) appended to `into` as (time, kind)."""
+    plain = fs._get
+
+    def counted(path, **params):
+        into.append((time.time(), "search" if path.startswith("/search") else "sound"))
+        return plain(path, **params)
+    fs._get = counted
+    fs._counted = True
+
+
+def _has_preview(store: Store, sound_id: int) -> bool:
+    r = store.row(sound_id)
+    return bool(r is not None and r["preview_path"] and os.path.isfile(r["preview_path"]))
+
+
+import threading as _threading  # noqa: E402
+_ensuring = _threading.Lock()   # one role search at a time (two instances: one roles.json, one cache)
 
 
 def trim(store: Store, keep=(), limit_mb: float = CACHE_MB) -> list:

@@ -228,3 +228,19 @@ function outline(g, x, y, w, h, radius, c) {
 }
 
 exports.outline = outline;
+
+/** Draw only inside r from here on (until unclip). False where the context cannot clip (the tests' mock):
+ * the caller then paints only what lies wholly inside. */
+function clipTo(g, r) {
+  if (typeof g.clip !== "function" || typeof g.reset_clip !== "function") return false;
+  g.rectangle(r.x, r.y, r.w, r.h);
+  g.clip();
+  return true;
+}
+
+function unclip(g) {
+  if (typeof g.reset_clip === "function") g.reset_clip();
+}
+
+exports.clipTo = clipTo;
+exports.unclip = unclip;

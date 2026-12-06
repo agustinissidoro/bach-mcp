@@ -46,7 +46,23 @@ Stages: received, queued, starting, sent (grey), thinking (a swelling dot), writ
 calling / running <tool> (spinners), done (a check), stopped (a square): both fade
 after 4 s; error (a cross) stays. prompt idle removes the icon.
 
-set_type generator|transformer|selector|synth|fx: the base panel of that type before any
+A buffer (a recipe's .json by spec_file, or set_type buffer: bachmcp.gui.params.buffer.js) keeps one size:
+presets (10 slots, kept in the panel and saved with the patch), the candidates (always there: each final
+render the code made for the prompt, a card each: ▶ hears it, a click chooses it; the tabs follow the
+one chosen), then tabs: qualities (the main one: the macros, sliders with a gradient), mixer (volumes as faders), params,
+layers, files (where each file is from: buffer_state, the runner's), material (the database's sounds per role), use only, plans. A tab that holds
+more than its window scrolls (the wheel); so does any panel's parameter list past a height. A button
+clicked lights for a moment. The status line says what our sound code is at (buffer_state "stage":
+rendering option k of n, a layer alone, writing ...). The layers tab hears a layer alone, as it is
+processed (panel solo: the runner renders it into <instance>.solo, played from outlet 1); the materials tab hears a unit through bachmcp.database.render~ (click: its part, alt: all of it); use only is a column
+each layer (use_only layer <layer> <files...>), search lists every sound it could take, clear frees them
+all (use_only layer none), render runs.
+Three more outlets then: 1 the player of the target (set <target>.<n>, 1: a new batch's first option,
+a candidate button, a layer alone from <instance>.solo.1), 2 bachmcp.database.render~ (database <path>,
+units <id>, play id <id>; stop), 3 a file player for a plain file (open <file>, seek <start> <end> | 1).
+The candidate buttons' write row sends panel write / writeall [layers] [dry] [<n>] out of outlet 0.
+
+set_type generator|transformer|selector|synth|fx|buffer: the base panel of that type before any
 algorithm is loaded (title row, output and, for a transformer or a selector, the
 source row); kept by clear and saved with the patch. The runner's type echo does
 the same. A synth or an fx (a spec_file's "type") looks its own way: knobs instead
@@ -60,7 +76,7 @@ loaded; without a name, or with none set: "No algorithm loaded.").
 
 autowatch = 1;
 inlets = 1;
-outlets = 1;
+outlets = 4;
 
 mgraphics.init();
 mgraphics.relative_coords = 0;
@@ -80,11 +96,55 @@ if (panel && jsarguments.length > 1 && !String(jsarguments[1]).startsWith("@")) 
 if (!panel) post("bachmcp.gui.params: cannot load bachmcp.gui.params.panel.js; the GUI_parameters folder must be in Max's search path\n");
 let autosizing = true;
 
-setinletassist(0, "from a runner's middle outlet: spec, set, status, source, source_mode; one_line_description <text>; prompt <stage> [detail]");
-setoutletassist(0, "to the runner: param <name> <value...>; capture, source_mode, auto_dump; bypass, mute");
+setinletassist(0, "from a runner's middle outlet: spec, set, status, source, source_mode; buffer_state dictionary <name> (a buffer's); one_line_description <text>; prompt <stage> [detail]");
+setoutletassist(0, "to the runner: param <name> <value...>; capture, source_mode, auto_dump; bypass, mute; a buffer's panel ..., use_only layer ...");
+setoutletassist(1, "a buffer's: to the player of the target: set <target>.<n>, then 1");
+setoutletassist(2, "a buffer's: to bachmcp.database.render~: database <path>, units <id>, play id <id> (or stop)");
+setoutletassist(3, "a buffer's: to sfplay~ 2, for a file that is not a unit of a database: open <file>, then seek <start> <end> (or 1: all of it)");
 
+// how long a sound lasts (ms, 0 unknown): its ■ turns back into ▶ then
+if (panel) {
+  panel.lengthOfBuffer = (name) => {
+    try {
+      return Math.max(0, new Buffer(name).length() || 0);
+    } catch (e) {
+      return 0;
+    }
+  };
+  panel.lengthOfFile = (path) => wavLength(path);
+}
+
+/** A WAV file's length in ms from its header; 0 for another format or a file that cannot be opened. */
+function wavLength(path) {
+  const f = new File(String(path), "read");
+  if (!f.isopen) return 0;
+  const bytes = (at, n) => {
+    f.position = at;
+    return f.readbytes(n) || [];
+  };
+  const text = (b) => String.fromCharCode(...b.map((c) => c & 255));
+  const number = (b) => b.reduceRight((sum, c) => sum * 256 + (c & 255), 0);  // little-endian
+  let ms = 0, rate = 0;
+  const head = bytes(0, 12);
+  if (text(head.slice(0, 4)) === "RIFF" && text(head.slice(8, 12)) === "WAVE") {
+    for (let at = 12; at + 8 <= f.eof;) {
+      const chunk = bytes(at, 8), id = text(chunk.slice(0, 4)), size = number(chunk.slice(4, 8));
+      if (id === "fmt ") rate = number(bytes(at + 16, 4));   // bytes a second
+      if (id === "data") {
+        if (rate) ms = (1000 * Math.min(size, f.eof - at - 8)) / rate;
+        break;
+      }
+      at += 8 + size + (size % 2);
+    }
+  }
+  f.close();
+  return ms;
+}
+wavLength.local = 1;
+
+// a message's outlet: 0 (the runner) unless the panel marked it (a buffer's players: 1, 2)
 function emit(messages) {
-  for (const m of messages) outlet(0, m);
+  for (const m of messages) outlet(m.outlet || 0, m.length === 1 ? m[0] : m);
 }
 emit.local = 1;
 
@@ -109,8 +169,9 @@ function build(data) {
   refresh();
   // the values this panel holds, back to the runner: sync, so that they run nothing (a load is not a run).
   // gen~ (synth, fx) has no runner and knows no "sync": it gets them plain, so the user's values
-  // survive a new version of the code
-  emit(panel.audio() ? kept : kept.map((m) => ["sync", ...m]));
+  // survive a new version of the code. A buffer's runner (max_runner.py) knows no "sync" either: plain,
+  // kept until its next run (auto dump 0; the run on load takes them)
+  emit(panel.audio() || panel.buffer() ? kept : kept.map((m) => ["sync", ...m]));
 }
 build.local = 1;
 
@@ -178,6 +239,9 @@ function spec_file(...pieces) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     return post(`bachmcp.gui.params: spec_file ${path} must hold an object with "params"\n`);
   }
+  // a recipe's .json (params by name, as send_buffer_process writes it): a buffer instance's panel
+  const recipe = data.params && typeof data.params === "object" && !Array.isArray(data.params);
+  if (recipe && !data.type) data.type = "buffer";
   try {
     data.params = panelParams(data.params);
   } catch (e) {
@@ -213,8 +277,25 @@ function source() {
 // the runner's request for a score (capture), meant for the roll beside the panel
 function dump() {}
 
-// the space's state (space state <path>), meant for the space view beside the panel
-function space() {}
+/** buffer_state dictionary <name>: what a buffer's runner says (runner.py's _state_said): what each
+ *  option in the target is made of, its layers, the candidates of a role, the pins; what to play
+ *  (outlet 1: set <target>.<member>, 1; a layer alone from <instance>.solo.1). Read at once: the
+ *  dictionary lives until the runner's next message. */
+function buffer_state(word, name) {
+  if (!panel) return;
+  if (word !== "dictionary") return post("bachmcp.gui.params: buffer_state wants dictionary <name>\n");
+  let data;
+  try {
+    data = JSON.parse(new Dict(name).stringify());
+  } catch (e) {
+    return post(`bachmcp.gui.params: buffer_state ${name} cannot be read (${e.message})\n`);
+  }
+  if (panel.setState(data)) {
+    emit(panel.stateMessages());
+    mgraphics.redraw();
+    startMoving();
+  }
+}
 
 function source_mode(flag) {
   if (panel && panel.setSourceMode(flag)) mgraphics.redraw();
@@ -251,7 +332,7 @@ function input_mode() {}
 function set_type(t) {
   if (!panel) return;
   const changed = panel.setType(t);
-  if (changed === null) return post(`bachmcp.gui.params: set_type is generator, transformer, selector, synth or fx, got ${t}\n`);
+  if (changed === null) return post(`bachmcp.gui.params: set_type is generator, transformer, selector, synth, fx or buffer, got ${t}\n`);
   if (changed) refresh();
 }
 
@@ -274,16 +355,22 @@ function one_line_description(...text) {
 // redraws while the icon moves; stops by itself once it is still or gone
 const animation = new Task(() => {
   mgraphics.redraw();
-  if (!panel || !panel.promptMoving()) animation.cancel();
+  if (!panel || (!panel.promptMoving() && !panel.animating())) animation.cancel();
 });
 animation.interval = 50;
+
+// a button lit, or the sound being rendered: redraws until it is over
+function startMoving() {
+  if (panel && (panel.promptMoving() || panel.animating())) animation.repeat();
+}
+startMoving.local = 1;
 
 // prompt <stage> [detail...]
 function prompt(stage, ...detail) {
   if (!panel) return;
   if (!panel.setPrompt(stage, detail.join(" "))) return;
   mgraphics.redraw();
-  if (panel.promptMoving()) animation.repeat(); else animation.cancel();
+  if (panel.promptMoving() || panel.animating()) animation.repeat(); else animation.cancel();
 }
 
 function status(kind, ...text) {
@@ -312,6 +399,7 @@ function bang() {
 
 function autosize(on) {
   autosizing = Boolean(on);
+  if (panel) panel.autoFit = autosizing;
   refresh();
 }
 
@@ -342,6 +430,7 @@ function onclick(x, y, button, cmd, shift, capslock, option, ctrl) {
   if (!panel) return;
   emit(panel.mouseDown(x, y, { shift: Boolean(shift), alt: Boolean(option), cmd: Boolean(cmd) }));
   mgraphics.redraw();
+  startMoving();   // the button clicked is lit for a moment
 }
 onclick.local = 1;
 
@@ -359,6 +448,12 @@ function ondblclick(x, y) {
   mgraphics.redraw();
 }
 ondblclick.local = 1;
+
+// the wheel, or two fingers on a pad: a buffer's tab lists scroll
+function onwheel(x, y, dx, dy) {
+  if (panel && panel.wheel && panel.wheel(x, y, dy)) mgraphics.redraw();
+}
+onwheel.local = 1;
 
 // the tooltip: one redraw once the pointer has rested on a name long enough
 const tipTimer = new Task(() => mgraphics.redraw());

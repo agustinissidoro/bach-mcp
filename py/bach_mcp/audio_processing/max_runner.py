@@ -5,9 +5,9 @@ so a buffer instance's code iterates the same way whether the MCP server is runn
 With the server, send_buffer_process asks this runner for its listen test through files (the
 runner looks for the request itself: below) and the sound that test made becomes the first option
 in the target when the patch then loads and runs the recipe: the recipe is rendered once, here,
-with this runner's settings. The patch needs nothing for it. The settings are written to
-<playground>/recipes/.settings/<name>.json whenever they change; the server reads them there
-(what the model is told, what its checks refuse).
+with this runner's settings. The patch needs nothing for it. The settings are held here and published
+in shared memory whenever they change; the server reads them there (what the model is told, what its
+checks refuse).
 
     [bachmcp.python @python <the package's .venv/bin/python> @folder <the package>]
     run py/bach_mcp/audio_processing/max_runner.py
@@ -24,7 +24,10 @@ what it found, and loads the code it found as try_load does (below):
     <instance> load_buffer_process <instance>.json   recipes/<instance>.py and its panel are there
     <instance> no_buffer_panel <instance>.json       the .py is there, its panel is not
     <instance> no_buffer_process <instance>.py       no process yet: prompt the instance for one
-    load <instance>.py                               then, when the .py was there and it loaded
+    load <instance>.py                               then, when the .py was there and it loaded; with
+                                                     its .json too, a run follows whose options the
+                                                     panel does not play (reopening a patch renders
+                                                     the recipe's candidates again)
 
 Then, with call (the hub's verbs). After set_name they take no instance name, the runner
 serves that one (a first word equal to the name is dropped); without set_name, the instance
@@ -33,16 +36,25 @@ name comes first, as the hub takes them:
     call buffer_process_source [<name>] <shmbuffer>    the bachmcp.shmbuffer~ it reads (default <name>-in)
     call buffer_process_target [<name>] <pshmbuffer>   the bachmcp.pshmbuffer~ it writes (default <name>,
                                                        the instance's own name): a run's options are
-                                                       .1 .. .N (variations); 17 characters at most
+                                                       .1 .. .N (variations); 17 characters at most.
+                                                       A bachmcp.shmbuffer~ instead holds one sound:
+                                                       each run makes option 1 only, into it.
+                                                       No name (or none): the instance's name again.
+                                                       Also buffer_settings target [<name>]
     call buffer_process_run [<name>]                   run recipes/<name>.py on its source
-    call buffer_process_param [<name>] <param> <value> ...   a panel change: kept, then a run
-    call buffer_settings [<name>] <setting> <words> ...      soundfile_sources, fx, variations, material_use, material_exclude ...
+    call buffer_process_param [<name>] <param> <value> ...   a panel change: kept, then a run with auto_dump 1
+    call auto_dump [<name>] 0|1                        0 (default): panel changes (params, qualities, pins)
+                                                       are kept until buffer_process_run (the patch's bang);
+                                                       1: each change runs
+    call buffer_settings [<name>] <setting> <words> ...      soundfile_sources, fx, variations, use_only, use, database_mix ...
+                                                       (settings.py); buffer_settings database <database> ...
+                                                       is call database below, buffer_settings target <name>
+                                                       is call buffer_process_target
     call buffer_process_stop [<name>]                  end the run in progress
-    call buffer_space [<name>] <verb> <words> ...      the space view (runner.py): open, point <quality>
-                                                       <pos> ..., go <member>, pin <role> <unit> ...,
-                                                       unpin <role>, candidates <role> [<unit>],
-                                                       more, variations <n>, variety <v>,
-                                                       again <batch> <option>, clear, off
+    call buffer_panel [<name>] <verb> <words> ...      the panel's own verbs (runner.py): open, run,
+                                                       candidate <n>|all, candidates <role> [<unit>],
+                                                       pin <role> <unit> ..., unpin <role>,
+                                                       solo <layer> [<member>] (into <name>.solo)
     call write [<name>] [<member>]                     <target>.<member> (1) made ready to be written to a
                                                        file: from Freesound previews, their originals
                                                        fetched and the member rendered again with them
@@ -50,7 +62,8 @@ name comes first, as the hub takes them:
                                                        → <name> write_buffer <member>   write it now
                                                        → <name> process_error write ...  (not written)
     call remove [<name>]                               stop it and end its worker
-    call database [<name>] <database> ...              the databases the recipe draws from and
+    call database [<name>] <database> ...              (or buffer_settings database ...)
+                                                       the databases the recipe draws from and
                                                        analyses with (audio_corpus.corpus()):
                                                        a name: <playground>/databases/<name>(.db)
                                                        (sub/folder/name too); a full path
@@ -75,7 +88,7 @@ the file was not loaded, or changed on disk since, the worker executes it first,
                                                        syntax error, a failed import: with its line)
 
 What send_buffer_process asks, without Max: it writes the draft and a request into
-recipes/.history/.<name>.listen.json; this runner looks for it every LISTEN_POLL_SECONDS
+.<name>.listen.json in the scratch folder (utilities/scratch.py); this runner looks for it every LISTEN_POLL_SECONDS
 (runner.answer_listens), says it took it in .<name>.listening.json ({"id"}) at once, runs the
 listen test (checked on the test sound, run on the real source with this runner's settings,
 described; nothing reaches the target) and writes its answer into .<name>.listened.json. Once the
@@ -105,9 +118,9 @@ What comes out of the left outlet besides is what the hub sends Max, word for wo
     <name> process_error <text>
     <name> process_stopped
     <name> error <text>                              a setting refused
-    set <param> <value...>                           a value the space set (for the panel; no name first)
-    space state <path>                               the space's state, a JSON file (for the space view;
-                                                     no name first)
+    set <param> <value...>                           a value for the panel (no name first)
+    buffer_state <dictionary>                        what the panel shows: the options, their files and
+                                                     layers, candidates, pins, what to play (no name first)
     set_name <instance>                              the name taken
     playground <folder>                              the playground taken (set_playground <folder>
                                                      when it came as set_playground)
@@ -170,13 +183,15 @@ def _search() -> None:
         out(name, "no_buffer_panel", f"{name}.json")
     else:
         out(name, "load_buffer_process", f"{name}.json")
+        _load(name, quiet=True, then_run=True)   # a recipe with its panel: its options rendered, not played
+        return
     _load(name, quiet=True)
 
 
 def _send(*said) -> None:
-    """The runner's lines, as the hub sends them (<name> first); the space's (set, space) without the
-    name: [routepass space set] sends them to the panel and the space view."""
-    if len(said) > 1 and said[1] in ("space", "set"):
+    """The runner's lines, as the hub sends them (<name> first); the panel's (set, buffer_state)
+    without the name: [routepass set buffer_state] sends them to the panel."""
+    if len(said) > 1 and said[1] in ("set", "buffer_state"):
         said = said[1:]
     out(*said)
 
@@ -245,10 +260,11 @@ _loaded = threading.Event()   # no load in progress (a run after a listen test w
 _loaded.set()
 
 
-def _load(who: str, quiet: bool) -> None:
+def _load(who: str, quiet: bool, then_run: bool = False) -> None:
     """recipes/<who>.py into its worker, on a thread of its own (a slow import never holds up a
     stop or a param): load <who>.py when it loaded; otherwise process_error, or with quiet only
-    the log (try_load). After a listen test, the sound it made stays in the worker for the run
+    the log (try_load). then_run: once loaded, a batch whose options the panel does not play
+    (a patch opened on a recipe it had: its candidates there again). After a listen test, the sound it made stays in the worker for the run
     that follows (buffer_process_run commits it)."""
     global _waiting
     _waiting = None  # a load of any kind: an earlier try_load waits no more
@@ -261,6 +277,8 @@ def _load(who: str, quiet: bool) -> None:
             _loaded.set()
         if answer.get("ok"):
             out("load", f"{who}.py")
+            if then_run:
+                runner.run(who, play=False)   # waits settle + quiet: the settings and panel values resent meanwhile
             return
         where = f"line {answer['line']}: " if answer.get("line") else ""
         if quiet:
@@ -275,7 +293,7 @@ LISTEN_POLL_SECONDS = 0.2     # how often the runner looks for a listen request 
 
 
 def _watch_listens() -> None:
-    """send_buffer_process's listen tests, found by the runner itself in recipes/.history (runner.
+    """send_buffer_process's listen tests, found by the runner itself in the scratch folder (runner.
     answer_listens): nothing goes through the patch, which only loads and runs as it always did."""
     while True:
         try:
@@ -313,7 +331,7 @@ def try_load(*args):
 @on
 def listen(*args):
     """send_buffer_process's listen test, run here (see the module's docstring): <name> listening <id> at
-    once, <name> listened <id> when its answer is in recipes/.history/.<name>.listened.json."""
+    once, <name> listened <id> when its answer is in .<name>.listened.json in the scratch folder."""
     who, rest = _who("listen", args)
     request_id = str(rest[0]) if rest else ""
     runner._listens_taken[who] = request_id   # taken here: the watch (_watch_listens) leaves it
@@ -362,8 +380,17 @@ def buffer_process_source(*args):
 
 @on
 def buffer_process_target(*args):
-    who, rest = _who("buffer_process_target", args, 1)
-    runner.set_target(who, str(rest[0]))
+    who, rest = _who("buffer_process_target", args)
+    _set_target(who, _words(rest))
+
+
+def _set_target(who: str, words: list) -> None:
+    """call buffer_process_target and buffer_settings target: the memory the instance writes; no name
+    (or none): the instance's own name, the default."""
+    if len(words) > 1:
+        out(who, "error", "target: one name, a bachmcp.pshmbuffer~ or a bachmcp.shmbuffer~ (none: the instance's name)")
+        return
+    runner.set_target(who, words[0] if words and words[0].lower() != "none" else who)
 
 
 @on
@@ -384,6 +411,13 @@ def buffer_process_run(*args):
 
 
 @on
+def auto_dump(*args):
+    """auto_dump [<name>] 0|1: 1, a panel change runs; 0 (the default), it waits for buffer_process_run (bang)."""
+    who, rest = _who("auto_dump", args, 1)
+    runner.set_auto(who, str(rest[0]).strip() not in ("0", "0.0", "off", "false"))
+
+
+@on
 def buffer_process_param(*args):
     who, rest = _who("buffer_process_param", args, 2)
     runner.set_param(who, str(rest[0]), _words(rest[1:]))
@@ -392,16 +426,32 @@ def buffer_process_param(*args):
 @on
 def buffer_settings(*args):
     who, rest = _who("buffer_settings", args, 1)
+    key = str(rest[0]).lower()
+    if key == "database":   # the same as call database, for this instance
+        _set_database(who, _words(rest[1:]))
+        return
+    if key == "target":     # the same as call buffer_process_target
+        _set_target(who, _words(rest[1:]))
+        return
+    if key == "source":     # the same as call buffer_process_source; none: the default (<name>-in)
+        words = _words(rest[1:])
+        if words and words[0].lower() != "none":
+            runner.set_source(who, words[0])
+        return
+    if key == "candidates":   # the patch's attribute name for variations: how many options a run makes
+        rest = ("variations",) + tuple(rest[1:])
+    if key == "database_levels":   # the patch's attribute name for database_level
+        rest = ("database_level",) + tuple(rest[1:])
     why = runner.set_setting(who, str(rest[0]), _words(rest[1:]))
     if why:
         out(who, "error", why)
 
 
 @on
-def buffer_space(*args):
-    """The space view's messages (runner.py: open, point, go, pin, unpin, candidates, more, again, variations, variety, clear, off)."""
-    who, rest = _who("buffer_space", args, 1)
-    runner.space(who, str(rest[0]), _words(rest[1:]))
+def buffer_panel(*args):
+    """The panel's verbs (runner.py: open, run, candidate, candidates, pin, unpin, solo)."""
+    who, rest = _who("buffer_panel", args, 1)
+    runner.panel(who, str(rest[0]), _words(rest[1:]))
 
 
 @on
@@ -445,12 +495,14 @@ def _database_word(word: str) -> str:
 @on
 def database(*args):
     """The databases the instance's recipe may draw from: see the module's docstring."""
-    if name:
-        who, words = name, [str(a) for a in (args[1:] if args and str(args[0]) == name else args)]
-    elif args:
-        who, words = str(args[0]), [str(a) for a in args[1:]]
-    else:
-        raise TypeError("database needs the instance name first (or call set_name <instance> before)")
+    who, words = _who("database", args)
+    _set_database(who, _words(words))
+
+
+def _set_database(who: str, words: list) -> None:
+    """call database and buffer_settings database: the instance's soundfile_sources become these
+    databases, its sound-file folders kept, and Freesound kept when it was on (freesound 1 comes
+    before database at load: only freesound 0 takes it off)."""
     try:
         found = [_database_word(w) for w in words] or ["database"]   # no word: bachmcp.toml's
     except ValueError as exc:
@@ -458,7 +510,10 @@ def database(*args):
         return
     if "none" in found:
         found = [w for w in found if w != "none"]
-    kept = runner.settings(who).paths()                              # sound-file folders stay
+    current = runner.settings(who)
+    kept = current.paths()                                           # sound-file folders stay
+    if current.freesound and "freesound" not in found:               # and Freesound, when it was on
+        kept = kept + ["freesound"]
     why = runner.set_setting(who, "soundfile_sources", (found + kept) or ["none"])
     if why:
         out(who, "error", f"database: {why}")

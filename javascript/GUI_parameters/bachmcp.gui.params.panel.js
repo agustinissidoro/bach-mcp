@@ -70,13 +70,18 @@ var THEME = base.THEME,
   label = base.label,
   outline = base.outline,
   dot = base.dot,
-  color = base.color;
+  color = base.color,
+  clipTo = base.clipTo,
+  unclip = base.unclip;
 var makeElement = elements.makeElement;
+var buffer = need("bachmcp.gui.params.buffer.js");
 
 // The algorithm's type (the spec's type), as the runner says it.
-var TYPES = { generator: true, transformer: true, selector: true, fx: true, synth: true };
+var TYPES = { generator: true, transformer: true, selector: true, fx: true, synth: true, buffer: true };
 // The types that make sound (gen~): their own look (see place).
 var AUDIO = { fx: true, synth: true };
+// The types drawn with dials instead of sliders: gen~'s and a buffer's (bachmcp.gui.params.buffer.js).
+var KNOBS = { fx: true, synth: true, buffer: true };
 // Panels saved before the spec said type: their kind.
 var TYPE_OF_KIND = { producer: "generator", transformer: "transformer", selector: "selector" };
 
@@ -113,12 +118,45 @@ Panel.prototype.clear = function () {
   this.involutive = false;  // selectors: sel (false) or select (true)
   this.selectionOnly = true;  // selectors: dump_selection_only
   this.bypass = false;
-  this.autoDump = true;  // "auto_dump 1|0": every change outputs a score (the runner's default)
+  this.autoDump = true;  // "auto_dump 1|0": every change outputs a score (the runner's default); a buffer: off
+  this.autoDumpChosen = false;  // the toggle clicked (kept with the patch): a buffer then keeps it as set
   this.mute = false;  // synth and fx: "mute 0|1"
   this.withinSelection = false;  // process_only_selection
   this.pitchSnap = 3;  // the output's pitches: 0 semitones, 1 quarter tones, 3 free
   this.timeSnap = 0;   // time sliders: 0 their own grid, 1 100 ms, 2 10 ms
   this.presets = { current: 0, stored: {} };  // as the runner says (setPresets)
+  this.pressed = null;   // the button last clicked: {rect, at}, lit for PRESS_MS (see press)
+  this.autoFit = true;   // the panel's height follows its content, up to VIEW_MAX (autosize 0: the box decides)
+  this.clearBuffer();  // a buffer's qualities, layers, files in use, plans
+};
+
+var PRESS_MS = 320;      // a clicked button stays lit this long
+var VIEW_MAX = 330;      // the most height (at chrome 1) the scrolling part of a panel takes: more scrolls
+
+/** A click on a button: lit for PRESS_MS (the v8ui redraws once it is over). r: its rectangle. */
+Panel.prototype.press = function (r, text) {
+  if (!r) return;
+  this.pressed = { x: r.x, y: r.y, w: r.w, h: r.h, at: this.clock(), text: text || "" };
+};
+
+/** The ms the lit button has left (0: none lit). */
+Panel.prototype.pressWait = function () {
+  if (!this.pressed) return 0;
+  var left = PRESS_MS - (this.clock() - this.pressed.at);
+  if (left <= 0) {
+    this.pressed = null;
+    return 0;
+  }
+  return left;
+};
+
+/** The lit button's overlay, over everything: a bright ring and a wash of the fill colour. */
+Panel.prototype.paintPressed = function (g) {
+  var left = this.pressWait();
+  if (!left) return;
+  var a = Math.min(1, left / (PRESS_MS * 0.6)), r = this.pressed, C = this.chrome || 1;
+  rounded(g, r.x, r.y, r.w, r.h, 4 * C, [THEME.fill[0], THEME.fill[1], THEME.fill[2], 0.45 * a]);
+  outline(g, r.x - C, r.y - C, r.w + 2 * C, r.h + 2 * C, 5 * C, [1, 1, 1, 0.9 * a]);
 };
 
 var PRESET_SLOTS = 10;
@@ -146,10 +184,10 @@ Panel.prototype.setType = function (type) {
   var t = String(type);
   if (!TYPES[t]) return null;
   if (t === this.type) return false;
-  var wasAudio = this.audio();
+  var wasKnobs = this.knobs();
   this.type = t;
   // sliders become knobs, or knobs sliders: the same parameters, drawn the other way
-  if (this.items.length && wasAudio !== this.audio()) this.setSpec(this.snapshot());
+  if (this.items.length && wasKnobs !== this.knobs()) this.setSpec(this.snapshot());
   this.places = null;
   this.width = 0;
   return true;
@@ -160,9 +198,15 @@ Panel.prototype.audio = function () {
   return AUDIO[this.type] === true;
 };
 
-/** Bypass: every type but a synth (it has no sound coming in to pass through). */
+/** Dials instead of sliders: gen~ (synth, fx) and a buffer. */
+Panel.prototype.knobs = function () {
+  return KNOBS[this.type] === true;
+};
+
+/** Bypass: every type but a synth (it has no sound coming in to pass through) and a buffer
+ *  (its recipe renders a new sound: there is nothing to pass through). */
 Panel.prototype.hasBypass = function () {
-  return this.type !== "synth";
+  return this.type !== "synth" && this.type !== "buffer";
 };
 
 /** Transformers and selectors work on a source: they have the source card. */
@@ -191,7 +235,8 @@ Panel.prototype.setSpec = function (spec) {
   var messages = [];
   var params = spec.params || [];
   for (i = 0; i < params.length; i++) {
-    var item = makeElement(params[i], { knobs: this.audio() });
+    // a buffer's volumes (a dB unit, a gain or level name) go to its mixer: upright faders
+    var item = makeElement(params[i], { knobs: this.knobs(), fader: type === "buffer" && buffer.isVolume(params[i]) });
     var was = old[item.name];
     if (was && was.type === item.type && was.kind === item.kind && was.unit === item.unit) {
       if (params[i].display === undefined) item.display = was.display;
@@ -203,6 +248,8 @@ Panel.prototype.setSpec = function (spec) {
     this.items.push(item);
   }
   this.applyGrids();
+  if (this.buffer()) this.setBufferSpec(spec, spec.qualityPositions);
+  else this.clearBuffer();
   this.active = null;
   this.width = 0;
   this.places = null;
@@ -210,7 +257,11 @@ Panel.prototype.setSpec = function (spec) {
   if (this.hasSource() && this.sourceMode !== "nondestructive") messages.push(["source_mode", 0]);
   if (this.type === "selector" && !this.selectionOnly) messages.push(["dump_selection_only", 0]);
   if (this.bypass && this.hasBypass()) messages.push(["bypass", 1]);
-  if (!this.autoDump && !this.audio()) messages.push(["auto_dump", 0]);
+  // a buffer: auto dump off unless clicked on (move many dials, then process); said on every load,
+  // its runner starts at 0 as well
+  if (this.buffer() && !this.autoDumpChosen) this.autoDump = false;
+  if (this.buffer()) messages.unshift(["auto_dump", this.autoDump ? 1 : 0]);   // first: before the values
+  else if (!this.autoDump && !this.knobs()) messages.push(["auto_dump", 0]);
   if (this.mute && this.audio()) messages.push(["mute", 1]);
   if (this.hasSource() && this.withinSelection) messages.push(["process_only_selection", 1]);
   if (this.pitchSnap !== 3) messages.push(["snap", this.pitchSnap]);
@@ -309,7 +360,7 @@ function stateOf(states, value) {
 
 /** The toggle's state for this item: [value, text, step], or null if it has none. */
 Panel.prototype.snapState = function (item) {
-  var states = this.audio() ? null : snapStates(item);
+  var states = this.knobs() ? null : snapStates(item);
   if (!states) return null;
   return states[stateOf(states, pitchy(item) ? this.pitchSnap : this.timeSnap)];
 };
@@ -584,7 +635,7 @@ Panel.prototype.place = function (width, compact, s, extra) {
   this.k = k;
   this.width = width;
   this.rows = [];
-  var p = { autoDump: null, within: null, bypass: null, mute: null, capture: null, mode: null, only: null,
+  var p = { autoDump: null, process: null, within: null, bypass: null, mute: null, capture: null, mode: null, only: null,
     snap: null, reset: null, presets: [], sections: [] };
   var audio = this.audio();
   this.places = p;
@@ -592,9 +643,15 @@ Panel.prototype.place = function (width, compact, s, extra) {
   var section = compact ? v(14) : k.section;
   var y = k.title + this.descriptionHeight() + k.gap;
   var left = width - k.pad + v(4);
-  if (!audio) {
+  if (!this.knobs() || this.buffer()) {   // a buffer too: auto dump and process (synths and fx: none)
     p.autoDump = { x: width - k.pad - v(62), y: (k.title - k.button) / 2, w: v(62), h: k.button };
     left = p.autoDump.x;
+  }
+  // process: bang, the current settings run now (what auto dump 0 waits for): a buffer's always,
+  // another type's while auto dump is off
+  if (this.buffer() || (!this.knobs() && !this.autoDump)) {
+    p.process = { x: left - v(4) - v(52), y: (k.title - k.button) / 2, w: v(52), h: k.button };
+    left = p.process.x;
   }
   if (!this.items.length && !this.title && !this.type) return y + k.row + k.status;
   if (this.hasBypass()) {
@@ -633,25 +690,28 @@ Panel.prototype.place = function (width, compact, s, extra) {
     for (var ps = 0; ps < PRESET_SLOTS; ps++) p.presets.push({ x: m.pad + ps * (pw + pg), y: y, w: pw, h: k.button, slot: ps + 1 });
     y += k.button + k.gap;
   }
-  // parameters (no reset button: the reset message, or a double-click on each control)
-  var head = { text: "parameters" + (this.items.length ? " · " + this.items.length : ""), y: y, h: section };
-  p.sections.push(head);
-  y += section + v(2);
+  // a buffer: the candidates, always there, then the tab bar; the tab chosen draws under it
+  var tabsEnd = 0;
+  if (this.buffer()) {
+    p.cand = { x: m.pad, y: y, w: inner, h: v(buffer.CAND_H) };
+    y += p.cand.h + k.gap;
+    y = this.placeTabs(p, y, inner, m, v) + k.gap;
+    tabsEnd = y;
+  }
   // each element at this scale, and the value one pixel of its control moves (free values)
-  var tall = 0, i, item;
+  var tall = 0, i, item, faders = [];
   for (i = 0; i < this.items.length; i++) {
     item = this.items[i];
     item.scale = s;
     item.resolution = item.range && !(item.step > 0) ? (item.range[1] - item.range[0]) / Math.max(1, inner - u(16)) : 0;
     if (item.tall) tall++;
+    if (item.fader) faders.push(item);
   }
   var share = tall && extra > 0 ? extra / tall : 0;
-  y = this.placeKnobs(y, inner, compact, u, m);
   var vw = this.valueWidth();
   var lw = clamp(Math.round(inner * 0.28), m.labelMin, m.labelMax);
-  for (i = 0; i < this.items.length; i++) {
-    item = this.items[i];
-    if (item.knob) continue;
+  var self = this;
+  var placeRow = function (item, y) {
     var row = { item: item, y: y };
     var ch = item.tall ? u(item.tall) + Math.min(share, u(item.tall) * (M.tallGrow - 1)) : m.row;
     if (compact && !item.tall) {
@@ -665,26 +725,94 @@ Panel.prototype.place = function (width, compact, s, extra) {
       row.control = { x: m.pad + u(8), y: y + u(4) + m.head + u(2), w: inner - u(16), h: ch };
       row.h = u(4) + m.head + u(2) + ch + u(6);
     }
-    if (this.snapState(item)) {
+    if (self.snapState(item)) {
       // the snap toggle, left of the value
       row.snapToggle = { x: row.value.x - u(42), y: row.value.y + (row.value.h - u(16)) / 2, w: u(38), h: u(16) };
       if (compact) row.control.w -= u(42);
       else row.label.w -= u(42);
     }
-    this.rows.push(row);
-    y += row.h + (compact ? u(2) : m.gap);
+    self.rows.push(row);
+    return y + row.h + (compact ? u(2) : m.gap);
+  };
+  var scrollTop, key, viewH, contentH, tab = this.tab;
+  if (this.buffer()) {
+    // a tab of its own each: qualities (the macros), mixer, params; the others paint themselves
+    scrollTop = y;
+    if (tab === "qualities") {
+      // thin, one line each (name, ends and track, value), as tall as lets them all fit the window
+      // (down to a minimum: then it scrolls)
+      var nq = this.qualities.length, qgap = v(3), qwin = v(buffer.TAB_H);
+      var qh = clamp((qwin - qgap * Math.max(0, nq - 1)) / Math.max(1, nq), v(13), v(22));
+      var qlw = clamp(Math.round(inner * 0.24), m.labelMin, m.labelMax), qvw = Math.min(vw, v(46));
+      for (var qd = 0; qd < nq; qd++) {
+        var qi = this.qualities[qd].item;
+        qi.scale = s;
+        qi.resolution = 0;
+        var lx = m.pad + u(6);
+        var qrow = { item: qi, y: y, h: qh + qgap,
+          label: { x: lx, y: y, w: qlw, h: qh },
+          value: { x: width - m.pad - u(6) - qvw, y: y, w: qvw, h: qh } };
+        qrow.control = { x: lx + qlw + u(4), y: y, w: qrow.value.x - lx - qlw - u(8), h: qh };
+        this.rows.push(qrow);
+        y += qh + qgap;
+      }
+    } else if (tab === "mixer") {
+      if (faders.length) y = this.placeFaders(y, inner, compact, u, m, faders);
+    } else if (tab === "params") {
+      y = this.placeKnobs(y, inner, compact, u, m);
+      for (i = 0; i < this.items.length; i++) {
+        item = this.items[i];
+        if (item.knob || item.fader) continue;
+        y = placeRow(item, y);
+      }
+    }
+    key = tab;
+    contentH = y - scrollTop;
+    viewH = v(buffer.TAB_H) + (this.autoFit ? 0 : Math.max(0, this.height - (tabsEnd + v(buffer.TAB_H) + k.status)));
+  } else {
+    // parameters: the header stays, the cards scroll in a window that does not grow past VIEW_MAX
+    p.sections.push({ text: "parameters" + (this.items.length ? " \u00b7 " + this.items.length : ""), y: y, h: section });
+    y += section + v(2);
+    scrollTop = y;
+    y = this.placeKnobs(y, inner, compact, u, m);
+    for (i = 0; i < this.items.length; i++) {
+      item = this.items[i];
+      if (item.knob || item.fader) continue;
+      y = placeRow(item, y);
+    }
+    key = "params";
+    contentH = y - scrollTop;
+    viewH = Math.min(contentH, v(this.viewMax || VIEW_MAX));
+    if (!this.autoFit) viewH = this.height > 0 ? Math.min(contentH, Math.max(v(60), this.height - scrollTop - k.status)) : contentH;
   }
-  return y + k.status;
+  // the window: what scrolls is moved up by the scroll, and only the window answers clicks
+  var own = this.buffer() && !this.isDialTab();   // the other tabs scroll themselves, as they paint
+  var most = Math.max(0, contentH - viewH);
+  var scrolled = own ? 0 : clamp(this.scrolls[key] || 0, 0, most);
+  if (!own) {
+    this.scrolls[key] = scrolled;
+    this.tabContent = contentH;
+  }
+  for (i = 0; i < this.rows.length; i++) {
+    var rr = this.rows[i];
+    rr.scrolled = true;
+    rr.y -= scrolled;
+    var rects = ["label", "value", "control", "card", "snapToggle"];
+    for (var rk = 0; rk < rects.length; rk++) if (rr[rects[rk]]) rr[rects[rk]].y -= scrolled;
+  }
+  p.view = { x: m.pad, y: scrollTop, w: inner, h: viewH };
+  if (this.buffer()) p.tabArea = p.view;
+  return scrollTop + viewH + (this.buffer() ? v(4) : 0) + k.status;
 };
 
 /**
  * The knobs, first, in a grid of cards: the name above each knob, its value under
  * it (click the value to show it another way). Returns where the next row goes.
  */
-Panel.prototype.placeKnobs = function (y, inner, compact, u, m) {
-  var knobs = [], i;
-  for (i = 0; i < this.items.length; i++) {
-    var it = this.items[i];
+Panel.prototype.placeKnobs = function (y, inner, compact, u, m, list) {
+  var knobs = [], i, from = list || this.items;
+  for (i = 0; i < from.length; i++) {
+    var it = from[i];
     if (!it.knob) continue;
     knobs.push(it);
     // a free knob: the value one pixel of its travel moves (a log knob formats by its own magnitude)
@@ -708,6 +836,26 @@ Panel.prototype.placeKnobs = function (y, inner, compact, u, m) {
   return y + Math.ceil(knobs.length / cols) * (ch + gap);
 };
 
+/** A buffer's mixer: its volumes as upright faders, side by side, the name above, the value under. */
+Panel.prototype.placeFaders = function (y, inner, compact, u, m, faders) {
+  var gap = m.gap, h = u(compact ? 70 : 96);
+  var cols = Math.max(1, Math.min(faders.length, Math.floor((inner + gap) / (u(compact ? 46 : 56) + gap))));
+  var cw = (inner - (cols - 1) * gap) / cols;
+  var ch = u(4) + m.head + h + m.head + u(6);
+  for (var i = 0; i < faders.length; i++) {
+    var it = faders[i];
+    it.resolution = !(it.step > 0) ? (it.range[1] - it.range[0]) / Math.max(1, h - u(14)) : 0;
+    var cx = m.pad + (i % cols) * (cw + gap), cy = y + Math.floor(i / cols) * (ch + gap);
+    this.rows.push({
+      item: it, y: cy, h: ch, card: { x: cx, y: cy, w: cw, h: ch },
+      label: { x: cx + u(3), y: cy + u(4), w: cw - u(6), h: m.head },
+      control: { x: cx + u(3), y: cy + u(4) + m.head, w: cw - u(6), h: h },
+      value: { x: cx + u(3), y: cy + u(4) + m.head + h, w: cw - u(6), h: m.head }
+    });
+  }
+  return y + Math.ceil(faders.length / cols) * (ch + gap);
+};
+
 function button(g, r, text, on, hot, s) {
   s = s || 1;
   rounded(g, r.x, r.y, r.w, r.h, 4 * s, on ? THEME.fill : (hot ? THEME.buttonHover : THEME.button));
@@ -726,8 +874,8 @@ Panel.prototype.paint = function (g, width, height) {
   // title row
   box(g, 0, 0, width, k.title, THEME.header);
   box(g, 0, k.title - 1, width, 1, THEME.line);
-  var kindText = this.title || this.type ? this.type || "generator" : "";
-  var titleLeftmost = p.mute || p.bypass || p.autoDump;
+  var kindText = this.title || this.type ? this.type || "generator" : "";  // a buffer's too: "buffer"
+  var titleLeftmost = p.mute || p.bypass || p.process || p.autoDump;
   var titleRight = titleLeftmost ? titleLeftmost.x - v(6) : width - k.pad;
   if (kindText) {
     var kw = v(kindText.length * 6 + 14);
@@ -764,6 +912,7 @@ Panel.prototype.paint = function (g, width, height) {
   if (p.mute) button(g, p.mute, this.mute ? "muted" : "mute", this.mute, this.hot(p.mute), C);
   if (p.bypass) button(g, p.bypass, this.bypass ? "bypassed" : "bypass", this.bypass, this.hot(p.bypass), C);
   if (p.autoDump) button(g, p.autoDump, "auto dump", this.autoDump, this.hot(p.autoDump), C);
+  if (p.process) button(g, p.process, "process", false, this.hot(p.process), C);
   for (var q = 0; q < p.sections.length; q++) {
     var sec = p.sections[q];
     var text = sec.text.toUpperCase(), tc = THEME.faint;
@@ -776,6 +925,12 @@ Panel.prototype.paint = function (g, width, height) {
     */
     label(g, text.toUpperCase(), { x: k.pad + v(2), y: sec.y, w: width - 2 * k.pad, h: sec.h - v(4) }, "left", tc, v(THEME.smallSize), THEME.bold);
   }
+  if (this.buffer() && p.cand) {
+    this.hits = [];
+    this.paintCandidatesBlock(g, p.cand);
+  }
+  if (p.tabs) this.paintTabs(g, p);
+  if (p.tabArea && !this.isDialTab()) this.paintTab(g, p.tabArea);
   if (p.capture) button(g, p.capture, "capture", false, this.hot(p.capture), C);
   if (p.mode) {
     var destructive = this.sourceMode === "destructive";
@@ -796,15 +951,23 @@ Panel.prototype.paint = function (g, width, height) {
     label(g, this.title ? "no parameters" : "No algorithm loaded.", { x: k.pad + v(2), y: (p.sections.length ? p.sections[p.sections.length - 1].y : k.title) + k.section,
       w: width - 2 * k.pad, h: k.row }, "left", THEME.dim, v(THEME.fontSize));
   }
+  var view = p.view, clipped = view && this.rows.length ? clipTo(g, view) : false;
   for (var i = 0; i < this.rows.length; i++) {
     var row = this.rows[i];
     if (row.y > height) break;
+    if (row.scrolled && view) {
+      var top = (row.card || row).y, bottom = top + (row.card || row).h;
+      if (bottom < view.y || top > view.y + view.h) continue;
+      if (!clipped && (top < view.y || bottom > view.y + view.h)) continue;   // no clipping: whole ones only
+    }
     var active = this.active === row;
     var card = row.card || { x: m.pad, y: row.y, w: width - 2 * m.pad, h: row.h };
     var hovered = this.hover && this.hover[1] >= card.y && this.hover[1] <= card.y + card.h &&
       this.hover[0] >= card.x && this.hover[0] <= card.x + card.w;
     rounded(g, card.x, card.y, card.w, card.h, m.radius, active || hovered ? THEME.cardHover : THEME.card);
-    if (active) outline(g, card.x, card.y, card.w, card.h, m.radius, THEME.fillDim);
+    if (active) outline(g, card.x, card.y, card.w, card.h, m.radius, row.item.tint ? [row.item.tint[0], row.item.tint[1], row.item.tint[2], 0.45] : THEME.fillDim);
+    // a buffer's: the colour of the quality (its dial, or the one that moves this parameter)
+    if (row.item.tint) box(g, card.x + m.radius, card.y, card.w - 2 * m.radius, u(2), row.item.tint);
     var centred = row.card ? "center" : "left";
     label(g, row.item.name, row.label, centred, THEME.text, u(THEME.fontSize), THEME.bold);
     row.item.paint(g, row.control);
@@ -817,16 +980,42 @@ Panel.prototype.paint = function (g, width, height) {
       label(g, t, row.value, row.card ? "center" : "right", switchable ? THEME.knob : THEME.dim, u(THEME.fontSize));
     }
   }
+  if (clipped) unclip(g);
+  if (view && view.h > 0 && (!this.buffer() || this.isDialTab())) {
+    this.paintScrollbar(g, view, this.tabContent, this.scrolls[this.buffer() ? this.tab : "params"] || 0);
+  }
+  if (this.buffer() && this.isDialTab() && !this.rows.length && view) {
+    var none = this.tab === "qualities" ? "This recipe has no qualities." : this.tab === "mixer" ? "No volumes (dB, gain, level) in this recipe." : "No parameters in this recipe.";
+    label(g, none, { x: view.x + v(4), y: view.y + v(2), w: view.w, h: k.row }, "left", THEME.dim, v(THEME.fontSize));
+  }
   var s = this.state;
   var sy = height - k.status;
   box(g, 0, sy, width, k.status, THEME.header);
   box(g, 0, sy, width, 1, THEME.line);
-  if (s.kind) {
+  var busy = this.buffer() ? this.rendering() : null;
+  if (busy) {
+    // our code doing sound (not the model): a spinner and what it is at
+    promptIcon(g, "running", k.pad + v(8), sy + k.status / 2, v(5), this.clock() - busy.at);
+    label(g, busy.text, { x: k.pad + v(20), y: sy, w: width - 2 * k.pad - v(20), h: k.status }, "left", THEME.fill, v(10), THEME.bold);
+  } else if (!this.hoverNote && this.buffer() && this.bufferState && !this.bufferState.error && this.bufferState.note) {
+    dot(g, k.pad + v(4), sy + k.status / 2, v(3), THEME.ok);
+    label(g, String(this.bufferState.note), { x: k.pad + v(12), y: sy, w: width - 2 * k.pad - v(12), h: k.status }, "left", THEME.ok, v(10));
+  } else if (!this.hoverNote && this.buffer() && this.bufferState && this.bufferState.error) {
+    dot(g, k.pad + v(4), sy + k.status / 2, v(3), THEME.error);
+    label(g, String(this.bufferState.error), { x: k.pad + v(12), y: sy, w: width - 2 * k.pad - v(12), h: k.status }, "left", THEME.error, v(10));
+  } else if (this.hoverNote && this.buffer()) {
+    // the whole path of what the pointer rests on in a tab
+    g.select_font_face(THEME.font);
+    g.set_font_size(v(9.5));
+    label(g, buffer.fitMiddle(g, this.hoverNote, width - 2 * k.pad), { x: k.pad, y: sy, w: width - 2 * k.pad, h: k.status },
+      "left", THEME.text, v(9.5));
+  } else if (s.kind) {
     var sc = s.kind === "error" ? THEME.error : THEME.ok;
     dot(g, k.pad + v(4), sy + k.status / 2, v(3), sc);
     label(g, (s.kind === "ok" ? "" : s.kind + ": ") + s.text, { x: k.pad + v(12), y: sy, w: width - 2 * k.pad - v(12), h: k.status },
       "left", s.kind === "error" ? THEME.error : THEME.dim, v(10));
   }
+  this.paintPressed(g);
   if (this.tipShown()) this.paintTip(g, width, height);  // last: over everything
 };
 
@@ -834,11 +1023,12 @@ Panel.prototype.paint = function (g, width, height) {
 Panel.prototype.mouseMove = function (x, y) {
   var before = JSON.stringify(this.hover), shown = this.tipShown();
   this.hover = x === null || x === undefined ? null : [x, y];
+  var noted = this.buffer() ? this.tabHover(this.hover ? x : -1, this.hover ? y : -1) : false;
   var row = this.hover ? this.nameAt(x, y) : null;
   // the timer starts when the pointer comes on a name, and runs on while it stays there
   if (!row) this.tip = null;
   else if (!this.tip || this.tip.name !== row.item.name) this.tip = { name: row.item.name, at: this.clock() };
-  return JSON.stringify(this.hover) !== before || this.tipShown() !== shown;
+  return noted || JSON.stringify(this.hover) !== before || this.tipShown() !== shown;
 };
 
 // ── The tooltip: a parameter's description ─────────────────────────────────── //
@@ -852,7 +1042,7 @@ var TIP_LINES = 12;
 Panel.prototype.nameAt = function (x, y) {
   for (var i = 0; i < this.rows.length; i++) {
     var row = this.rows[i];
-    if (!row.item.description || !row.label) continue;
+    if (!row.item.description || !row.label || !this.rowLive(row, x, y)) continue;
     var r = row.label;
     if (!row.card) {
       // a row's label spans the card: only the name itself counts
@@ -900,8 +1090,14 @@ Panel.prototype.paintTip = function (g, width, height) {
 };
 
 Panel.prototype.rowAt = function (x, y) {
-  for (var i = 0; i < this.rows.length; i++) if (inside(this.rows[i].control, x, y)) return this.rows[i];
+  for (var i = 0; i < this.rows.length; i++) if (this.rowLive(this.rows[i], x, y) && inside(this.rows[i].control, x, y)) return this.rows[i];
   return null;
+};
+
+/** Whether a row can be reached at (x, y): one in the scrolling window only inside the window. */
+Panel.prototype.rowLive = function (row, x, y) {
+  var view = this.places && this.places.view;
+  return !row.scrolled || !view || inside(view, x, y);
 };
 
 /** "param <name> <value...>". gen~ (synth, fx) takes numbers only: there a menu sends the index
@@ -916,19 +1112,39 @@ Panel.prototype.mouseDown = function (x, y, mods) {
   this.active = null;
   if (this.tip) this.tip.at = null;  // a click hides the tooltip until the pointer leaves the name
   if (p.autoDump && inside(p.autoDump, x, y)) {
+    this.press(p.autoDump);
     this.autoDump = !this.autoDump;
+    this.autoDumpChosen = true;
     return [["auto_dump", this.autoDump ? 1 : 0]];
   }
-  if (p.capture && inside(p.capture, x, y)) return [["capture"]];
+  if (p.process && inside(p.process, x, y)) {
+    this.press(p.process);
+    return [["bang"]];
+  }
+  if (p.capture && inside(p.capture, x, y)) {
+    this.press(p.capture);
+    return [["capture"]];
+  }
+  for (var tb = 0; p.tabs && tb < p.tabs.length; tb++) {
+    if (inside(p.tabs[tb], x, y)) {
+      if (this.chooseTab(p.tabs[tb].tab) && this.width) this.layout(this.width, this.height);
+      return [];
+    }
+  }
+  if (this.buffer() && p.cand && inside(p.cand, x, y)) return this.tabClick(x, y, mods, "cand");
+  if (p.tabArea && !this.isDialTab() && inside(p.tabArea, x, y)) return this.tabClick(x, y, mods, "tab");
   if (p.within && inside(p.within, x, y)) {
+    this.press(p.within);
     this.withinSelection = !this.withinSelection;
     return [["process_only_selection", this.withinSelection ? 1 : 0]];
   }
   if (p.only && inside(p.only, x, y)) {
+    this.press(p.only);
     this.selectionOnly = !this.selectionOnly;
     return [["dump_selection_only", this.selectionOnly ? 1 : 0]];
   }
   if (p.mode && inside(p.mode, x, y)) {
+    this.press(p.mode);
     this.sourceMode = this.sourceMode === "destructive" ? "nondestructive" : "destructive";
     return [["source_mode", this.sourceMode === "destructive" ? 0 : 1]];
   }
@@ -936,29 +1152,39 @@ Panel.prototype.mouseDown = function (x, y, mods) {
     this.snap = !this.snap;
     return [];
   }
-  if (p.reset && inside(p.reset, x, y)) return this.resetAll();
+  if (p.reset && inside(p.reset, x, y)) {
+    this.press(p.reset);
+    return this.resetAll();
+  }
   for (var ps = 0; p.presets && ps < p.presets.length; ps++) {
     if (!inside(p.presets[ps], x, y)) continue;
     var n = p.presets[ps].slot, held = this.presets.stored[n] === true;
     mods = mods || {};
+    this.press(p.presets[ps]);
+    if (this.buffer()) return this.bufferPreset(n, mods);   // kept in the panel (and saved with the patch)
     // as the preset object: shift-click saves, option-click removes, click recalls
     if (mods.shift) return [["preset", n, "save"]];
     if (mods.alt) return held ? [["preset", n, "remove"]] : [];
     return held ? [["preset", n, "recall"]] : [];
   }
   if (p.bypass && inside(p.bypass, x, y)) {
+    this.press(p.bypass);
     this.bypass = !this.bypass;
     return [["bypass", this.bypass ? 1 : 0]];
   }
   if (p.mute && inside(p.mute, x, y)) {
+    this.press(p.mute);
     this.mute = !this.mute;
     return [["mute", this.mute ? 1 : 0]];
   }
   for (var k = 0; k < this.rows.length; k++) {
-    if (this.rows[k].snapToggle && inside(this.rows[k].snapToggle, x, y)) return this.nextSnap(this.rows[k].item);
+    if (this.rows[k].snapToggle && this.rowLive(this.rows[k], x, y) && inside(this.rows[k].snapToggle, x, y)) {
+      this.press(this.rows[k].snapToggle);
+      return this.nextSnap(this.rows[k].item);
+    }
   }
   for (var i = 0; i < this.rows.length; i++) {
-    if (inside(this.rows[i].value, x, y) && this.rows[i].item.nextDisplay()) {
+    if (this.rowLive(this.rows[i], x, y) && inside(this.rows[i].value, x, y) && this.rows[i].item.nextDisplay()) {
       this.active = null;
       if (this.width) this.layout(this.width, this.height);  // the value column may need another width
       return [];
@@ -969,7 +1195,7 @@ Panel.prototype.mouseDown = function (x, y, mods) {
   if (!row) return [];
   mods = mods || {};
   row.item.snapping = this.snapping(row.item) !== Boolean(mods.alt);
-  return row.item.down(row.control, x, y, mods) ? [this.message(row.item)] : [];
+  return this.rowMessages(row, row.item.down(row.control, x, y, mods));
 };
 
 Panel.prototype.mouseDrag = function (x, y, mods) {
@@ -977,7 +1203,7 @@ Panel.prototype.mouseDrag = function (x, y, mods) {
   if (!row) return [];
   mods = mods || {};
   row.item.snapping = this.snapping(row.item) !== Boolean(mods.alt);
-  return row.item.drag(row.control, x, y, mods) ? [this.message(row.item)] : [];
+  return this.rowMessages(row, row.item.drag(row.control, x, y, mods));
 };
 
 Panel.prototype.mouseUp = function () {
@@ -991,11 +1217,13 @@ Panel.prototype.doubleClick = function (x, y) {
   if (!row) return [];
   var before = row.item.atoms();
   row.item.reset();
-  return same(before, row.item.atoms()) ? [] : [this.message(row.item)];
+  return this.rowMessages(row, !same(before, row.item.atoms()));
 };
 
 Panel.prototype.resetAll = function () {
   var out = [];
+  for (var q = 0; q < (this.qualities || []).length; q++) this.qualities[q].item.reset();  // the params follow below
+  this.planChosen = -1;
   for (var i = 0; i < this.items.length; i++) {
     var before = this.items[i].atoms();
     this.items[i].reset();
@@ -1020,9 +1248,25 @@ Panel.prototype.snapshot = function () {
       options: it.options, value: copy(it.value), "default": copy(it.def),
       kind: it.kind, grid: it.baseGrid !== undefined ? it.baseGrid : it.grid, display: it.display });
   }
+  var buffered = {};
+  if (this.buffer()) {
+    var positions = {}, qualities = {};
+    for (var q = 0; q < this.qualities.length; q++) {
+      var qq = this.qualities[q];
+      positions[qq.name] = qq.item.value;
+      if (qq.plan) continue;   // a plan's own: kept in its card (plan_cards), shown again with its plan
+      qualities[qq.name] = { ends: qq.ends, description: qq.description || undefined, value: qq.item.def, moves: qq.moves };
+    }
+    buffered = { qualities: qualities, qualityPositions: positions, layers: this.layersSpec, materials: this.materials,
+      plan_cards: this.planCards, tab: this.tab, useOnly: copy(this.useOnly), presetData: copy(this.presetData),
+      presets: copy(this.presets), candRole: this.candRole };
+  }
   return { title: this.title, description: this.description, path: this.path, type: this.type, params: params, snap: this.snap,
+    qualities: buffered.qualities, qualityPositions: buffered.qualityPositions, layers: buffered.layers,
+    materials: buffered.materials, plan_cards: buffered.plan_cards, tab: buffered.tab, useOnly: buffered.useOnly,
+    presetData: buffered.presetData, presets: buffered.presets, candRole: buffered.candRole,
     sourceMode: this.sourceMode, involutive: this.involutive, selectionOnly: this.selectionOnly,
-    bypass: this.bypass, autoDump: this.autoDump, mute: this.mute, withinSelection: this.withinSelection, pitchSnap: this.pitchSnap, timeSnap: this.timeSnap };
+    bypass: this.bypass, autoDump: this.autoDump, autoDumpChosen: this.autoDumpChosen, mute: this.mute, withinSelection: this.withinSelection, pitchSnap: this.pitchSnap, timeSnap: this.timeSnap };
 };
 
 Panel.prototype.restore = function (snapshot) {
@@ -1032,13 +1276,22 @@ Panel.prototype.restore = function (snapshot) {
   this.selectionOnly = snapshot.selectionOnly !== false;
   this.bypass = snapshot.bypass === true;
   this.autoDump = snapshot.autoDump !== false;
+  this.autoDumpChosen = snapshot.autoDumpChosen === true;
   this.mute = snapshot.mute === true;
   this.withinSelection = snapshot.withinSelection === true;
   this.pitchSnap = [0, 1, 3].indexOf(snapshot.pitchSnap) < 0 ? 3 : snapshot.pitchSnap;
   this.timeSnap = [0, 1, 2].indexOf(snapshot.timeSnap) < 0 ? 0 : snapshot.timeSnap;
+  if (snapshot.tab) this.tab = buffer.tabId(String(snapshot.tab));
   this.setSpec(snapshot);
   this.snap = snapshot.snap !== false;
+  if (this.buffer() && snapshot.presetData) {
+    this.presetData = copy(snapshot.presetData);
+    this.presets = snapshot.presets ? copy(snapshot.presets) : { current: 0, stored: {} };
+  }
+  if (snapshot.candRole) this.candRole = String(snapshot.candRole);
 };
+
+buffer.install(Panel);  // a buffer's dials and tabs (bachmcp.gui.params.buffer.js)
 
 exports.Panel = Panel;
 exports.TIP_DELAY = TIP_DELAY;

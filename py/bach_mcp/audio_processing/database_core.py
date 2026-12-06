@@ -64,7 +64,7 @@ def call(request: Dict[str, Any], isolated: bool = False) -> Dict[str, Any]:
         ran = subprocess.run([sys.executable, "-m", "bach_mcp.audio_processing.database_core"],
                              input=json.dumps(request), capture_output=True, text=True, cwd=here,
                              env={**os.environ, "PYTHONPATH": here + os.pathsep + os.environ.get("PYTHONPATH", "")})
-        lines = [l for l in ran.stdout.splitlines() if l.startswith("{")]
+        lines = [l for l in ran.stdout.splitlines() if l.startswith(("{", "["))]
         if not lines:
             raise CoreError(f"the database core's process failed: {(ran.stderr or ran.stdout).strip()[-300:]}")
         answer = json.loads(lines[-1])
@@ -123,6 +123,28 @@ def embed(text: Optional[str] = None, file: Optional[str] = None, clap: str = "l
     return call(request, isolated)["embedding"]
 
 
+def embed_texts(texts: List[str], clap: str = "laion-clap-freesound", isolated: bool = True) -> List[List[float]]:
+    """embed for several words at once: one child process (the CLAP loaded once), the embeddings in order."""
+    if not texts:
+        return []
+    answers = call_many([{"op": "embed", "clap": clap, "text": t} for t in texts], isolated)
+    return [a["embedding"] for a in answers]
+
+
+def call_many(requests: List[Dict[str, Any]], isolated: bool = True) -> List[Dict[str, Any]]:
+    """Several requests, their answers in order, in ONE child process when isolated (what a request loads,
+    a model, is loaded once). Raises CoreError on the first {"error"}."""
+    if not isolated:
+        return [call(r, False) for r in requests]
+    answers = call(requests, True)   # type: ignore[arg-type] - the child answers a list for a list
+    if not isinstance(answers, list) or len(answers) != len(requests):
+        raise CoreError("the database core's process answered the wrong number of requests")
+    for a in answers:
+        if isinstance(a, dict) and "error" in a and len(a) == 1:
+            raise CoreError(a["error"])
+    return answers
+
+
 def layers(path: str, db: Optional[str] = None, settings: Optional[Dict[str, Any]] = None, gate: bool = False,
            out: Optional[str] = None, isolated: bool = True) -> Dict[str, Any]:
     """The sound at `path` taken apart by bachmcp.database's core, as its level `layer` is (layers.cpp),
@@ -176,8 +198,18 @@ __all__ = ["call", "add", "reanalyse", "remove", "embed", "layers", "CoreError",
 
 
 if __name__ == "__main__":   # the child of call(isolated=True): one request on stdin, its answer on stdout
-    try:
-        print(json.dumps(call(json.loads(sys.stdin.read()))))
-    except CoreError as exc:
-        print(json.dumps({"error": str(exc)}))
+    asked = json.loads(sys.stdin.read())
+    if isinstance(asked, list):   # call_many: one answer per request, a failure in its place
+        out = []
+        for one in asked:
+            try:
+                out.append(call(one, False))
+            except CoreError as exc:
+                out.append({"error": str(exc)})
+        print(json.dumps(out))
+    else:
+        try:
+            print(json.dumps(call(asked, False)))
+        except CoreError as exc:
+            print(json.dumps({"error": str(exc)}))
 

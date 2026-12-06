@@ -7,8 +7,8 @@ through the instance's process(x, sr, p) and come back in a bachmcp.pshmbuffer~.
 One runner renders: Max's own, in [bachmcp.python] (max_runner.py). send_buffer_process asks it
 for the listen test (listen_request) and, once the file is saved, the sound that test made
 becomes the first option of the batch (commit): a recipe is rendered once. It holds the
-instance's settings and writes them to recipes/.settings/<name>.json (settings.write_settings),
-where the hub and the tools read them. The hub keeps a runner of its own only to describe
+instance's settings in memory and publishes them in shared memory (settings.publish_settings),
+where the hub and the tools read them: no file. The hub keeps a runner of its own only to describe
 sounds for its prompts (describe, prompt_analysis, set_goal): it renders nothing.
 
 Each instance has a worker of its own (worker.py), a Python process started at its first run
@@ -20,22 +20,23 @@ runner. Its file is the playground's recipes/<name>.py, its panel recipes/<name>
     set_param(name, key, words) a panel change: kept, then a run
     set_source / set_target    the bachmcp.shmbuffer~ it reads (default <name>-in) and the
                                bachmcp.pshmbuffer~ it writes (default <name>, the instance's own
-                               name: one run is <name>.1, variations <name>.1 .. .N)
+                               name: one run is <name>.1, variations <name>.1 .. .N); a
+                               bachmcp.shmbuffer~ as the target holds one sound: one option a run
     loaded(name)               a new file: the values set before are dropped
     listen(name, file, spec)   the listen test of a file not yet loaded: checked on the test sound,
                                then run on the real source at its declared values, kept in the
                                worker (the target and Max get nothing), described next to the source
     listen_request(name, id)   the same for the request send_buffer_process wrote
-                               (recipes/.history/.<name>.listen.json); the answer into
+                               (.<name>.listen.json in the scratch folder); the answer into
                                .<name>.listened.json
     commit(name)               after load: what the listen test made into the target as the first
                                option(s) of a batch, the others rendered after it. False when there
                                is nothing to commit (the caller runs the recipe instead)
     set_goal(name, text)       the prompt being answered: what CLAP measures the sound against
     set_setting(name, key, words)  a buffer setting (settings.py): sources, fx, fx_exclude, variations, variety;
-                                   material_use / material_exclude, negative_prompt and style_reference are saved in
+                                   material_exclude, negative_prompt and style_reference are saved in
                                    recipes/<name>.json and come back when the recipe loads. Every change
-                                   is written to recipes/.settings/<name>.json (publish)
+                                   is published (publish)
     settings(name)             its BufferSettings
     prompt_analysis(name)      the description of its source (and of its result, once there is one)
                                that the hub adds to each prompt
@@ -53,52 +54,37 @@ every value it passed. A panel change waits until the panel has been still for q
     <name> processed <ms> <frames> <channels> <sr>   (with variations > 1: the first one's, ms of all)
     <name> processed_variations <count>         before it, with variations > 1: <target>.1 .. .<count> are written
 
+Parallel options and exploring (the setting explore, 1 by default): a batch renders
+explore x variations versions: option 1 at the panel's values first, into <target>.1 at once, then the
+others in parallel worker processes (helpers, besides the instance's own: the strong cores less two, within
+half the memory, MOST_SLOTS in all; BACH_MCP_WORKERS lowers it, 1: one option after another below). With
+explore 1 every version is an option, kept in its order; above it, explore.choose keeps the variations - 1
+most different from option 1 and from each other (the silent and those furthest from the words dropped),
+and they are placed into .2 .. The helpers take the instance's own worker's auditions (share_out). A change
+that comes meanwhile ends it.
+
 A run is a batch of options (the setting variations, 6 by default; 1: one sound): the same code
 once for each, with p["variation"] one higher each time and its own material (audio_compose.material,
 as varied as the setting variety), one at a time, each into its member as soon as it is made. A
 change that comes while a batch renders ends it after the option in progress: the next run starts.
     <name> process_note <text>                  the result is silent, clips, had no sound in ...
+    <name> buffer_state <dictionary>            after each option and each panel verb: what the panel shows
+                                                (_state_said), a Max dictionary, no file
     <name> process_error <text>
     <name> process_stopped
 
-The space (space.py: the recipe's qualities and material roles), driven by the space view through
-space(name, verb, words), Max's `call buffer_space <verb> ...`:
+The panel's own verbs (a buffer's tabs), Max's `call buffer_panel <verb> ...`, panel(name, verb, words):
 
     open                       say the state (nothing rendered, nothing changed)
-    point <quality> <pos> ...  the cursor moved there (positions 0..1; qualities not named stay):
-                               the parameters its qualities move are set (said to the panel as
-                               set <param> <value>) and it is rendered, unless it already was
-    go <member>                back to a point rendered before: its values and its units, nothing run
-    pin <role> <unit> ...      the units of a material role (12, freesound:12), chosen; rendered where the cursor stands
-    unpin <role>               the role picks again by seed; rendered
-    candidates <role> [<unit>] the role's candidates as points (the worker searches the database);
-                               with a unit, the units inside it (a level down)
-    more                       another batch where the cursor is: other options (other units, other
-                               chances), the ones rendered there kept
-    variations <n>             the options of each run (the setting variations), said in the state
-    variety <0..1>             how varied their material is (the setting variety)
-    clear                      forget the points rendered (the next one starts the set again)
-    off                        back to the runs of a recipe without a space: a batch into .1 .. .N
-    again <batch> <option>     a point of an earlier batch: its batch rendered again, the same
-                               options exactly (the same values, units chosen and variations), that
-                               option playing
-
-A recipe whose .json has qualities or materials is in its space from its load, and so is any other
-once the cursor has moved or a unit was chosen: every run (from the view or from the panel) is a
-batch at a point of the space. The pshmbuffer holds that batch only: option k goes into <target>.k,
-over the batch before (which stays in the trail as places, member 0 once overwritten, rendered again
-with again); the first option plays (it becomes current), the others are there to be gone to (go).
-Coming back to a point renders its last batch again, the same sounds; more gives new ones. What
-comes out:
-
-    <name> set <param> <value...>       to the panel: a value the space set
-    <name> space state <path>           the state, as JSON in <playground>/recipes/.space/<name>.json:
-                                        qualities, materials, params, point, pins, trail (each point
-                                        rendered: member, point, pins, values, materials, edited,
-                                        batch, option, options, variation), current (the member last
-                                        rendered or gone to), rendering, batch (the one rendering:
-                                        id, options, done), variations, variety, error, candidates
-                                        ({role: {show, units, parent}})
+    run                        a batch now (after a choice in the use only tab)
+    candidate <n>|all          the candidate (option) chosen: a change is then for it alone
+    candidates <role> [<unit>] the role's candidates (the worker searches the database); with a unit,
+                               the units inside it (a level down); with free last, every sound the role
+                               could take, its use_only layer left aside
+    pin <role> <unit> ...      the units of a material role (12, freesound:12), chosen; the next run takes them
+    unpin <role>               the role picks again by seed
+    solo <layer> [<member>]    that layer of an option alone, as it is processed, rendered into the
+                               bachmcp.pshmbuffer~ <name>.solo (member 1)
 """
 
 from __future__ import annotations
@@ -107,6 +93,7 @@ import contextlib
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -114,15 +101,22 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from ..utilities.shmbuffer import NoShmBuffer, ShmBuffer
-from . import space as qspace
-from .settings import BufferSettings, write_settings
+from ..utilities import scratch
+from ..utilities.shmbuffer import NoShmBuffer, ShmBuffer, is_plain
+from . import recipe_spec
+from .settings import BufferSettings, publish_settings, retire_settings
 
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "worker.py")
 TIMEOUT_SECONDS = 600.0
+OPTION_SECONDS = 300.0   # a listen that renders a batch: this much more for each option after the first
+STALE_LISTEN_SECONDS = 30.0   # a listen request is taken within the tool's ACK_SECONDS (15 s) or not at all
 SETTLE_SECONDS = 0.05
 QUIET_SECONDS = 0.4   # a panel change: the run waits until no change came for this long
-POINTS = 240          # the points of the trail kept (as places: only the last batch is in memory)
+LOAD_RUN_WAIT_SECONDS = 1.0   # the run on a patch's load waits so long for the panel's values and settings
+MOST_SLOTS = 6        # an explored run: at most so many worker processes at once (the instance's own included);
+                      # 16 measured 2026-12-04 (60 versions in 112 s) took 32 GB: too much beside Max
+SPARE_CORES = 2       # ... left to Max's audio and the rest
+WORKER_GB = 2.0       # ... each worker's memory, about (measured 2026-12-04: 31.8 GB for 16 on a 24 s recipe): at most half the memory so used
 
 
 def sound_models(audio: Any) -> Dict[str, str]:
@@ -163,40 +157,11 @@ def _end(worker: subprocess.Popen) -> None:
             pass
 
 
-@dataclass
-class _Space:
-    """An instance's space: where the cursor stands, the units chosen for its roles, the points
-    rendered so far (each a member of the target) and the candidates last asked for."""
-    on: bool = False
-    point: Dict[str, float] = field(default_factory=dict)
-    pins: Dict[str, List[Any]] = field(default_factory=dict)   # role -> unit keys (12, "freesound:12")
-    trail: List[Dict[str, Any]] = field(default_factory=list)
-    current: int = 0
-    rendering: bool = False
-    error: str = ""
-    candidates: Dict[str, Any] = field(default_factory=dict)
-    visits: int = 0
-    more: bool = False                                       # the next run: new options, not the last ones here
-    again: Dict[str, int] = field(default_factory=dict)      # the next run: an earlier batch again {"base", "option"}
-    batches: int = 0                                         # the batches rendered so far (their ids)
-    batch: Dict[str, Any] = field(default_factory=dict)      # the one rendering: {"id", "options", "done"}
-
-
 def _full(spec: Dict[str, Any], values: Dict[str, Any]) -> Dict[str, Any]:
     """Every declared parameter at its value: the set ones, else the declared."""
     out = {k: (d.get("value") if isinstance(d, dict) else d) for k, d in (spec or {}).items()}
     out.update({k: v for k, v in values.items() if k in out})
     return out
-
-
-def _same(a: Any, b: Any) -> bool:
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
-        return abs(float(a) - float(b)) <= 1e-6 * max(1.0, abs(float(a)))
-    return a == b
-
-
-def _words(v: Any) -> List[Any]:
-    return list(v) if isinstance(v, (list, tuple)) else [v]
 
 
 def _unit_word(w: Any) -> Any:
@@ -218,9 +183,17 @@ def _variation(values: Dict[str, Any]) -> int:
         return 1
 
 
-def _here(sp: "_Space", values: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The points of the trail rendered with these values and the units chosen now."""
-    return [e for e in sp.trail if e["pins"] == sp.pins and all(_same(values.get(k), v) for k, v in e["values"].items())]
+def _plain_state(v: Any) -> Any:
+    """For a Max dictionary: no None and no number that is not finite (their keys left out)."""
+    if isinstance(v, dict):
+        return {str(k): _plain_state(x) for k, x in v.items() if x is not None and not (isinstance(x, float) and x != x)}
+    if isinstance(v, (list, tuple)):
+        return [_plain_state(x) for x in v if x is not None and not (isinstance(x, float) and x != x)]
+    if isinstance(v, bool):
+        return int(v)
+    if v is None or isinstance(v, (str, int, float)):
+        return v
+    return str(v)
 
 
 @dataclass
@@ -237,13 +210,52 @@ class _Instance:
     syncing: bool = False        # a listen test is running it, on a tool's thread
     has_result: bool = False     # a run wrote its target
     goal: str = ""
+    prompt_open: bool = False    # the hub is answering a prompt for it (set_goal .. end_prompt)
+    sent: bool = False           # that prompt's send_buffer_process already answered OK: no second one
+    held_load: bool = False      # its recipe reaches Max when the answer ends, not before
     settings: BufferSettings = field(default_factory=BufferSettings)
     asking: threading.Lock = field(default_factory=threading.Lock)  # one request at a time to its worker
-    space: _Space = field(default_factory=_Space)
+    pins: Dict[str, List[Any]] = field(default_factory=dict)       # material role -> unit keys chosen in the panel
+    candidates: Dict[str, Any] = field(default_factory=dict)       # material role -> the candidates last asked for
+    error: str = ""                                                # what a panel verb said was wrong
+    shown: Dict[str, int] = field(default_factory=dict)            # the last batch to hear: {"seq", "option", "play"}
+    solo: Dict[str, Any] = field(default_factory=dict)             # the last layer rendered alone: {"seq", "layer", ...}
     rendered: Dict[int, Dict[str, Any]] = field(default_factory=dict)   # member -> {"request", "files", "materials"}: write
     loads: int = 0               # loads asked so far: a batch of an older file ends before its next option
     batching: threading.Lock = field(default_factory=threading.Lock)  # one batch at a time (the loop's, commit's, write's)
     busy: bool = False           # a batch holds batching: stop ends it whichever thread runs it
+    batch_said: Dict[str, Any] = field(default_factory=dict)     # the batch the panel's tabs show: options, done, rendering
+    helpers: List["_Instance"] = field(default_factory=list)      # more workers, for an explored batch (_slots)
+    helper: bool = False         # this is one of them
+    shared_mark: Optional[tuple] = None   # (loads, base, versions) whose auditions the helpers were given
+    # the listen test's options 2 .., rendered at once on the helpers and kept in their pools until commit
+    # places them: {"token", "file", "options": {k: (helper, answer)}} (_listen_at_once)
+    listened_at_once: Dict[str, Any] = field(default_factory=dict)
+    focus: int = 0               # the candidate (option) the panel has chosen: a change is for it alone (0: all)
+    focus_dirty: bool = False    # its values changed: render that one again
+    focus_thread: Optional[threading.Thread] = None
+    focus_seq: int = 0           # candidates rendered again alone so far (the panel plays it when it changes)
+    auto: bool = False           # auto_dump 1: a panel change runs; 0 (default): kept until a run (bang)
+    silent: bool = False         # the batch running was asked not to play (the run on a patch's load)
+
+    def first(self) -> str:
+        """The memory of the first result: <target>.1, or the target itself when it is a bachmcp.shmbuffer~."""
+        return self.target if is_plain(self.target) else f"{self.target}.1"
+
+    def options(self) -> int:
+        """A batch's options: the setting variations; one when the target is a bachmcp.shmbuffer~ (one sound)."""
+        return 1 if is_plain(self.target) else self.settings.variations
+
+
+def request_timeout(request: Dict[str, Any], base: float = TIMEOUT_SECONDS) -> float:
+    """How long a request may take: base, and OPTION_SECONDS more for each option of a batch after the
+    first (every option is rendered once on the real sound, one after another)."""
+    inner = request.get("listen") if isinstance(request.get("listen"), dict) else request   # {"listen": {...}}
+    try:
+        options = int(inner.get("batch_options") or 1)
+    except (TypeError, ValueError):
+        options = 1
+    return base + OPTION_SECONDS * max(0, options - 1)
 
 
 class ProcessRunner:
@@ -259,7 +271,7 @@ class ProcessRunner:
         self.python, self.timeout, self.settle, self.quiet = python, timeout, settle, quiet
         self.models, self.analysis, self.owner = dict(models or {}), analysis, owner
         self._lock = threading.Lock()
-        self._saying = threading.Lock()   # one space state written and said at a time, in order
+        self._saying = threading.Lock()   # one state said at a time, in order
         self._instances: Dict[str, _Instance] = {}
         self._listens_taken: Dict[str, str] = {}   # the last listen request each instance took (answer_listens)
         self._listened: set = set()                 # instances with a listen test answered, not yet committed
@@ -288,11 +300,117 @@ class ProcessRunner:
         self.publish(name)
 
     def set_param(self, name: str, key: str, words: List[str]) -> None:
+        """A panel change. With a candidate chosen (panel candidate <n>) it is for that one alone: its own
+        values change and only it is rendered again; with none, for every option, as a batch."""
         with self._lock:
             instance = self._get(name)
-            instance.values[key] = value(words)
-            instance.quiet_at = time.monotonic() + self.quiet
-        self.run(name)
+            member = self._member_of(instance, instance.focus)
+            if member is not None:
+                record = instance.rendered[member]
+                own = dict(record["request"].get("values") or {})
+                if not record["request"].get("no_spread"):
+                    # the first change: what it ran with (plan, quality point, spread) becomes its own values.
+                    # Only then: a quality dial sends one change per parameter it moves, before any render, and
+                    # what it ran with laid again under each would undo the earlier ones
+                    own.update((record.get("in_use") or {}).get("values") or {})
+                own[key] = value(words)
+                record["request"] = {**record["request"], "no_spread": True,   # its own values from now: not drawn again
+                                     "values": own}
+                instance.focus_dirty = True
+                instance.quiet_at = time.monotonic() + self.quiet
+                alone = True
+            else:
+                instance.values[key] = value(words)
+                instance.quiet_at = time.monotonic() + self.quiet
+                alone = False
+            auto = instance.auto
+        if alone:
+            if auto:
+                self._focus_start(name, instance)
+            return
+        self._changed(name)
+
+    def _member_of(self, instance: _Instance, option: int) -> Optional[int]:
+        """The member holding candidate (option) n, when it is rendered; call with the lock held."""
+        if option <= 0:
+            return None
+        for member, record in instance.rendered.items():
+            if int((record.get("request") or {}).get("option") or member) == option:
+                return member
+        return None
+
+    def _focus_start(self, name: str, instance: _Instance) -> None:
+        with self._lock:
+            if instance.focus_thread is None:
+                instance.focus_thread = threading.Thread(target=self._focus_loop, args=(name, instance),
+                                                         name=f"bach-candidate-{name}", daemon=True)
+                instance.focus_thread.start()
+
+    def _focus_loop(self, name: str, instance: _Instance) -> None:
+        """The chosen candidate rendered again, alone, when its values have been still for a moment: the
+        other candidates stay as they are (their files, their values, the sound in their members)."""
+        while True:
+            time.sleep(self.settle)
+            while True:
+                with self._lock:
+                    left = instance.quiet_at - time.monotonic()
+                if left <= 0:
+                    break
+                time.sleep(left)
+            with self._lock:
+                member = self._member_of(instance, instance.focus)
+                if not instance.focus_dirty or member is None or instance.stopped:
+                    instance.focus_dirty = False
+                    instance.focus_thread = None
+                    return
+                instance.focus_dirty = False
+                record = instance.rendered[member]
+                option = int((record.get("request") or {}).get("option") or member)
+            self._render_alone(name, instance, member, option)
+
+    def _render_alone(self, name: str, instance: _Instance, member: int, option: int) -> None:
+        with self._lock:
+            record = instance.rendered.get(member)
+            if not record:
+                return
+            request = {**record["request"], "member": member, "fresh": False, "size": 0, "manifest": False,
+                       "scope": self._scope(instance), "source": instance.source, "target": instance.target}
+            if record.get("materials"):
+                request["pins"] = record["materials"]   # the same units: only the values changed
+            if record.get("originals"):
+                request["originals"] = record["originals"]
+        self._stage(name, "rendering", f"candidate {option} alone")
+        try:
+            with self._batch(instance):
+                answer = self._ask(instance, {"run": request}) or {"ok": False, "error": "the worker ended"}
+        finally:
+            self._stage(name, "")
+        if not answer.get("ok"):
+            if not answer.get("superseded"):
+                self.send(name, "process_error", f"candidate {option}: " + str(answer.get("error", "it failed")))
+            return
+        with self._lock:
+            record.update({"files": list(answer.get("files") or []), "materials": answer.get("materials") or {},
+                           "in_use": answer.get("in_use") or record.get("in_use") or {}})
+            instance.focus_seq += 1
+            instance.batch_said["again"] = {"option": option, "seq": instance.focus_seq}
+        self._state_said(name)
+        for note in answer.get("warnings") or []:
+            self.send(name, "process_note", f"candidate {option}: {note}")
+        self.send(name, "processed", round(float(answer.get("ms") or 0)), answer["frames"], answer["channels"], answer["sr"])
+
+    def set_auto(self, name: str, on: bool) -> None:
+        """auto_dump 1: every panel change (a param, a quality, a pin) runs; 0 (the default): the
+        change is kept and the next run (buffer_process_run, the patch's bang) takes it."""
+        with self._lock:
+            self._get(name).auto = bool(on)
+
+    def _changed(self, name: str) -> None:
+        """A change the next batch takes: run now with auto_dump 1, else wait for a bang."""
+        with self._lock:
+            auto = self._get(name).auto
+        if auto:
+            self.run(name)
 
     def load(self, name: str, keep_listen: bool = False) -> Dict[str, Any]:
         """recipes/<name>.py into the instance's worker, nothing run: the file is executed (its
@@ -313,59 +431,77 @@ class ProcessRunner:
         if answer is None:
             return {"ok": False, "error": "the worker ended"}
         if answer.get("ok"):  # only a file that loaded drops them: a failed load changes nothing
-            space = self._new_space(name)
             about = self._recipe(name)
             lists = about.get("material_lists") if isinstance(about.get("material_lists"), dict) else {}
             with self._lock:
                 instance.values.clear()
                 instance.rendered.clear()   # write <member>: only what this recipe rendered
-                instance.space = space   # a new recipe: its own space
-                instance.settings.use = list(lists.get("use") or [])       # and its own lists and negative
-                instance.settings.avoid = list(lists.get("exclude") or [])
+                instance.pins, instance.candidates, instance.error, instance.solo = {}, {}, "", {}   # a new recipe
+                instance.settings.avoid = list(lists.get("exclude") or [])   # and its own exclude list and negative
                 instance.settings.negative = str(about.get("negative_prompt") or "")
                 instance.settings.reference = list(about.get("style_reference") or [])
             self.publish(name)
         return answer
 
     def publish(self, name: str) -> None:
-        """The instance's settings into recipes/.settings/<name>.json, where the hub and the tools read
-        them (settings.read_settings): what the model is told, what its checks refuse; with the
-        memories it reads and writes, which the hub describes for each prompt (read_memories). Only
-        the owner writes."""
+        """The instance's settings, held here, into shared memory (settings.publish_settings), where the
+        hub and the tools read them (settings.read_settings): what the model is told, what its checks
+        refuse; with the memories it reads and writes, which the hub describes for each prompt
+        (read_memories). No file. Only the owner publishes."""
         root = self.playground()
         if not self.owner:
             return
         with self._lock:
             instance = self._get(name)
-            settings = BufferSettings.from_dict(instance.settings.as_dict())   # a copy, written unlocked
+            settings = BufferSettings.from_dict(instance.settings.as_dict())   # a copy, published unlocked
             memories = {"source": instance.source, "target": instance.target}
         try:
-            write_settings(root, name, settings, memories)
-        except OSError:
+            publish_settings(root, name, settings, memories)
+        except (OSError, ValueError):
             pass
-
-    def _new_space(self, name: str) -> _Space:
-        """A recipe's space as it starts: on when its .json has qualities or materials (every run a
-        batch at its point), at the qualities' own values."""
-        about = self._recipe(name)
-        try:
-            qualities = qspace.qualities_of(about, about.get("params") or {})
-            roles = qspace.materials_of(about)
-        except qspace.SpaceError:
-            return _Space()
-        if not qualities and not roles:
-            return _Space()
-        return _Space(on=True, point=qspace.full_point(qualities, {}) if qualities else {})
 
     def loaded(self, name: str) -> None:
         with self._lock:
             instance = self._get(name)
             instance.values.clear()
-            instance.space = _Space()
+            instance.pins, instance.candidates, instance.error, instance.solo = {}, {}, "", {}
 
     def set_goal(self, name: str, text: str) -> None:
+        """A prompt starts (the hub): its words, and nothing sent for it yet."""
         with self._lock:
-            self._get(name).goal = text
+            instance = self._get(name)
+            instance.goal, instance.prompt_open, instance.sent = text, True, False
+
+    def end_prompt(self, name: str) -> bool:
+        """The hub's answer to the prompt ended: sends are no longer counted (an MCP client of its own may send).
+        True when a recipe sent during it waits to reach Max (hold_load): the hub sends load_buffer_process now."""
+        with self._lock:
+            instance = self._instances.get(name)
+            if instance is None:
+                return False
+            held = instance.held_load
+            instance.prompt_open = instance.sent = instance.held_load = False
+            return held
+
+    def hold_load(self, name: str) -> bool:
+        """send_buffer_process saved a recipe: during a prompt, it reaches Max (its panel) only when the answer
+        ends (end_prompt). False when no prompt is open: the caller sends it at once."""
+        with self._lock:
+            instance = self._get(name)
+            if instance.prompt_open:
+                instance.held_load = True
+            return instance.prompt_open
+
+    def mark_sent(self, name: str) -> None:
+        """send_buffer_process answered OK: for the prompt being answered, that was its one send."""
+        with self._lock:
+            instance = self._get(name)
+            instance.sent = instance.prompt_open
+
+    def already_sent(self, name: str) -> bool:
+        """True when the prompt being answered already had its one send that answered OK."""
+        with self._lock:
+            return name in self._instances and self._instances[name].sent
 
     def goal(self, name: str) -> str:
         """The prompt being answered (set_goal), "" when none."""
@@ -378,18 +514,21 @@ class ProcessRunner:
         with self._lock:
             settings = self._get(name).settings
             why = settings.set(key, words, root)
-            lists = {"use": list(settings.use), "exclude": list(settings.avoid)}
+            lists = {"exclude": list(settings.avoid)}
             negative = settings.negative
             reference = list(settings.reference)
-        if why is None and key in ("material_use", "material_exclude", "negative_prompt", "style_reference"):
+        if why is None and key in ("material_exclude", "negative_prompt", "style_reference"):
             self._save_with_recipe(name, lists, negative, reference)
         if why is None:
             self.publish(name)
+        if why is None and key == "allow_vst" and settings.allow_vst and root:   # no catalogue yet: scanned once, in the background
+            from bach_mcp.audio_processing import plugins
+            plugins.ensure_catalogue(root)
         return why
 
     def _save_with_recipe(self, name: str, lists: Dict[str, List[Any]], negative: str,
                           reference: Optional[List[Any]] = None) -> None:
-        """The material_use / material_exclude lists ("material_lists"), the negative prompt
+        """The material_exclude list ("material_lists"), the negative prompt
         ("negative_prompt") and the style reference ("style_reference") into recipes/<name>.json, so that they come back with the recipe (load) and
         survive a new version of it (the .json's other keys are kept). Empty: the key goes."""
         root = self.playground()
@@ -399,7 +538,7 @@ class ProcessRunner:
         path = os.path.join(folder, f"{name}.json")
         about = self._recipe(name)
         before = dict(about)
-        if lists["use"] or lists["exclude"]:
+        if lists["exclude"]:
             about["material_lists"] = {k: v for k, v in lists.items() if v}
         else:
             about.pop("material_lists", None)
@@ -430,7 +569,7 @@ class ProcessRunner:
         """The worker's description of the instance's source or target memory (None: the worker ended)."""
         with self._lock:
             instance = self._get(name)
-            shm = instance.source if which == "source" else f"{instance.target}.1"  # the first result
+            shm = instance.source if which == "source" else instance.first()  # the first result
             request = {"shm": shm, "title": "SOURCE" if which == "source" else "RESULT",
                        "goal": instance.goal, "models": self.models}
         answer = self._ask(instance, {"describe": request})
@@ -462,7 +601,7 @@ class ProcessRunner:
         blocks = []
         with self._lock:
             instance = self._get(name)
-            has_result, first = instance.has_result, f"{instance.target}.1"
+            has_result, first = instance.has_result, instance.first()
         if not has_result:
             try:
                 ShmBuffer(first).close()
@@ -479,7 +618,8 @@ class ProcessRunner:
 
     def listen(self, name: str, file: str, spec: Dict[str, Any], materials: Optional[Dict[str, Any]] = None,
                qualities: Optional[Dict[str, Any]] = None, goal: Optional[str] = None,
-               check: bool = True, seed: Optional[int] = None) -> Dict[str, Any]:
+               check: bool = True, seed: Optional[int] = None, spread: Optional[Dict[str, Any]] = None,
+               plans: Optional[List[Any]] = None) -> Dict[str, Any]:
         """The listen test of a file not yet loaded, in the instance's worker, with the instance's
         settings: with check, first on the test sound at its declared values and the ends of its
         sliders; then its process on the real source at its declared values (a new file starts
@@ -487,9 +627,11 @@ class ProcessRunner:
         reaches the target or Max until commit. materials: its material roles (None: its .json's);
         qualities: each is also rendered at both ends, and what the measures do between them is said
         ("qualities": one line each); goal: the prompt's words (None: set_goal's); seed: the
-        recipe's own (send_buffer_process draws it; None: its .json's).
+        recipe's own (send_buffer_process draws it; None: its .json's); spread, plans: the new
+        version's (None: its .json's), what options 2 .. of a run set (worker.option_values).
         {"ok": False, "error", "line"} when it fails ("stage": "check" on the test sound);
         {"ok": True, "skipped": why} with no sound."""
+        self._freesound(name, materials if materials is not None else self._recipe(name).get("materials"))
         with self._lock:
             instance = self._get(name)
             instance.stopped, instance.syncing = False, True
@@ -497,16 +639,27 @@ class ProcessRunner:
                 instance.goal = goal
             request = {"file": file, "spec": spec, "values": {}, "source": instance.source,
                        "scope": self._scope(instance), "check": bool(check),
-                       "batch_options": instance.settings.variations, "batch_variety": instance.settings.variety,
-                       "target": instance.target, "goal": instance.goal, "models": self.models if self.analysis else {}}
+                       "batch_options": self._options(name, instance), "batch_variety": instance.settings.variety,
+                       "target": instance.target, "goal": instance.goal, "models": self.models if self.analysis else {},
+                       "full_listen": bool(instance.settings.listen)}
             if materials is not None:
                 request["materials"] = materials
             if seed is not None:
                 request["seed"] = seed
             if qualities:
                 request["qualities"] = qualities
+            if spread is not None:
+                request["spread"] = spread
+            if plans is not None:
+                request["plans"] = plans
+                if request["batch_options"] > 1:   # every new plan heard (the .json may still hold the old ones)
+                    request["batch_options"] = max(request["batch_options"],
+                                                   len([q for q in plans if isinstance(q, dict) and q.get("name")]))
+            instance.listened_at_once = {}
+            at_once = request["batch_options"] > 1 and not request["full_listen"] and self._slot_count() > 1
         try:
-            answer = self._ask(instance, {"listen": request})
+            answer = (self._listen_at_once(name, instance, request) if at_once
+                      else self._ask(instance, {"listen": request}))
         finally:
             with self._lock:
                 instance.syncing = False
@@ -515,14 +668,166 @@ class ProcessRunner:
                     else "the worker ended"}
         return answer
 
+    def _listen_at_once(self, name: str, instance: _Instance, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The listen test (listen 0) with a batch: the test sound and option 1 on the instance's own worker,
+        options 2 .. at the same time on its helpers (each a process of its own, as an explored run renders),
+        so that it takes as long as its slowest option, not all of them one after another (2026-12-05: five
+        plans took 123 s one after another, the slowest 44 s). Every option that fails or is silent comes
+        back in one refusal, as before; what the helpers made waits in their pools, and commit places it
+        (nothing is rendered twice). A refusal on the test sound comes back at once: the helpers' renders
+        are then dropped (the next ones replace them)."""
+        started = time.perf_counter()
+        total = int(request["batch_options"])
+        spec = request.get("spec") or {}
+        base = _variation(_full(spec, {}))
+        token = f"{name}-listen-{time.time_ns()}"
+        plans = [q for q in request.get("plans") or [] if isinstance(q, dict) and q.get("name")]
+        declared = _full(spec, {})
+
+        def plan_of(k: int) -> str:
+            return plans[recipe_spec.plan_index(plans, declared, k)]["name"] if plans else ""
+
+        def named(k: int) -> str:
+            return f"option {k}" + (f" (plan {plan_of(k)!r})" if plans else "")
+
+        # one option per plan before OK: a run's further options are those plans at other quality points, rendered
+        # after the load (the batch renders what commit did not place)
+        heard = min(total, len(plans)) if plans else total
+        version = {key: v for key, v in request.items() if key not in ("check", "full_listen")}
+        slots = self._slots(instance)
+        helpers = slots[1:]
+        mine: Dict[int, List[int]] = {i: [] for i in range(len(helpers))}
+        for k in range(2, heard + 1):
+            mine[(k - 2) % len(helpers)].append(k)
+        results: Dict[int, tuple] = {}
+        hand = threading.Lock()
+
+        def work(index: int, slot: _Instance) -> None:
+            for k in mine[index]:
+                if instance.stopped:
+                    return
+                began = time.perf_counter()
+                answer = self._ask(slot, {"explore": {**version, "token": token, "option": k, "options": total,
+                                                      "kept": total, "variety": float(request.get("batch_variety", 1.0)),
+                                                      "base": base, "variation": base + k - 1, "fingerprint": False}})
+                with hand:
+                    results[k] = (slot, answer, time.perf_counter() - began)
+
+        threads = [threading.Thread(target=work, args=(i, slot), name=f"bach-listen-{name}-{i}", daemon=True)
+                   for i, slot in enumerate(helpers)]
+        for t in threads:
+            t.start()
+        own = self._ask(instance, {"listen": {**request, "options_elsewhere": True}})
+        if own is None or own.get("skipped"):
+            return own   # stopped, or no sound
+        for t in threads:   # also after a refusal on the test sound: every failure comes back in one answer
+            t.join()
+        if instance.stopped:
+            return None
+        checked_out = not own.get("ok") and own.get("stage") == "check"
+        failed: List[tuple] = []   # (line, what), option 1's first
+        if not own.get("ok") and not checked_out:
+            failed.append((own.get("line"), own.get("error") or "option 1 fails"))
+        where = " on the real sound" if checked_out else ""
+        for k in range(2, heard + 1):
+            _, answer, _ = results.get(k, (None, None, 0.0))
+            if answer is None:
+                failed.append((None, f"{named(k)}: the worker ended (a crash in a library?)"))
+            elif not answer.get("ok"):
+                failed.append((answer.get("line"), f"{named(k)} fails{where}: {answer.get('error') or 'it failed'}"))
+            elif answer.get("silent"):
+                failed.append((None, f"{named(k)} is silent on the real sound: nothing placed is heard. "
+                                     "Fix what makes it silent"))
+        if checked_out:   # the test sound's refusal, with what the other plans did on the real sound meanwhile
+            if not failed:
+                return own
+            said = own.get("error") or "it fails"
+            many = re.match(r"(\d+) runs fail, every one tried: (.*)", said, re.S)
+            count, items = (int(many.group(1)), many.group(2)) if many else (
+                1, "1) " + (f"line {own['line']}: " if own.get("line") else "") + said)
+            items += "".join(f"; {count + i}) " + (f"line {line}: " if line else "") + what
+                             for i, (line, what) in enumerate(failed, 1))
+            return {"ok": False, "line": None, "stage": "check",
+                    "error": f"{count + len(failed)} runs fail, every one tried: {items}"}
+        if failed:
+            if len(failed) == 1:
+                return {"ok": False, "line": failed[0][0], "stage": "listen" if not own.get("ok") else "options",
+                        "error": failed[0][1]}
+            listed = "; ".join(f"{i}) " + (f"line {line}: " if line else "") + what
+                               for i, (line, what) in enumerate(failed, 1))
+            return {"ok": False, "line": None, "stage": "options",
+                    "error": f"{len(failed)} options fail, every one rendered: {listed}"}
+        timings = dict(own.get("timings") or {})
+        timings.pop("all", None)
+        for k in range(2, heard + 1):
+            timings[f"option {k}"] = round(results[k][2], 2)
+        timings["all"] = round(time.perf_counter() - started, 2)
+        rendered = (", ".join(f"{k} {plan_of(k)}" for k in range(1, heard + 1)) if plans
+                    else f"{total} options") + (f" (options {heard + 1} .. {total}: these plans again at other "
+                                                 "quality points, rendered when the panel loads)" if heard < total else "")
+        own = dict(own)
+        own["timings"] = timings
+        # each option's notes after option 1's: a note of one option is as much the recipe's (each takes other material)
+        own["warnings"] = list(own.get("warnings") or []) + [
+            f"option {k}: {w}" for k in range(2, heard + 1) for w in (results[k][1].get("warnings") or [])]
+        own["text"] = (f"Rendered on the real sound, every option once (Max plays these), options 2 .. at the same "
+                       f"time on {len(helpers)} more workers: {rendered}. Not measured (listen 0): the user listens. "
+                       "Times: " + ", ".join(f"{k} {v:.1f} s" for k, v in timings.items()) + ".")
+        with self._lock:
+            instance.listened_at_once = {"token": token, "file": request["file"],
+                                         "options": {k: (results[k][0], results[k][1]) for k in range(2, heard + 1)}}
+        return own
+
+    def _place_listened(self, instance: _Instance, made: List[Dict[str, Any]], size: int) -> List[Dict[str, Any]]:
+        """After commit wrote option 1: the listen test's options 2 .. (_listen_at_once) placed from the helpers'
+        pools into the target's next members, in order, as an explored run places them. Stops at the first one
+        no longer there (a run in between replaced the pool): the batch renders the rest itself."""
+        with self._lock:
+            kept, instance.listened_at_once = instance.listened_at_once, {}
+        if not kept:
+            return made
+        for k in sorted(kept["options"]):
+            if len(made) >= size:
+                break
+            slot, _ = kept["options"][k]
+            answer = self._ask(slot, {"place": {"token": kept["token"], "option": k, "member": len(made) + 1,
+                                                "target": instance.target, "size": size}})
+            if answer is None or not answer.get("ok"):
+                break
+            made.append(answer)
+        return made
+
+    def _freesound(self, name: str, roles: Any) -> bool:
+        """With Freesound among the instance's sources: every material role that may draw from it searched
+        there and its finds analysed into freesound.db (freesound.ensure_roles; once per search), so that
+        the roles draw from Freesound with the databases. What it does or fails is said to Max as a note.
+        True when it brought anything new."""
+        root = self.playground()
+        with self._lock:
+            settings = self._get(name).settings
+            on, candidates, negative = settings.freesound, settings.freesound_candidates, settings.negative
+        if not on or not root or not isinstance(roles, dict) or not roles:
+            return False
+        from bach_mcp.audio_processing import freesound as fsmod
+        try:
+            done = fsmod.ensure_roles(root, roles, candidates=candidates, negative=negative,
+                                      say=lambda text: self.send(name, "process_note", text))
+        except Exception as exc:  # noqa: BLE001 - the run goes on with the databases
+            self.send(name, "process_note", f"freesound: not searched ({exc})")
+            return False
+        return any(isinstance(d, dict) and d.get("new") for d in done.values())
+
     def listen_paths(self, name: str) -> tuple:
-        """(the request send_buffer_process writes, the answer listen_request writes), in recipes/.history."""
-        folder = os.path.join(self.playground() or "", "recipes", ".history")
+        """(the request send_buffer_process writes, the answer listen_request writes), in the scratch folder."""
+        folder = self._scratch()
         return os.path.join(folder, f".{name}.listen.json"), os.path.join(folder, f".{name}.listened.json")
 
     def listening_path(self, name: str) -> str:
         """Where answer_listens says it took a request ({"id"}), at once: the tool waits for it."""
-        return os.path.join(self.playground() or "", "recipes", ".history", f".{name}.listening.json")
+        return os.path.join(self._scratch(), f".{name}.listening.json")
+
+    def _scratch(self) -> str:
+        return scratch.folder(os.path.join(self.playground() or "", "recipes"))
 
     def answer_listens(self, name: str) -> bool:
         """A listen request send_buffer_process wrote and nobody took yet: taken (.<name>.listening.json
@@ -532,6 +837,8 @@ class ProcessRunner:
             return False
         asked, _ = self.listen_paths(name)
         try:
+            if time.time() - os.path.getmtime(asked) > STALE_LISTEN_SECONDS:
+                return False   # left by a call that gave up (or a crash): nobody waits for its answer
             with open(asked, encoding="utf-8") as f:
                 request_id = str(json.load(f).get("id", ""))
         except (OSError, ValueError, AttributeError):
@@ -553,8 +860,8 @@ class ProcessRunner:
             return name in self._listened
 
     def listen_request(self, name: str, request_id: str = "") -> Dict[str, Any]:
-        """The listen test send_buffer_process asks for: its request (recipes/.history/.<name>.listen.json:
-        {"id", "file", "spec", "materials", "qualities", "goal", "seed"}) run by listen, the answer with the
+        """The listen test send_buffer_process asks for: its request (.<name>.listen.json:
+        {"id", "file", "spec", "materials", "qualities", "goal", "seed", "spread", "plans"}) run by listen, the answer with the
         request's id into .<name>.listened.json (written whole, then moved into place). Returns it."""
         asked, answered = self.listen_paths(name)
         try:
@@ -571,7 +878,8 @@ class ProcessRunner:
                 try:
                     answer = self.listen(name, request["file"], request.get("spec") or {}, request.get("materials"),
                                          request.get("qualities") or None, request.get("goal"),
-                                         seed=request.get("seed"))
+                                         seed=request.get("seed"), spread=request.get("spread"),
+                                         plans=request.get("plans"))
                 except Exception as exc:  # noqa: BLE001 — said in the answer: the tool is waiting for it
                     answer = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         answer = {**answer, "id": str(request_id or "")}
@@ -605,11 +913,15 @@ class ProcessRunner:
             loads = instance.loads
         if refused:
             self._ask(instance, {"forget": {}})   # the listened sound is not this run's: dropped
+            with self._lock:
+                instance.listened_at_once = {}    # its other options too
             return False
         with self._batch(instance):   # an older batch ends first (the load ended it); a newer run waits
             with self._lock:
                 target = instance.target
-                variations, variety = instance.settings.variations, instance.settings.variety
+                variations, variety = self._options(name, instance), instance.settings.variety
+                if variations > 1 and instance.settings.explore > 1:   # explored: only the listened sound is kept
+                    variations = 1
                 request = {"source": instance.source, "target": target, "values": {}, "scope": self._scope(instance)}
             answer = self._ask(instance, {"commit": {"target": target, "file": os.path.join(root, "recipes", f"{name}.py"),
                                                     "options": variations, "variety": variety}},
@@ -619,8 +931,12 @@ class ProcessRunner:
             if answer.get("superseded"):   # a newer load came: its own flow runs it
                 return True
             if not answer.get("ok") or not answer.get("members"):
+                with self._lock:
+                    instance.listened_at_once = {}
                 return False
-            self._run_once(name, instance, request, made=list(answer["members"]))
+            # the listen test's options 2 .. rendered on the helpers at once: placed, not rendered again
+            members = self._place_listened(instance, list(answer["members"]), variations)
+            self._run_once(name, instance, request, made=members)
         return True
 
     @contextlib.contextmanager
@@ -635,9 +951,25 @@ class ProcessRunner:
                 with self._lock:
                     instance.busy = False
 
-    def run(self, name: str) -> None:
+    def run(self, name: str, play: bool = True) -> None:
+        """A batch. play False: its options are rendered, the panel plays none (the run on load)."""
         with self._lock:
             instance = self._get(name)
+            if play and self._member_of(instance, instance.focus) is not None:
+                # a candidate is chosen: a bang renders that one alone, from its own tracked values (edits made
+                # with auto_dump 0 included); only the all-candidates mode (focus 0) renders the batch
+                instance.focus_dirty = True
+                instance.quiet_at = 0.0
+                alone = True
+            else:
+                alone = False
+        if alone:
+            self._focus_start(name, instance)
+            return
+        with self._lock:
+            if not play:   # the run on load: the panel's kept values come back through Max first
+                instance.silent = True
+                instance.quiet_at = max(instance.quiet_at, time.monotonic() + LOAD_RUN_WAIT_SECONDS)
             instance.wanted = True
             instance.stopped = False
             if instance.thread is None:
@@ -660,6 +992,16 @@ class ProcessRunner:
                 instance.worker = None
         if worker is not None:
             _end(worker)
+        if running:
+            self._end_helpers(instance)
+
+    def _end_helpers(self, instance: _Instance) -> None:
+        with self._lock:
+            workers = [h.worker for h in instance.helpers if h.worker is not None]
+            for h in instance.helpers:
+                h.worker = None
+        for w in workers:
+            _end(w)
 
     def forget(self, name: str) -> None:
         """Stop it and end its worker, busy or not."""
@@ -669,6 +1011,12 @@ class ProcessRunner:
             worker = instance.worker if instance else None
         if worker is not None:
             _end(worker)
+        if instance is not None:
+            self._end_helpers(instance)
+            if instance.shared_mark is not None:
+                scratch.drop(os.path.join(self._scratch(), f"{name}.shared.pkl"))
+        if self.owner:
+            retire_settings(self.playground(), name)
 
     def close(self) -> None:
         for name in list(self._instances):
@@ -698,7 +1046,11 @@ class ProcessRunner:
                     instance.wanted = False
                     request = {"source": instance.source, "target": instance.target, "values": dict(instance.values),
                                "scope": self._scope(instance)}
-                self._run_once(name, instance, request)
+                try:
+                    self._run_once(name, instance, request)
+                finally:
+                    with self._lock:
+                        instance.silent = False
 
     def _run_once(self, name: str, instance: _Instance, request: Dict[str, Any],
                   made: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
@@ -719,44 +1071,22 @@ class ProcessRunner:
         about = self._recipe(name)
         spec: Dict[str, Any] = about.get("params") or {}
         request.update(file=file, spec=spec)
+        self._freesound(name, about.get("materials"))   # before the worker reads the scope: freesound.db is there
         with self._lock:
-            count, variety = instance.settings.variations, instance.settings.variety
+            count, variety = self._options(name, instance), instance.settings.variety
             loads = instance.loads
-            sp = instance.space
-            space, point, pins, batch = sp.on, {}, {}, 0
-            values = _full(spec, request.get("values") or {})
-            base = _variation(values)
-            want, earlier, option_pins = 1, None, {}
-            if space:
-                here = _here(sp, values)
-                again, sp.again = dict(sp.again), {}   # taken by this batch: one asked while it renders waits for the next
-                if again:         # an earlier batch, again
-                    base, want, earlier = again["base"], int(again.get("option", 1)), again.get("batch")
-                elif here and sp.more:   # new options here: the variations after every one heard here
-                    base = max(int(e.get("variation", base)) for e in here) + 1
-                elif here:        # back here: the last batch here again, the same sounds
-                    last = max(here, key=lambda e: int(e.get("batch", 0)))
-                    base = int(last.get("variation", base)) - int(last.get("option", 1)) + 1
-                    earlier = last.get("batch")
-                sp.more = False
-                point, pins = dict(sp.point), {k: list(v) for k, v in sp.pins.items()}
-                if earlier is not None:   # that batch exactly: its size, its variety, each option's units
-                    entries = [e for e in sp.trail if e.get("batch") == earlier]
-                    if entries:
-                        count = int(entries[0].get("options") or count)
-                        variety = float(entries[0].get("variety", variety))
-                        option_pins = {int(e.get("option", 1)): {**{r: list(u) for r, u in (e.get("materials") or {}).items()},
-                                                                  **pins} for e in entries}
-                members, fresh = list(range(1, count + 1)), False
-                request["pins"] = pins
-                sp.batches += 1
-                batch = sp.batches
-                sp.rendering, sp.batch = True, {"id": batch, "options": len(members), "done": 0, "want": want}
-            else:
-                members, fresh = list(range(1, count + 1)), True
-        if space:
-            self._space_said(name)
+            base = _variation(_full(spec, request.get("values") or {}))
+            if instance.pins:
+                request["pins"] = {k: list(v) for k, v in instance.pins.items()}   # the units chosen in the panel
+            members = list(range(1, count + 1))
+            instance.batch_said = {"options": count, "done": 0, "rendering": True}
+            for gone in [m for m in instance.rendered if m > count]:
+                del instance.rendered[gone]   # a smaller batch: those members are no longer in the target
         self.send(name, "processing")
+        with self._lock:
+            factor = instance.settings.explore
+        if len(members) > 1 and (factor > 1 or self._slot_count() > 1):   # several at once
+            return self._explore(name, instance, request, made, count, factor, base, variety, loads)
 
         def stale() -> bool:     # a new file was loaded (or is loading): this batch ends here
             return instance.loads != loads
@@ -767,16 +1097,13 @@ class ProcessRunner:
         first: Optional[Dict[str, Any]] = None
         done, total = 0, 0.0
         failed: Optional[Dict[str, Any]] = None
-        error: Optional[str] = None
         for k, member in enumerate(members, 1):
             ready = made[k - 1] if k <= len(made) else None   # in the target already: taken as it is
             if ready is None and (stale() or (k > 1 and self._superseded(instance))):
                 break
-            option = {**request, "member": member, "fresh": fresh and k == 1, "size": len(members) if space else 0,
-                      "option": k, "options": len(members),
+            self._stage(name, "rendering", f"option {k} of {count}", busy=False)
+            option = {**request, "member": member, "fresh": k == 1, "size": 0, "option": k, "options": count,
                       "variety": variety, "base": base, "variation": base + k - 1, "manifest": k == 1}
-            if k in option_pins:
-                option["pins"] = option_pins[k]
             # checked again once the worker is ours: a load or a newer run may have come while waiting for it
             answer = ready if ready is not None else self._ask(instance, {"run": option}, guard=newer if k > 1 else stale)
             if answer is not None and answer.get("superseded"):
@@ -784,8 +1111,7 @@ class ProcessRunner:
             if answer is None or not answer.get("ok"):
                 if answer is not None:
                     where = f"line {answer['line']}: " if answer.get("line") else ""
-                    error = where + answer.get("error", "it failed")
-                    self.send(name, "process_error", (f"option {k}: " if k > 1 else "") + error)
+                    self.send(name, "process_error", (f"option {k}: " if k > 1 else "") + where + answer.get("error", "it failed"))
                 failed = answer if answer is not None else {"ok": False, "stopped": True}
                 break
             if ready is None and stale():   # made by the file before, while the new one loaded: not this recipe's
@@ -794,30 +1120,266 @@ class ProcessRunner:
             total += float(answer.get("ms") or 0)
             with self._lock:
                 instance.rendered[member] = {"request": dict(option), "files": list(answer.get("files") or []),
-                                             "materials": answer.get("materials") or {}}
+                                             "materials": answer.get("materials") or {},
+                                             "in_use": answer.get("in_use") or {}}
+                instance.batch_said["done"] = k
+                if k == count:
+                    instance.batch_said["rendering"] = False
             if first is None:
                 first = answer
                 with self._lock:
                     instance.has_result = True
-            if space:
-                self._space_rendered(name, instance, sp, about, option, point, pins, answer, last=k == len(members))
+                    self._show(instance)
+            self._state_said(name)   # before the lines that end the batch
             for note in answer.get("warnings") or []:
-                self.send(name, "process_note", (f"option {k}: " if len(members) > 1 else "") + note)
-        if space and done < len(members):   # ended early or failed: nothing renders any more
+                self.send(name, "process_note", (f"option {k}: " if count > 1 else "") + note)
+        if done < count:   # ended early or failed: said before the line that says so
             with self._lock:
-                mine = instance.space is sp
-                if mine:
-                    sp.rendering, sp.batch = False, {}
-            if mine:
-                self._space_said(name, error=error)
-        if instance.stopped and done < len(members) and (failed is None or failed.get("stopped")):
+                instance.batch_said["rendering"] = False
+            self._state_said(name)
+        if instance.stopped and done < count and (failed is None or failed.get("stopped")):
             self.send(name, "process_stopped")   # killed mid-option, or ended by the stop before the next one
         if first is None:
             return None if failed is None or failed.get("stopped") else failed
-        if len(members) > 1:   # what was rendered is in the target, whatever ended the batch
+        if count > 1:   # what was rendered is in the target, whatever ended the batch
             self.send(name, "processed_variations", done)
         self.send(name, "processed", round(total), first["frames"], first["channels"], first["sr"])
         return first
+
+    @staticmethod
+    def _show(instance: _Instance) -> None:
+        """Option 1 of a batch is in the target: the panel is to hear it (not after the run on a patch's
+        load). Call with the lock held."""
+        instance.shown = {"seq": instance.shown.get("seq", 0) + 1, "option": 1, "play": int(not instance.silent)}
+
+    # ── Exploring: many versions, the most different kept ───────────── #
+
+    @staticmethod
+    def _slot_count() -> int:
+        """How many workers a batch renders on at once: the strong cores less SPARE_CORES, no more than half
+        the memory holds (WORKER_GB each), at most MOST_SLOTS; the environment's BACH_MCP_WORKERS lowers it
+        (1: one option after another, in the instance's own worker)."""
+        from ..utilities.cores import memory_gb, strong_cores
+        count = strong_cores() - SPARE_CORES
+        memory = memory_gb()
+        if memory:
+            count = min(count, int(memory * 0.5 / WORKER_GB))
+        try:
+            count = min(count, int(os.environ.get("BACH_MCP_WORKERS") or count))
+        except ValueError:
+            pass
+        return max(1, min(MOST_SLOTS, count))
+
+    @classmethod
+    def _helper_threads(cls) -> int:
+        """Threads for each helper: the strong cores less SPARE_CORES, shared by the workers of a batch (one
+        each made morph three times slower: measured 2026-12-04, 9.9 s against 2.9 s)."""
+        from ..utilities.cores import strong_cores
+        return max(1, (strong_cores() - SPARE_CORES) // cls._slot_count())
+
+    def _slots(self, instance: _Instance) -> List[_Instance]:
+        """The workers a batch renders on: the instance's own, then its helpers (made as needed, each a
+        worker of its own), _slot_count in all."""
+        count = self._slot_count()
+        with self._lock:
+            while len(instance.helpers) < count - 1:
+                instance.helpers.append(_Instance(instance.source, instance.target, helper=True))
+            return [instance] + instance.helpers[:count - 1]
+
+    def _explore(self, name: str, instance: _Instance, request: Dict[str, Any], made: List[Dict[str, Any]],
+                 count: int, factor: int, base: int, variety: float, loads: int) -> Optional[Dict[str, Any]]:
+        """An explored batch (see the top): option 1 into <target>.1 (made[0] when commit wrote it), count *
+        factor - 1 more versions on the slots, the count - 1 most different placed into .2 .. Returns the
+        first option's answer, as _run_once does."""
+        from bach_mcp.audio_processing import explore as explore_mod
+        started = time.monotonic()
+        total = count * factor
+        goal = (instance.goal or self._recipe(name).get("description") or "").strip()
+        models = self.models if self.analysis else {}
+
+        def stale() -> bool:
+            return instance.loads != loads
+
+        def newer() -> bool:
+            return stale() or self._superseded(instance) or instance.stopped
+
+        def failed_line(k: int, answer: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            if answer is None:
+                return None if instance.stopped else {"ok": False, "error": "the worker ended"}
+            where = f"line {answer['line']}: " if answer.get("line") else ""
+            self.send(name, "process_error", (f"option {k}: " if k > 1 else "") + where + answer.get("error", "it failed"))
+            return answer
+
+        one = {**request, "option": 1, "options": total, "kept": count, "variety": variety, "base": base,
+               "variation": base}
+        slots = self._slots(instance)
+        # options 2 .. always on the same helper (each keeps its own cache of calls: audio_compose's), option 1
+        # on the instance's own worker; with one worker, all on it
+        helpers = slots[1:] if len(slots) > 1 else slots
+        # one shot (factor 1): the options commit wrote already (the listen test's renders) stay as they are
+        ready = max(1, min(len(made), total) if factor == 1 else 1)   # members 1 .. ready need no render
+        mine: Dict[int, List[int]] = {i: [] for i in range(len(helpers))}
+        for k in range(ready + 1, total + 1):
+            mine[(k - 2) % len(helpers)].append(k)
+        mark = (loads, base, total)
+        shared = os.path.join(self._scratch(), f"{name}.shared.pkl")
+        # the helpers have option 1's auditions already (this file, these chances): every option at once
+        warm = (not made and factor == 1 and len(slots) > 1 and instance.shared_mark == mark
+                and os.path.exists(shared))
+        token = f"{name}-{time.time_ns()}"
+        results: Dict[int, tuple] = {}
+        hand = threading.Lock()
+        abandon = threading.Event()
+
+        def work(index: int, slot: _Instance, share: str) -> None:
+            for k in mine[index]:
+                if newer() or abandon.is_set():
+                    return
+                version = {**request, "token": token, "option": k, "options": total, "kept": count, "variety": variety,
+                           "base": base, "variation": base + k - 1, "goal": goal, "models": models,
+                           "fingerprint": factor > 1,
+                           **({"shared": share} if share and slot is not instance else {})}
+                answer = self._ask(slot, {"explore": version}, guard=newer)
+                if answer is None or answer.get("superseded"):
+                    return
+                with hand:
+                    results[k] = (slot, version, answer)
+
+        def start(share: str) -> List[threading.Thread]:
+            began = [threading.Thread(target=work, args=(i, slot, share), name=f"bach-explore-{name}-{i}", daemon=True)
+                     for i, slot in enumerate(helpers)]
+            for t in began:
+                t.start()
+            return began
+
+        threads = start(shared) if warm else []
+        if made:
+            first = made[0]
+        else:
+            first = self._ask(instance, {"run": {**one, "member": 1, "fresh": True, "size": 0, "manifest": True}},
+                              guard=stale)
+            if first is None or first.get("superseded") or not first.get("ok"):
+                abandon.set()
+                for t in threads:
+                    t.join()
+                with self._lock:
+                    instance.batch_said["rendering"] = False
+                self._state_said(name)
+                if first is not None and first.get("superseded"):
+                    return None
+                if instance.stopped:
+                    self.send(name, "process_stopped")
+                    return None
+                return failed_line(1, first)
+        with self._lock:
+            instance.rendered = {1: {"request": {**one, "member": 1}, "files": list(first.get("files") or []),
+                                     "materials": first.get("materials") or {}, "in_use": first.get("in_use") or {}}}
+            for k in range(2, ready + 1):   # in the target already (commit): recorded as the run would
+                m = made[k - 1]
+                instance.rendered[k] = {"request": {**request, "option": k, "options": total, "kept": count,
+                                                    "variety": variety, "base": base, "variation": base + k - 1,
+                                                    "member": k, "size": 0, "fresh": False, "manifest": False},
+                                        "files": list(m.get("files") or []), "materials": m.get("materials") or {},
+                                        "in_use": m.get("in_use") or {}}
+            instance.has_result = True
+            instance.batch_said["done"] = ready
+            self._show(instance)
+        self._state_said(name)   # option 1 is in the target: the panel can play it now
+        for note in first.get("warnings") or []:
+            self.send(name, "process_note", note)
+
+        if factor > 1:
+            self.send(name, "process_note", f"exploring: {total - 1} more versions on {len(slots)} workers, "
+                                            f"then the {count - 1} most different kept")
+        anchor = self._ask(instance, {"member_fingerprint": {"target": instance.target, "goal": goal, "models": models}}) \
+            if factor > 1 else None
+        if not warm:
+            os.makedirs(os.path.dirname(shared), exist_ok=True)
+            if (self._ask(instance, {"share_out": {"path": shared}}) or {}).get("ok"):
+                instance.shared_mark = mark
+            else:
+                shared = ""   # the helpers then try candidates themselves
+            threads = start(shared)
+        anchor_fp = (anchor or {}).get("fingerprint") if (anchor or {}).get("ok") else None
+        for t in threads:
+            t.join()
+
+        def finish(placed: int) -> None:
+            for slot in slots:
+                if slot.worker is not None and slot.worker.poll() is None:
+                    self._ask(slot, {"pool_clear": {}})
+            with self._lock:
+                instance.batch_said["rendering"] = False
+            self._state_said(name)
+
+        if newer():   # options 1 .. ready are in the target: said as a batch of those
+            finish(ready)
+            if instance.stopped:
+                self.send(name, "process_stopped")
+            else:
+                self.send(name, "processed_variations", ready)
+                self.send(name, "processed", round(float(first.get("ms") or 0)), first["frames"], first["channels"],
+                          first["sr"])
+            return first
+        good = [(k, a.get("fingerprint")) for k, (_, _, a) in sorted(results.items())
+                if a.get("ok") and (a.get("fingerprint") or factor == 1)]
+        bad = [(k, a) for k, (_, _, a) in sorted(results.items()) if not a.get("ok")]
+        if bad and not good:
+            finish(ready)
+            failed_line(bad[0][0], bad[0][1])
+            self.send(name, "processed_variations", ready)
+            self.send(name, "processed", round(float(first.get("ms") or 0)), first["frames"], first["channels"], first["sr"])
+            return first
+        if factor == 1:   # one shot: every option kept, in its order (rendered at once, not chosen)
+            picked = {"chosen": [k for k, _ in good], "silent": 0, "far": 0}
+        else:
+            picked = explore_mod.choose(anchor_fp, good, count - 1, plans=self._plan_of_options(name, request, total))
+        size = ready + len(picked["chosen"])
+        placed = ready
+        ms = float(first.get("ms") or 0) + sum(float(m.get("ms") or 0) for m in made[1:ready])
+        if factor == 1:   # every option was to be kept: what failed is said
+            for k, answer in bad:
+                failed_line(k, answer)
+        for member, k in enumerate(picked["chosen"], ready + 1):
+            slot, version, _ = results[k]
+            answer = self._ask(slot, {"place": {"token": token, "option": k, "member": member, "target": instance.target,
+                                                "size": size}}, guard=stale)
+            if answer is None or not answer.get("ok"):
+                failed_line(member, answer)
+                break
+            placed += 1
+            ms += float(answer.get("ms") or 0)
+            if factor == 1:
+                for note in results[k][2].get("warnings") or []:
+                    self.send(name, "process_note", f"option {member}: {note}")
+            kept = {key: v for key, v in version.items() if key not in ("token", "goal", "models")}
+            with self._lock:
+                instance.rendered[member] = {"request": {**kept, "member": member, "size": 0, "fresh": False,
+                                                         "manifest": False},
+                                             "files": list(answer.get("files") or []),
+                                             "materials": answer.get("materials") or {},
+                                             "in_use": answer.get("in_use") or {}}
+                instance.batch_said["done"] = placed
+        finish(placed)
+        dropped = [f"{n} {why}" for n, why in ((picked["silent"], "silent"), (len(bad), "failed"),
+                                                (picked["far"], "furthest from the words")) if n]
+        if factor > 1:
+            self.send(name, "process_note", f"explored {1 + len(results)} versions in {time.monotonic() - started:.0f} s: "
+                                            f"kept the {placed - 1} most different from option 1"
+                                            + (f" (dropped {', '.join(dropped)})" if dropped else ""))
+        self.send(name, "processed_variations", placed)
+        self.send(name, "processed", round(ms), first["frames"], first["channels"], first["sr"])
+        return first
+
+    def _plan_of_options(self, name: str, request: Dict[str, Any], total: int) -> Optional[Dict[int, str]]:
+        """With the recipe's plans: {option: the plan it makes} for options 1 .. total (recipe_spec.plan_index);
+        None without plans."""
+        about = self._recipe(name)
+        plans = [q for q in about.get("plans") or [] if isinstance(q, dict) and q.get("name")]
+        if not plans:
+            return None
+        values = _full(about.get("params") or {}, request.get("values") or {})
+        return {k: plans[recipe_spec.plan_index(plans, values, k)]["name"] for k in range(1, total + 1)}
 
     # ── Writing a result to a file ───────────────────────────────────── #
 
@@ -854,13 +1416,19 @@ class ProcessRunner:
         if record.get("materials"):
             request["pins"] = record["materials"]   # the same units, whatever the database got since
         self.send(name, "processing")
-        with self._batch(instance):   # never inside a batch rendering: after it
-            answer = self._ask(instance, {"run": request})
+        self._stage(name, "writing", f"option {member}")
+        try:
+            with self._batch(instance):   # never inside a batch rendering: after it
+                answer = self._ask(instance, {"run": request})
+        finally:
+            self._stage(name, "")
         if not answer or not answer.get("ok"):
             self.send(name, "process_error", f"write {member}: " + (answer or {}).get("error", "the worker ended"))
             return
         with self._lock:
-            instance.rendered[member] = {**record, "files": list(answer.get("files") or []), "originals": originals}
+            instance.rendered[member] = {**record, "files": list(answer.get("files") or []), "originals": originals,
+                                         "in_use": answer.get("in_use") or record.get("in_use") or {}}
+        self._state_said(name)
         self.send(name, "processed", round(float(answer.get("ms") or 0)), answer["frames"], answer["channels"], answer["sr"])
         self.send(name, "write_buffer", member)
 
@@ -868,7 +1436,17 @@ class ProcessRunner:
         with self._lock:
             return instance.wanted or instance.stopped
 
-    # ── The space (space.py) ────────────────────────────────────────── #
+    # ── The panel's verbs ───────────────────────────────────────────── #
+
+    def _options(self, name: str, instance: _Instance) -> int:
+        """A run's options: the instance's (instance.options), and with the recipe's plans at least one a
+        plan, so that every pre-composed plan is heard (a plan past the variations was never rendered)."""
+        count = instance.options()
+        if count > 1:
+            plans = self._recipe(name).get("plans")
+            if isinstance(plans, list):
+                count = max(count, len([q for q in plans if isinstance(q, dict) and q.get("name")]))
+        return count
 
     def _recipe(self, name: str) -> Dict[str, Any]:
         """recipes/<name>.json ({} when there is none or it is not JSON)."""
@@ -880,71 +1458,53 @@ class ProcessRunner:
         except (OSError, ValueError, TypeError):
             return {}
 
-    def _spaces(self, name: str):
-        """(params, qualities, material roles) of the recipe, checked (SpaceError when they are wrong)."""
-        about = self._recipe(name)
-        params = about.get("params") or {}
-        return params, qspace.qualities_of(about, params), qspace.materials_of(about)
+    def _roles(self, name: str) -> Dict[str, Any]:
+        """The recipe's material roles, checked (SpecError when they are wrong)."""
+        return recipe_spec.materials_of(self._recipe(name))
 
-    def space(self, name: str, verb: str, words: List[str]) -> None:
-        """A message of the space view: see the docstring. What is wrong is said in the state."""
-        verbs = {"open": self._space_open, "point": self._space_point, "go": self._space_go,
-                 "pin": self._space_pin, "unpin": self._space_unpin, "candidates": self._space_candidates,
-                 "clear": self._space_clear, "off": self._space_off, "again": self._space_again,
-                 "more": self._space_more, "variations": self._space_setting, "variety": self._space_setting}
+    def panel(self, name: str, verb: str, words: List[str]) -> None:
+        """A verb of a buffer's panel: see the docstring. What is wrong is said in the state."""
+        verbs = {"open": self._panel_open, "run": self._panel_run, "candidate": self._panel_candidate,
+                 "candidates": self._panel_candidates, "pin": self._panel_pin, "unpin": self._panel_unpin,
+                 "solo": self._panel_solo, "write": self._panel_write,
+                 "writeall": lambda n, w: self._panel_write(n, w, every=True)}
         if verb not in verbs:
-            self._space_said(name, error=f"space: no verb {verb} ({' '.join(verbs)})")
+            self._panel_error(name, f"panel: no verb {verb} ({' '.join(verbs)})")
             return
         try:
-            if verbs[verb] == self._space_setting:
-                words = [verb, *words]
             verbs[verb](name, [str(w) for w in words])
-        except (qspace.SpaceError, ValueError, KeyError, IndexError) as exc:
-            self._space_said(name, error=f"{verb}: {exc.args[0] if exc.args else exc}")
+        except (recipe_spec.SpecError, ValueError, KeyError, IndexError) as exc:
+            self._panel_error(name, f"{verb}: {exc.args[0] if exc.args else exc}")
 
-    def _space_open(self, name: str, words: List[str]) -> None:
-        self._spaces(name)
-        self._space_said(name, error="")
-
-    def _space_point(self, name: str, words: List[str]) -> None:
-        params, qualities, _ = self._spaces(name)
-        if not qualities:
-            raise ValueError("the recipe has no qualities")
-        if len(words) % 2:
-            raise ValueError("quality position pairs")
-        given = {words[i]: min(1.0, max(0.0, float(words[i + 1]))) for i in range(0, len(words), 2)}
+    def _panel_error(self, name: str, error: str) -> None:
         with self._lock:
-            instance = self._get(name)
-            sp = instance.space
-            point = qspace.full_point(qualities, {**{k: v for k, v in sp.point.items() if k in qualities}, **given})
-            moved = qspace.values_at(qualities, params, point)
-            instance.values.update(moved)
-            sp.point, sp.on, sp.error = point, True, ""
-        for key, v in moved.items():
-            self.send(name, "set", key, *_words(v))
-        self._space_render(name)
+            self._get(name).error = error
+        self._state_said(name)
 
-    def _space_go(self, name: str, words: List[str]) -> None:
-        member = int(words[0])
+    def _panel_open(self, name: str, words: List[str]) -> None:
+        self._panel_error(name, "")
+
+    def _panel_run(self, name: str, words: List[str]) -> None:
+        """run: a batch now, as the panel's values and the settings are (after a choice in use only)."""
+        self.run(name)
+
+    def _panel_candidate(self, name: str, words: List[str]) -> None:
+        """candidate <n>: the panel chose candidate n (0 or all: the all_candidates mode, the
+        exception: a change is for every option and renders them all). A change is otherwise for it alone: only it
+        is rendered again."""
+        n = 0 if not words or words[0] in ("all", "all_candidates") else int(words[0])
         with self._lock:
-            instance = self._get(name)
-            sp = instance.space
-            entry = next((e for e in sp.trail if e["member"] == member), None)
-            if entry is None:
-                raise ValueError(f"no point rendered in member {member}")
-            instance.values = dict(entry["values"])
-            sp.point, sp.pins = dict(entry["point"]), {k: list(v) for k, v in entry["pins"].items()}
-            sp.visits += 1
-            entry["visit"], sp.current, sp.error = sp.visits, member, ""
-            values = dict(entry["values"])
-        for key, v in values.items():
-            self.send(name, "set", key, *_words(v))
-        self._space_said(name)
+            self._get(name).focus = max(0, n)
+        self._state_said(name)
 
-    def _space_pin(self, name: str, words: List[str]) -> None:
-        _, _, roles = self._spaces(name)
+    def _role(self, name: str, words: List[str], usage: str) -> str:
+        roles = self._roles(name)
         if not words or words[0] not in roles:
-            raise ValueError(f"pin <role> <unit> ...: a role of the recipe ({', '.join(roles) or 'none'})")
+            raise ValueError(f"{usage}: a role of the recipe ({', '.join(roles) or 'none'})")
+        return words[0]
+
+    def _panel_pin(self, name: str, words: List[str]) -> None:
+        role = self._role(name, words, "pin <role> <unit> ...")
         try:
             units = [_unit_word(w) for w in words[1:]]
         except ValueError:
@@ -952,188 +1512,237 @@ class ProcessRunner:
         if not units:
             raise ValueError("pin <role> <unit> ...: which units")
         with self._lock:
-            sp = self._get(name).space
-            sp.pins[words[0]], sp.on, sp.error = units, True, ""
-        self._space_render(name)
+            instance = self._get(name)
+            instance.pins[role], instance.error = units, ""
+        self._state_said(name)
+        self._changed(name)
 
-    def _space_unpin(self, name: str, words: List[str]) -> None:
+    def _panel_unpin(self, name: str, words: List[str]) -> None:
         with self._lock:
-            sp = self._get(name).space
-            sp.pins.pop(words[0] if words else "", None)
-            sp.on, sp.error = True, ""
-        self._space_render(name)
+            instance = self._get(name)
+            instance.pins.pop(words[0] if words else "", None)
+            instance.error = ""
+        self._state_said(name)
+        self._changed(name)
 
-    def _space_candidates(self, name: str, words: List[str]) -> None:
+    def _panel_candidates(self, name: str, words: List[str]) -> None:
         """The worker searches (on a thread: the database may take a moment); said in the state."""
-        _, _, roles = self._spaces(name)
-        if not words or words[0] not in roles:
-            raise ValueError(f"candidates <role>: a role of the recipe ({', '.join(roles) or 'none'})")
-        role, parent = words[0], (_unit_word(words[1]) if len(words) > 1 else None)
+        role = self._role(name, words, "candidates <role>")
+        free = words[-1] == "free"   # the panel's use only tab: every sound the role could take
+        words = words[:-1] if free else words
+        parent = _unit_word(words[1]) if len(words) > 1 else None
         root = self.playground()
         with self._lock:
             instance = self._get(name)
             request = {"file": os.path.join(root, "recipes", f"{name}.py"), "role": role, "parent": parent,
-                       "scope": self._scope(instance)}
+                       "scope": self._scope(instance), "free": free}
 
         def work():
-            answer = self._ask(instance, {"candidates": request}) or {"ok": False, "error": "the worker ended"}
+            self._stage(name, "searching candidates", role)
+            try:
+                answer = self._ask(instance, {"candidates": request}) or {"ok": False, "error": "the worker ended"}
+            finally:
+                self._stage(name, "")
             with self._lock:
                 if answer.get("ok"):
-                    instance.space.candidates[role] = {k: answer[k] for k in ("show", "units", "parent")}
-            self._space_said(name, error="" if answer.get("ok") else f"candidates {role}: {answer.get('error')}")
+                    instance.candidates[role] = {k: answer[k] for k in ("show", "units", "parent")}
+            self._panel_error(name, "" if answer.get("ok") else f"candidates {role}: {answer.get('error')}")
         threading.Thread(target=work, name=f"bach-candidates-{name}", daemon=True).start()
 
-    def _space_clear(self, name: str, words: List[str]) -> None:
-        with self._lock:
-            sp = self._get(name).space
-            sp.trail, sp.current, sp.error = [], 0, ""
-        self._space_said(name)
-
-    def _space_off(self, name: str, words: List[str]) -> None:
-        with self._lock:
-            sp = self._get(name).space
-            sp.on, sp.trail, sp.current, sp.pins, sp.error = False, [], 0, {}, ""
-        self._space_said(name)
-
-    def _space_again(self, name: str, words: List[str]) -> None:
-        """again <batch> <option>: the point of an earlier batch, its batch rendered again (go, when it
-        is still the one in memory)."""
-        batch, option = int(float(words[0])), int(float(words[1])) if len(words) > 1 else 1
-        with self._lock:
-            instance = self._get(name)
-            sp = instance.space
-            entry = next((e for e in sp.trail if int(e.get("batch", 0)) == batch and int(e.get("option", 1)) == option), None)
-            if entry is None:
-                raise ValueError(f"no option {option} of batch {batch} in the trail")
-            member = entry["member"]
-            instance.values = dict(entry["values"])
-            sp.point, sp.pins = dict(entry["point"]), {k: list(v) for k, v in entry["pins"].items()}
-            sp.on, sp.error = True, ""
-            if member:
-                sp.visits += 1
-                entry["visit"], sp.current = sp.visits, member
-            else:
-                sp.again = {"base": int(entry.get("variation", 1)) - option + 1, "option": option, "batch": batch}
-            values = dict(entry["values"])
-        for key, v in values.items():
-            self.send(name, "set", key, *_words(v))
-        if member:
-            self._space_said(name)
-        else:
-            self.run(name)
-
-    def _space_more(self, name: str, words: List[str]) -> None:
-        """Another batch where the cursor stands (_run_once takes the variations after the ones there)."""
-        with self._lock:
-            instance = self._get(name)
-            sp = instance.space
-            if not sp.on:
-                about = self._recipe(name)
-                qualities = qspace.qualities_of(about, about.get("params") or {})
-                sp.point = sp.point or (qspace.full_point(qualities, {}) if qualities else {})
-            sp.on, sp.more, sp.error = True, True, ""
-        self.run(name)
-
-    def _space_setting(self, name: str, words: List[str]) -> None:
-        """variations <n> | variety <v>: the buffer setting, said in the state."""
-        problem = self.set_setting(name, words[0], words[1:])
-        self._space_said(name, error=problem or "")
-
-    def _space_render(self, name: str) -> None:
-        """The point where the cursor stands: gone to when it was rendered already (the same values,
-        the same units: the first option of the last batch there), else run."""
-        spec = self._recipe(name).get("params") or {}
-        with self._lock:
-            instance = self._get(name)
-            sp = instance.space
-            here = [e for e in _here(sp, _full(spec, instance.values)) if e["member"]]   # in memory
-            entry = min(here, key=lambda e: (-int(e.get("batch", 0)), int(e.get("option", 1)))) if here else None
-            if entry is not None:
-                sp.visits += 1
-                entry["visit"], sp.current = sp.visits, entry["member"]
-        if entry is not None:
-            self._space_said(name)
-        else:
-            self.run(name)
-
-    def _space_rendered(self, name: str, instance: _Instance, sp: _Space, about: Dict[str, Any], request: Dict[str, Any],
-                        point: Dict[str, float], pins: Dict[str, List[int]], answer: Dict[str, Any],
-                        last: bool = True) -> None:
-        """An option rendered: into the trail of sp, the space its batch began in (none, when a new
-        recipe has replaced it since); the option the batch was asked to play becomes current (the
-        first, or again's)."""
-        params = about.get("params") or {}
-        values = _full(params, request.get("values") or {})
-        try:
-            owned = qspace.values_at(qspace.qualities_of(about, params), params, point) if point else {}
-        except qspace.SpaceError:
-            owned = {}
-        edited = [k for k, v in owned.items() if not _same(values.get(k), v)]   # moved off the qualities (the panel)
-        member = int(answer.get("member") or request["member"])
-        with self._lock:
-            if instance.space is not sp:
-                return
-            if request.get("fresh"):
-                sp.trail = []
-            for e in sp.trail:   # what this member held before: a place now, no sound
-                if e["member"] == member:
-                    e["member"] = 0
-            sp.trail = sp.trail[-(POINTS - 1):]
-            sp.visits += 1
-            option = int(request.get("option") or 1)
-            want = int(sp.batch.get("want", 1)) if sp.batch else 1
-            variation = request.get("variation")
-            sp.trail.append({"member": member, "point": point, "pins": pins, "values": values,
-                             "materials": answer.get("materials") or {}, "edited": edited, "visit": sp.visits,
-                             "ms": round(answer["frames"] * 1000.0 / float(answer["sr"])) if answer.get("sr") else 0,
-                             "batch": sp.batch.get("id", sp.batches), "option": option,
-                             "options": int(request.get("options") or 1),
-                             "variety": float(request.get("variety", 1.0)),
-                             "variation": int(variation) if variation is not None else _variation(values)})
-            if option == want or not sp.current:
-                sp.current = member
-            if sp.batch:
-                sp.batch["done"] = option
-            if last:
-                sp.batch = {}
-            sp.rendering, sp.error = not last, ""
-        self._space_said(name)
-
-    def _space_said(self, name: str, error: Optional[str] = None) -> None:
-        """The state into <playground>/recipes/.space/<name>.json, then: <name> space state <path>."""
-        with self._saying:
-            self._space_say(name, error)
-
-    def _space_say(self, name: str, error: Optional[str] = None) -> None:
+    def _panel_write(self, name: str, words: List[str], *, every: bool = False) -> None:
+        """write [layers] [dry] <n> / writeall [layers] [dry]: candidate n (all of them) written as wav
+        files into <playground>/sounds: <name>.<n>.wav; layers: one file per layer, <name>.<n>.<layer>.wav;
+        dry: no fx, the name ends .dry (.wav). One at a time, on a thread, never inside a batch."""
+        words = list(words)
+        layers, dry = "layers" in words, "dry" in words
+        rest = [w for w in words if w not in ("layers", "dry")]
+        usage = "writeall [layers] [dry]" if every else "write [layers] [dry] <candidate>"
         root = self.playground()
         if not root:
-            return
-        about = self._recipe(name)
-        params = about.get("params") or {}
-        try:
-            qualities, roles, problem = qspace.qualities_of(about, params), qspace.materials_of(about), ""
-        except qspace.SpaceError as exc:
-            qualities, roles, problem = {}, {}, str(exc)
+            raise ValueError("write: no playground")
         with self._lock:
             instance = self._get(name)
-            sp = instance.space
-            if error is not None:
-                sp.error = error
-            state = {"name": name, "target": instance.target, "on": sp.on, "description": about.get("description", ""),
-                     "params": params, "qualities": qualities, "materials": roles,
-                     "point": dict(sp.point) or {q: d["value"] for q, d in qualities.items()},
-                     "pins": {k: list(v) for k, v in sp.pins.items()}, "current": sp.current,
-                     "rendering": sp.rendering, "error": sp.error or problem,
-                     "batch": dict(sp.batch), "variations": instance.settings.variations,
-                     "variety": instance.settings.variety,
-                     "trail": [dict(e) for e in sp.trail], "candidates": dict(sp.candidates)}
-        folder = os.path.join(root, "recipes", ".space")
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, f"{name}.json")
-        with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(state, f, default=str)
-        os.replace(path + ".tmp", path)
-        self.send(name, "space", "state", path)
+            by_option = {}
+            for member, record in sorted(instance.rendered.items()):
+                by_option[int((record.get("request") or {}).get("option") or member)] = member
+        if every:
+            if rest:
+                raise ValueError(usage)
+            options = sorted(by_option)
+        else:
+            if len(rest) != 1 or not rest[0].isdigit():
+                raise ValueError(usage)
+            options = [int(rest[0])]
+        for n in options:
+            if n not in by_option:
+                raise ValueError(f"write: candidate {n} is not rendered since the runner started: render (run) first")
+        if not options:
+            raise ValueError("write: nothing rendered since the runner started: render (run) first")
+        out_dir = os.path.join(root, "sounds")
+        with self._lock:
+            instance.error, instance.note = "", ""
+
+        def work():
+            try:
+                _write_work()
+            except Exception as exc:   # whatever it is, the panel says it
+                self.send(name, "process_error", f"write: {exc}")
+                self._panel_error(name, f"write: {exc}")
+
+        def _write_work():
+            from bach_mcp.audio_processing.freesound import FreesoundError, is_preview, original_for
+            from bach_mcp.config import ConfigError, load_config
+            written: List[str] = []
+            adopted = 0
+            try:
+                for n in options:
+                    member = by_option[n]
+                    with self._lock:
+                        record = instance.rendered.get(member)
+                    if not record:
+                        continue
+                    self._stage(name, "writing" + (" layers" if layers else "") + (" dry" if dry else ""), f"candidate {n}")
+                    request = {**record["request"], "member": member, "fresh": False, "size": 0, "manifest": False,
+                               "scope": self._scope(instance), "per_layer": layers, "dry": dry, "out_dir": out_dir,
+                               "stem": f"{name}.{n}"}
+                    if record.get("materials"):
+                        request["pins"] = record["materials"]
+                    previews = sorted({f for f in record.get("files", []) if is_preview(f, root)})
+                    if previews and instance.settings.freesound_write_with_preview:
+                        previews = []   # freesound_write_with_preview 1: the previews as they are
+                    if previews:   # a file is written from the originals, not the previews
+                        try:
+                            request["originals"] = record.get("originals") or {p: original_for(p, root, load_config().audio)
+                                                                              for p in previews}
+                        except (ConfigError, FreesoundError, OSError, ValueError) as exc:
+                            self.send(name, "process_error", f"write {n}: no original from Freesound ({exc}); not written")
+                            self._panel_error(name, f"write {n}: no original from Freesound ({exc}); not written")
+                            continue
+                    elif record.get("originals"):
+                        request["originals"] = record["originals"]
+                    with self._batch(instance):
+                        answer = self._ask(instance, {"export": request}) or {"ok": False, "error": "the worker ended"}
+                    if not answer.get("ok"):
+                        self.send(name, "process_error", f"write {n}: {answer.get('error')}")
+                        self._panel_error(name, f"write {n}: {answer.get('error')}")
+                        continue
+                    written += answer.get("files") or []
+                    if previews:   # written: each original takes its preview's place
+                        adopted += self._adopt(name, request.get("originals") or {}, root, record)
+            finally:
+                self._stage(name, "")
+            if written:
+                with self._lock:
+                    self._get(name).error = ""
+                    self._get(name).note = f"wrote {len(written)} file{'s' if len(written) != 1 else ''} to {out_dir}"
+                self._state_said(name)
+                if adopted:
+                    self.send(name, "process_note", f"{adopted} Freesound original{'s' if adopted != 1 else ''} kept "
+                              "in <playground>/freesound/, in place of the preview")
+                self.send(name, "process_note", f"wrote {len(written)} file{'s' if len(written) != 1 else ''} to {out_dir}: "
+                          + ", ".join(os.path.basename(f) for f in written[:6]) + (" ..." if len(written) > 6 else ""))
+        threading.Thread(target=work, name=f"bach-write-{name}", daemon=True).start()
+
+    def _adopt(self, name: str, originals: Dict[str, str], root: str, record: Dict[str, Any]) -> int:
+        """Each original of a write takes its preview's place (freesound.adopt_original); the candidate's
+        record keeps reading the original from the preview's path. How many."""
+        from bach_mcp.audio_processing.freesound import adopt_original
+        count = 0
+        for preview, original in originals.items():
+            try:
+                adopt_original(preview, original, root)
+                count += 1
+            except Exception as exc:   # noqa: BLE001 - the file is written; the swap is said, not fatal
+                self.send(name, "process_note", f"write: the original of {os.path.basename(preview)} could not "
+                          f"take the preview's place ({exc})")
+        with self._lock:
+            record["originals"] = {**(record.get("originals") or {}), **originals}
+        return count
+
+    def _panel_solo(self, name: str, words: List[str]) -> None:
+        """solo <layer> [<member>]: that layer of the option in <target>.<member> (1) alone, as it is
+        processed, rendered again with its units into the bachmcp.pshmbuffer~ <name>.solo (member 1);
+        the state then says it ("solo": the panel plays it). On a thread; never inside a batch."""
+        if not words:
+            raise ValueError("solo <layer> [<member>]")
+        member = 1
+        if len(words) > 1 and words[-1].isdigit():
+            member, words = int(words[-1]), words[:-1]
+        layer = " ".join(words)
+        with self._lock:
+            instance = self._get(name)
+            record = instance.rendered.get(member)
+        if not record:
+            raise ValueError(f"solo: option {member} is not rendered")
+        target = f"{name}.solo"
+        request = {**record["request"], "member": member, "fresh": False, "size": 0, "manifest": False,
+                   "scope": self._scope(instance), "layer": layer, "solo_target": target}
+        if record.get("materials"):
+            request["pins"] = record["materials"]   # the same units as the option heard
+        if record.get("originals"):
+            request["originals"] = record["originals"]
+
+        def work():
+            self._stage(name, "layer alone", f"{layer} (option {member})")
+            try:
+                with self._batch(instance):
+                    answer = self._ask(instance, {"solo": request}) or {"ok": False, "error": "the worker ended"}
+            finally:
+                self._stage(name, "")
+            if not answer.get("ok"):
+                self.send(name, "process_error", f"solo {layer}: {answer.get('error')}")
+                return
+            with self._lock:
+                instance.error = ""
+                instance.solo = {"seq": instance.solo.get("seq", 0) + 1, "layer": layer, "member": member,
+                                 "target": target, "ms": answer.get("ms")}
+            self._state_said(name)
+        threading.Thread(target=work, name=f"bach-solo-{name}", daemon=True).start()
+
+    # ── What the panel shows ────────────────────────────────────────── #
+
+    def _stage(self, name: str, stage: str, detail: str = "", busy: bool = True) -> None:
+        """Our code doing sound (not the model): what it is at now, for the panel's rendering line, said in
+        the state as "stage" and "detail" ("" ends it). A batch says its own (rendering option k of n)."""
+        with self._lock:
+            batch = self._get(name).batch_said
+            if stage:
+                batch.update({"stage": stage, "detail": detail, "busy": busy, "stage_at": time.time()})
+            else:
+                for key in ("stage", "detail", "busy", "stage_at"):
+                    batch.pop(key, None)
+        self._state_said(name)
+
+    def _state_said(self, name: str) -> None:
+        """<name> buffer_state <dictionary>, to the panel, nothing on disk: {"name", "target", "options":
+        the batch's size, "done", "rendering", "focus", "error", "pins", "candidates" ({role: {show, units,
+        parent}}), "shown" ({seq, option, play}: a batch to hear), "solo" ({seq, layer, member, target,
+        ms}), "members": [{"member", "option", "variation", "materials", "files", "layers", "values"}]}
+        (worker.in_use: each file, where it comes from, its roles and layers)."""
+        if not self.owner or not self.playground():
+            return
+        with self._saying:
+            spec = self._recipe(name).get("params") or {}
+            with self._lock:
+                instance = self._get(name)
+                members = []
+                for member in sorted(instance.rendered):
+                    record = instance.rendered[member]
+                    request, used = record.get("request") or {}, record.get("in_use") or {}
+                    members.append({"member": member, "option": int(request.get("option") or member),
+                                    "values": _full(spec, {**(request.get("values") or {}), **(used.get("values") or {})}),
+                                    "variation": request.get("variation"), "materials": record.get("materials") or {},
+                                    "files": used.get("files") or [], "layers": used.get("layers") or {},
+                                    **({"originals": True} if record.get("originals") else {})})
+                batch = dict(instance.batch_said)
+                if not batch.get("rendering") and not batch.get("busy"):
+                    batch.pop("stage", None)     # the sound work is over: nothing to say
+                    batch.pop("detail", None)
+                state = _plain_state({"name": name, "target": instance.target, "focus": instance.focus, **batch,
+                                      "error": instance.error, "note": getattr(instance, "note", ""), "pins": instance.pins,
+                                      "candidates": instance.candidates, "shown": instance.shown,
+                                      "solo": instance.solo, "members": members})
+            self.send(name, "buffer_state", state)
 
     def _ask(self, instance: _Instance, request: Dict[str, Any],
              guard: Optional[Callable[[], bool]] = None) -> Optional[Dict[str, Any]]:
@@ -1149,7 +1758,12 @@ class ProcessRunner:
         with self._lock:
             worker = instance.worker
             if worker is None or worker.poll() is not None:
-                worker = subprocess.Popen([self.python, WORKER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                env = None
+                if instance.helper:   # one of many at once: its share of the cores for numpy's libraries and numba
+                    env = {**os.environ, **{k: str(self._helper_threads()) for k in (
+                        "OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+                        "NUMBA_NUM_THREADS")}}
+                worker = subprocess.Popen([self.python, WORKER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
                                           text=True, bufsize=1)
                 instance.worker, instance.answers = worker, queue.Queue()
                 answers = instance.answers
@@ -1160,20 +1774,31 @@ class ProcessRunner:
             worker.stdin.flush()
         except (BrokenPipeError, OSError):
             return None
+        limit = request_timeout(request, self.timeout)
         try:
-            text = answers.get(timeout=self.timeout)
+            text = answers.get(timeout=limit)
         except queue.Empty:
             _end(worker)
             with self._lock:
                 instance.worker = None
-            return {"ok": False, "error": f"it did not finish within {self.timeout:.0f} s"}
+            return {"ok": False, "error": f"it did not finish within {limit:.0f} s"}
         if text is None:
             with self._lock:
                 if instance.worker is worker:
                     instance.worker = None
             if instance.stopped:
                 return None
-            return {"ok": False, "error": "the worker ended (a crash in a library?)"}
+            try:
+                code = worker.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                code = None
+            if code in (-9, 137):   # SIGKILL: the system took it, nearly always for its memory
+                return {"ok": False, "error": "the worker was killed by the system, most likely for running out of "
+                                              "memory: something in the recipe makes sounds without end (a chain "
+                                              "applied many times, a stretch or slow-down repeated, many long "
+                                              "sounds kept at once)"}
+            return {"ok": False, "error": "the worker ended (a crash in a library?"
+                                          + (f" exit {code}" if code is not None else "") + ")"}
         try:
             return json.loads(text)
         except ValueError:

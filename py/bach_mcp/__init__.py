@@ -9,7 +9,7 @@ never from above; music/ is the base anyone may use.
         chat/          the door for the local model: one conversation engine, its page,
                        the terminal, eval
         model/         runs the local model (mlx or gguf) and talks to it
-        prompt/        what any model reads: the skill, the modes, the instrument docs
+        prompt/        what any model reads: the skill, the modes, the docs (the playground's context/ holds the copies)
 
     ③  tools/         the 16 tools, defined once, used by both doors
 

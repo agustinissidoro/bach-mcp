@@ -33,8 +33,13 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-N_FFT = 2048
+# What is heard is never made with an FFT under 4096 (his rule, 2026-12-04: the artifacts of small FFTs
+# are not to be heard): treatments at N_FFT, overlap 8; steady ones (a held spectrum, a fixed filter)
+# at STEADY_FFT. MEASURE_FFT only measures (nothing made with it is heard).
+N_FFT = 4096
 HOP = 512
+STEADY_FFT, STEADY_HOP = 8192, 1024
+MEASURE_FFT = 2048
 
 
 def ms(sr: float, millis: float) -> int:
@@ -101,6 +106,64 @@ def mix(a, b, gain_b: float = 1.0, gain_a: float = 1.0) -> np.ndarray:
     return out
 
 
+# ── Crossfades ───────────────────────────────────────────────────────────── #
+# One law for every place two sounds hand over (Sound.then, a scatter's overlapping events, focus
+# between layers): a raised-cosine shape, normalised so that the sum keeps its level. Two unrelated
+# sounds add in power (equal power: each at -3 dB in the middle); two copies of one sound add in
+# amplitude (equal gain: each at -6 dB); between them, as their correlation says. A plain linear or a
+# plain equal-power fade is right for one case only and dips or bulges in the other.
+
+def fade_in_curve(n: int, correlation: float = 0.0) -> np.ndarray:
+    """n gains rising from 0 to 1, the second half of a crossfade by the law above (its pair: the
+    same reversed)."""
+    _, rise = crossfade_gains(n, correlation)
+    return rise
+
+
+def crossfade_gains(n: int, correlation: float = 0.0) -> tuple:
+    """(falling, rising) gains for an n-frame crossfade that keeps the level of the sum: correlation 0
+    (unrelated sounds) equal power, 1 (the same sound) equal gain, in between as measured."""
+    n = max(0, int(n))
+    if not n:
+        return np.zeros(0, np.float32), np.zeros(0, np.float32)
+    t = (np.arange(n, dtype=np.float64) + 0.5) / n
+    fall = 0.5 + 0.5 * np.cos(np.pi * t)
+    rise = 1.0 - fall
+    r = float(np.clip(correlation, 0.0, 1.0))
+    norm = np.sqrt(fall * fall + rise * rise + 2.0 * r * fall * rise)
+    return (fall / norm).astype(np.float32), (rise / norm).astype(np.float32)
+
+
+def correlation(a, b) -> float:
+    """How alike two stretches of sound are, sample by sample: 1 the same, 0 unrelated (below 0 read as
+    0 by the crossfades). Over the shorter of the two, channels summed."""
+    a, b = as_frames(a), as_frames(b)
+    n = min(len(a), len(b))
+    if n < 2:
+        return 0.0
+    x = a[:n].astype(np.float64).sum(axis=1)
+    y = b[:n].astype(np.float64).sum(axis=1)
+    d = float(np.sqrt(np.dot(x, x) * np.dot(y, y)))
+    return float(np.dot(x, y) / d) if d > 0 else 0.0
+
+
+def crossfade(a, b, sr: float, overlap_ms: float, alike: Optional[float] = None) -> np.ndarray:
+    """a, then b, overlapping by overlap_ms (no longer than the shorter): the level kept through the overlap
+    whatever the two are (their correlation measured over it, unless alike gives it)."""
+    a, b = as_frames(a), as_frames(b)
+    c = max(a.shape[1], b.shape[1])
+    a, b = channels(a, c).astype(np.float32), channels(b, c).astype(np.float32)
+    n = int(min(ms(sr, overlap_ms), len(a), len(b)))
+    r = correlation(a[len(a) - n:], b[:n]) if alike is None and n else (alike or 0.0)
+    fall, rise = crossfade_gains(n, r)
+    out = np.zeros((len(a) + len(b) - n, c), dtype=np.float32)
+    out[:len(a)] = a
+    if n:
+        out[len(a) - n:len(a)] *= fall[:, None]
+    out[len(a) - n:] += b * np.concatenate([rise, np.ones(len(b) - n, np.float32)])[:, None]
+    return out
+
+
 def rate(sr) -> float:
     """sr as a number of samples per second, or a TypeError that says what came instead: an array in
     sr's place is mostly arguments in the wrong order (at.cross(a, b, sr, ...), not cross(a, sr, b, ...))."""
@@ -139,9 +202,18 @@ def istft(spectra: np.ndarray, sr: float, length: Optional[int] = None, n_fft: i
     total = n_fft + hop * (count - 1)
     out = np.zeros((total, chans), dtype=np.float64)
     norm = np.zeros(total, dtype=np.float64)
-    for k in range(count):
-        out[k * hop:k * hop + n_fft] += frames[k]
-        norm[k * hop:k * hop + n_fft] += window ** 2
+    if n_fft % hop == 0:   # overlap m: every m-th frame lies end to end, m adds in all
+        m = n_fft // hop
+        w2 = (window.astype(np.float64) ** 2)
+        for j in range(min(m, count)):
+            part = frames[j::m]
+            at = j * hop
+            out[at:at + len(part) * n_fft] += part.reshape(-1, chans)
+            norm[at:at + len(part) * n_fft] += np.tile(w2, len(part))
+    else:
+        for k in range(count):
+            out[k * hop:k * hop + n_fft] += frames[k]
+            norm[k * hop:k * hop + n_fft] += window ** 2
     out /= np.maximum(norm, 1e-8)[:, None]
     out = out[n_fft // 2:]
     if length is not None:
@@ -155,9 +227,9 @@ def reverberation_ms(x, sr: float) -> Optional[float]:
     backwards (Schroeder) and its fall from -5 to -25 dB timed (T20; -15 when events are close).
     None when nothing in x falls that far (a drone, a sound cut short)."""
     x = as_frames(x)
-    if len(x) < N_FFT * 2:
+    if len(x) < MEASURE_FFT * 2:
         return None
-    spectra, _, _ = stft(x, sr)
+    spectra, _, _ = stft(x, sr, MEASURE_FFT, HOP)
     return reverberation_of((np.abs(spectra) ** 2).mean(axis=0).astype(np.float64), sr)
 
 
@@ -242,8 +314,11 @@ def run_key() -> list:
 
 
 def chances(rng=None) -> np.random.Generator:
-    """rng when given, else the run's generator (outside a run: a fixed one, the same each time)."""
+    """rng when given (a generator, or a number: a generator seeded with it), else the run's
+    generator (outside a run: a fixed one, the same each time)."""
     if rng is not None:
+        if isinstance(rng, (int, float, np.integer, np.floating)) and not isinstance(rng, bool):
+            return np.random.default_rng(int(rng))   # a seed (rng=7, rng=p["seed"]) is not a crash
         return rng
     own = getattr(_own_chances, "rng", None)
     if own is not None:
@@ -515,4 +590,4 @@ def partials(x, sr: float, count: int = 12, low_hz: float = 40.0, high_hz: Optio
 
 
 __all__ = ["ms", "as_frames", "mono", "channels", "db", "to_db", "normalize", "fade", "pad", "mix", "reverberation_ms",
-           "stft", "istft", "N_FFT", "HOP", "Curve", "curve", "lfo", "drift", "follow", "partials", "values"]
+           "stft", "istft", "N_FFT", "HOP", "STEADY_FFT", "STEADY_HOP", "MEASURE_FFT", "Curve", "curve", "lfo", "drift", "follow", "partials", "values"]

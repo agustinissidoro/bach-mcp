@@ -1,14 +1,27 @@
 """
 docs.py
 -------
-Adds the instrument docs (`docs/`) to the conversation, with no tool call.
+Adds reference docs to the conversation, with no tool call.
 
-Each user message is searched for the names of instruments and families (the
-`aliases` of each file). Every file it names, with its family file, is
-appended to that message as a reference block. The block is a pure function of
-the conversation: the same messages always give the same blocks, so the
-prompt prefix stays identical between requests and the model server can reuse
-its cache. A file is added only once, at its first mention.
+The docs are markdown files with front matter (`aliases`), in folders as deep as wanted:
+
+    py/bach_mcp/prompt/docs/instruments/strings/violin.md     the package's
+    <playground>/context/docs/instruments/strings/violin.md   the copy an instance reads (tools/playground.py)
+
+A doc's key is its path without .md ("instruments/strings/violin"). A `_family.md` in a
+folder goes with every doc under it: a doc comes after the `_family.md` of each folder
+above it, the outermost first.
+
+Which docs an instance may read is its profile's choice (prompt/skills.py): the profile's
+"docs" lists folders (or files) of context/docs, and only docs inside them are searched.
+With no profile the package's docs are used, and only for the modes that write notes
+(DOC_MODES): a buffer or a gen~ instance gets none.
+
+Each user message is searched for the names of the docs (the `aliases` of each file).
+Every file it names, with its family files, is appended to that message as a reference
+block. The block is a pure function of the conversation: the same messages always give
+the same blocks, so the prompt prefix stays identical between requests and the model
+server can reuse its cache. A file is added only once, at its first mention.
 
 Matching is by keyword: case-insensitive whole words, the longest alias first,
 so "alto flute" finds the alto flute and not also the flute.
@@ -16,25 +29,26 @@ so "alto flute" finds the alto flute and not also the flute.
 
 from __future__ import annotations
 
-import glob
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 DOCS_DIR = os.path.join(os.path.dirname(__file__), "docs")
+DOC_MODES = ("score", "algo")  # with no profile, the package's docs are only for these modes
+FAMILY = "_family"
 _HEADER = "Reference for this request (every pitch is sounding pitch, in midicents):"
 
 
 @dataclass(frozen=True)
 class Doc:
-    key: str           # "strings/cello"
-    family: str        # "strings"
+    key: str           # "instruments/strings/cello"
+    family: str        # the folder it is in: "instruments/strings"
     aliases: Tuple[str, ...]
     text: str          # what the model sees: the body without front matter or the clefs line
 
 
-def _parse(path: str) -> Doc:
+def _parse(path: str, key: str) -> Doc:
     with open(path, encoding="utf-8") as f:
         raw = f.read()
     m = re.match(r"---\n(.*?)\n---\n(.*)", raw, re.S)
@@ -48,30 +62,67 @@ def _parse(path: str) -> Doc:
     aliases = tuple(a.strip().lower() for a in meta.get("aliases", "").strip("[]").split(",") if a.strip())
     # bach.roll has one clef per voice and the translator picks it: the line is for the code only.
     body = re.sub(r"^clefs:.*\n", "", m.group(2), flags=re.M).strip()
-    folder = os.path.basename(os.path.dirname(path))
-    name = os.path.splitext(os.path.basename(path))[0]
-    return Doc(key=f"{folder}/{name}", family=meta.get("family", folder), aliases=aliases, text=body)
+    return Doc(key=key, family=key.rpartition("/")[0], aliases=aliases, text=body)
+
+
+def doc_paths(docs_dir: str) -> List[Tuple[str, str]]:
+    """(key, path) of every doc under docs_dir, at any depth: .md files, not README.md, not hidden."""
+    out: List[Tuple[str, str]] = []
+    for here, dirs, files in os.walk(docs_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            if name.endswith(".md") and not name.startswith(".") and name.lower() != "readme.md":
+                path = os.path.join(here, name)
+                out.append((os.path.relpath(path, docs_dir)[:-3].replace(os.sep, "/"), path))
+    return out
+
+
+def _inside(key: str, allowed: Sequence[str]) -> bool:
+    for entry in allowed:
+        entry = entry.strip().replace("\\", "/").strip("/")
+        if entry.endswith(".md"):
+            entry = entry[:-3]
+        if entry in ("", "*") or key == entry or key.startswith(entry + "/"):
+            return True
+    return False
 
 
 class DocLibrary:
-    """The docs folder, indexed by alias."""
+    """A docs folder (recursive), indexed by alias.
 
-    def __init__(self, docs_dir: str = DOCS_DIR) -> None:
-        paths = sorted(glob.glob(os.path.join(docs_dir, "*", "*.md")))
+    allowed: the folders (or files) of docs_dir that may be read, as a profile lists them;
+    None: all. A file without front matter is skipped (its path in `skipped`)."""
+
+    def __init__(self, docs_dir: str = DOCS_DIR, allowed: Optional[Sequence[str]] = None) -> None:
+        self.docs_dir = docs_dir
         self.docs: Dict[str, Doc] = {}
-        for path in paths:
-            doc = _parse(path)
-            self.docs[doc.key] = doc
-        by_alias = {a: doc for doc in self.docs.values() for a in doc.aliases}
+        self.skipped: List[str] = []
+        for key, path in doc_paths(docs_dir):
+            try:
+                self.docs[key] = _parse(path, key)
+            except (OSError, ValueError, UnicodeDecodeError):
+                self.skipped.append(path)
+        searched = [d for d in self.docs.values() if allowed is None or _inside(d.key, allowed)]
+        by_alias = {a: doc for doc in searched for a in doc.aliases}
         # Longest first, so a longer name claims its words before a shorter one can.
         self._aliases = sorted(by_alias.items(), key=lambda item: -len(item[0]))
         self._patterns = [(re.compile(rf"(?<![\w]){re.escape(a)}(?![\w])", re.I), doc) for a, doc in self._aliases]
 
+    def families(self, doc: Doc) -> List[Doc]:
+        """The _family docs of the folders above `doc`, the outermost first (not doc itself)."""
+        parts = doc.key.split("/")[:-1]
+        out = []
+        for i in range(1, len(parts) + 1):
+            family = self.docs.get("/".join(parts[:i] + [FAMILY]))
+            if family is not None and family.key != doc.key:
+                out.append(family)
+        return out
+
     def family_doc(self, family: str) -> Optional[Doc]:
-        return self.docs.get(f"{family}/_family")
+        return self.docs.get(f"{family}/{FAMILY}")
 
     def find(self, text: str) -> List[Doc]:
-        """The docs named in `text`, each instrument preceded by its family, in order of first mention."""
+        """The docs named in `text`, each preceded by its families, in order of first mention."""
         claimed = [False] * len(text)
         hits: List[Tuple[int, Doc]] = []
         for pattern, doc in self._patterns:
@@ -82,9 +133,8 @@ class DocLibrary:
                 hits.append((m.start(), doc))
         found: List[Doc] = []
         for _, doc in sorted(hits, key=lambda h: h[0]):
-            family = self.family_doc(doc.family)
-            for d in (family, doc):
-                if d is not None and d not in found:
+            for d in (*self.families(doc), doc):
+                if d not in found:
                     found.append(d)
         return found
 
@@ -146,4 +196,4 @@ def with_text_appended(msg: Dict[str, Any], extra: str) -> Dict[str, Any]:
     return {**msg, "content": f"{content or ''}\n\n{extra}"}
 
 
-__all__ = ["DocLibrary", "Doc", "DOCS_DIR"]
+__all__ = ["DocLibrary", "Doc", "DOCS_DIR", "DOC_MODES", "doc_paths"]

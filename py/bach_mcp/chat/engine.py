@@ -7,7 +7,8 @@ message from the user it:
 
     1. takes a /score or /algo prefix as the mode (prompt/modes.py), unless the
        conversation is with an instance, whose type fixes the mode
-    2. appends the instrument docs the message names (prompt/docs.py)
+    2. appends the docs the message names (prompt/docs.py): the profile's, or with
+       none the package's, for the modes that write notes
     3. sends the conversation to the model, with the mode's part of the skill as
        system prompt and the mode's tools (model/client.py). An algorithm or a score
        that a later call replaced, and an outdated read_score answer, are sent as a
@@ -49,7 +50,7 @@ from mcp.server.fastmcp import FastMCP
 
 from ..config import Config
 from ..model.client import ModelClient, Reply, ToolCall
-from ..prompt.docs import DocLibrary
+from ..prompt.docs import DOC_MODES, DocLibrary
 from ..prompt.modes import DEFAULT_MODE, TYPE_MODE, instance_skill, split_prefix, tools_for
 from ..tools.inprocess import LocalTools
 from ..tools.session import new_conversation, new_turn, use_conversation
@@ -73,6 +74,7 @@ class Conversation:
         self.tools = tools
         self.skill = skill  # the skill file, with its mode markers
         self.docs = docs
+        self.docs_by_profile = False  # True: a profile chose these docs (chat/hub.py), read in every mode
         self.max_tool_rounds = max_tool_rounds
         self.instance_type = instance_type
         self._specs = tools.specs()
@@ -107,7 +109,7 @@ class Conversation:
                 yield {"type": "done", "finish": "stop"}
                 return
             text = rest
-        if self.docs is not None:
+        if self.docs is not None and (self.docs_by_profile or self.mode in DOC_MODES):
             text, added = self.docs.augment_text(text, self.seen_docs)
             if added:
                 yield {"type": "docs", "added": added}

@@ -22,8 +22,10 @@ from ..config import ConfigError, load_config
 FREESOUND_TOOLS = ("freesound",)
 
 _DOC = """Search Freesound (freesound.org, free sounds under Creative Commons) for new material, and make the
-chosen sounds usable by the recipe. Use it when the sound database has nothing close to what a material role
-needs. Do not use it for sounds already in the database (audio_corpus finds those) or to process sound.
+chosen sounds usable by the recipe. Every material role is already searched on Freesound with its own text
+before the recipe runs (when Freesound is among the instance's sources), and draws from it with the
+databases: use this tool for other words than a role's, for sounds like one found (similar), or to study one.
+Not to process sound.
 
 action:
   "search"   text: a short description of ONE sound, as a caption ("a metal object struck, ringing"):

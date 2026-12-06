@@ -106,6 +106,9 @@ class AudioConfig:
     database: str = ""                   # the sound database a buffer instance's code may read (audio_corpus):
                                          # a bachmcp.database file; empty: the one .db in databases/
     sound_analysis: bool = True        # describe the source (and result) of a buffer instance to the model
+    plugin_scan: str = "once"          # the user's AU/VST3 plugins (allow_vst): "once" scanned at the first start
+                                       # (once per installation), "start" looked at again at every start, "off" never;
+                                       # by hand: python py/main.py plugins [--force]. Switches: <playground>/plugins/<name>.json
     freesound_api_key: str = ""        # https://freesound.org/apiv2/apply: "Client secret/Api key"
     freesound_client_id: str = ""      # the same page: "Client id" (for the login that downloads originals)
     freesound_redirect_uri: str = ""   # the credential's callback URL; empty: Freesound's own page that shows the code
