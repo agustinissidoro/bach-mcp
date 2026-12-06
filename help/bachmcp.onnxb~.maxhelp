@@ -1293,7 +1293,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 10.0, 486.0, 904.0, 50.0 ],
+                                    "patching_rect": [ 10.0, 508.0, 904.0, 50.0 ],
                                     "text": "The sound is resampled to the model's rate here, whatever Max's or the buffer~'s rate is. @samplerate feeds it another rate (with a warning: the model was trained at its own). @window is the model's own when 0. A tagger names sounds by its own labels; a CLAP answers with @text (similarity) or @embedding 1. Objects loading the same model share one copy of it."
                                 }
                             },
@@ -1303,7 +1303,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 10.0, 314.0, 200.0, 21.0 ],
+                                    "patching_rect": [ 10.0, 424.0, 200.0, 21.0 ],
                                     "text": "laion-clap-freesound",
                                     "id": "obj-36"
                                 }
@@ -1314,7 +1314,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 215.0, 314.0, 60.0, 21.0 ],
+                                    "patching_rect": [ 215.0, 424.0, 60.0, 21.0 ],
                                     "text": "clap",
                                     "id": "obj-37"
                                 }
@@ -1325,7 +1325,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 280.0, 314.0, 130.0, 21.0 ],
+                                    "patching_rect": [ 280.0, 424.0, 130.0, 21.0 ],
                                     "text": "the model's",
                                     "id": "obj-38"
                                 }
@@ -1336,7 +1336,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 415.0, 314.0, 600.0, 21.0 ],
+                                    "patching_rect": [ 415.0, 424.0, 600.0, 21.0 ],
                                     "text": "Freesound's own CLAP (its laion_clap vectors): what bachmcp.database uses by default",
                                     "id": "obj-39"
                                 }
@@ -1347,7 +1347,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 10.0, 336.0, 200.0, 21.0 ],
+                                    "patching_rect": [ 10.0, 446.0, 200.0, 21.0 ],
                                     "text": "penn",
                                     "id": "obj-40"
                                 }
@@ -1358,7 +1358,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 215.0, 336.0, 60.0, 21.0 ],
+                                    "patching_rect": [ 215.0, 446.0, 60.0, 21.0 ],
                                     "text": "pitch",
                                     "id": "obj-41"
                                 }
@@ -1369,7 +1369,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 280.0, 336.0, 130.0, 21.0 ],
+                                    "patching_rect": [ 280.0, 446.0, 130.0, 21.0 ],
                                     "text": "the model's",
                                     "id": "obj-42"
                                 }
@@ -1380,7 +1380,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 415.0, 336.0, 600.0, 21.0 ],
+                                    "patching_rect": [ 415.0, 446.0, 600.0, 21.0 ],
                                     "text": "PENN FCNF0++: the pitch of a sound and how clearly it has one (the pitch tab)",
                                     "id": "obj-43"
                                 }
@@ -1391,7 +1391,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 10.0, 362.0, 900.0, 21.0 ],
+                                    "patching_rect": [ 10.0, 474.0, 900.0, 21.0 ],
                                     "text": "fxencoder-plusplus (effects, for the style of a reference) is read by the Python side, not by these objects.",
                                     "id": "obj-44"
                                 }
@@ -1542,7 +1542,7 @@
                                     "numinlets": 2,
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
-                                    "patching_rect": [ 170.0, 244.0, 162.0, 23.0 ],
+                                    "patching_rect": [ 210.0, 244.0, 162.0, 23.0 ],
                                     "text": "replace cherokee.aif",
                                     "id": "obj-9"
                                 }

@@ -2145,7 +2145,7 @@
 									"text": "The sound is resampled to the model's rate here, whatever Max's or the buffer~'s rate is. @samplerate feeds it another rate (with a warning: the model was trained at its own). @window is the model's own when 0. A tagger names sounds by its own labels; a CLAP answers with @text (similarity) or @embedding 1. Objects loading the same model share one copy of it.",
 									"patching_rect": [
 										10,
-										376,
+										398,
 										900,
 										63
 									],
@@ -2289,7 +2289,7 @@
 									"numoutlets": 0,
 									"patching_rect": [
 										10.0,
-										362.0,
+										364.0,
 										900.0,
 										21.0
 									],
@@ -2597,7 +2597,7 @@
 										""
 									],
 									"patching_rect": [
-										230.0,
+										270.0,
 										244.0,
 										222.0,
 										23.0
@@ -2616,7 +2616,7 @@
 										""
 									],
 									"patching_rect": [
-										460.0,
+										520.0,
 										244.0,
 										19.5,
 										23.0
@@ -2652,7 +2652,7 @@
 									"numinlets": 2,
 									"numoutlets": 1,
 									"patching_rect": [
-										330.0,
+										30.0,
 										324.0,
 										56.8,
 										23.0
@@ -2670,8 +2670,8 @@
 									"numinlets": 2,
 									"numoutlets": 0,
 									"patching_rect": [
-										330.0,
-										359.0,
+										620.0,
+										324.0,
 										45.0,
 										45.0
 									],
@@ -2685,8 +2685,8 @@
 									"numinlets": 1,
 									"numoutlets": 0,
 									"patching_rect": [
-										385.0,
-										369.0,
+										675.0,
+										334.0,
 										300.0,
 										21.0
 									],
@@ -2702,7 +2702,7 @@
 									"numoutlets": 2,
 									"patching_rect": [
 										30.0,
-										364.0,
+										369.0,
 										563.8,
 										23.0
 									],
@@ -2721,7 +2721,7 @@
 									"numoutlets": 0,
 									"patching_rect": [
 										30.0,
-										414.0,
+										419.0,
 										420.0,
 										250.0
 									],
@@ -2736,7 +2736,7 @@
 									"numoutlets": 0,
 									"patching_rect": [
 										470.0,
-										414.0,
+										419.0,
 										158.2,
 										23.0
 									],

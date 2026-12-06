@@ -2300,7 +2300,7 @@
                             "modernui": 1
                         },
                         "classnamespace": "box",
-                        "rect": [ 0.0, 26.0, 1069.0, 846.0 ],
+                        "rect": [ 0.0, 26.0, 1069.0, 906.0 ],
                         "showontab": 1,
                         "boxes": [
                             {
@@ -2916,7 +2916,7 @@
                             "modernui": 1
                         },
                         "classnamespace": "box",
-                        "rect": [ 0.0, 26.0, 1069.0, 827.0 ],
+                        "rect": [ 0.0, 26.0, 1069.0, 871.0 ],
                         "showontab": 1,
                         "boxes": [
                             {
@@ -3061,7 +3061,7 @@
                                     "numinlets": 2,
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
-                                    "patching_rect": [ 380.0, 391.0, 244.5, 23.0 ],
+                                    "patching_rect": [ 30.0, 421.0, 244.5, 23.0 ],
                                     "text": "add_momentary buffer onnxb-help",
                                     "id": "obj-12"
                                 }
@@ -3073,7 +3073,7 @@
                                     "numinlets": 2,
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
-                                    "patching_rect": [ 620.0, 391.0, 222.0, 23.0 ],
+                                    "patching_rect": [ 30.0, 451.0, 222.0, 23.0 ],
                                     "text": "add_momentary memory shmhelp",
                                     "id": "obj-13"
                                 }
@@ -3085,7 +3085,7 @@
                                     "numinlets": 2,
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
-                                    "patching_rect": [ 30.0, 423.0, 79.5, 23.0 ],
+                                    "patching_rect": [ 640.0, 391.0, 79.5, 23.0 ],
                                     "text": "momentary",
                                     "id": "obj-14"
                                 }
@@ -3097,7 +3097,7 @@
                                     "numinlets": 2,
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
-                                    "patching_rect": [ 120.0, 423.0, 57.0, 23.0 ],
+                                    "patching_rect": [ 640.0, 421.0, 57.0, 23.0 ],
                                     "text": "forget",
                                     "id": "obj-15"
                                 }
@@ -3109,7 +3109,7 @@
                                     "numinlets": 2,
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
-                                    "patching_rect": [ 200.0, 423.0, 42.0, 23.0 ],
+                                    "patching_rect": [ 640.0, 451.0, 42.0, 23.0 ],
                                     "text": "keep",
                                     "id": "obj-16"
                                 }
@@ -3121,7 +3121,7 @@
                                     "numinlets": 2,
                                     "numoutlets": 1,
                                     "outlettype": [ "" ],
-                                    "patching_rect": [ 270.0, 423.0, 207.0, 23.0 ],
+                                    "patching_rect": [ 640.0, 481.0, 207.0, 23.0 ],
                                     "text": "query level: file limit: 5",
                                     "id": "obj-17"
                                 }
@@ -3132,7 +3132,7 @@
                                     "maxclass": "newobj",
                                     "numinlets": 1,
                                     "numoutlets": 2,
-                                    "patching_rect": [ 30.0, 469.0, 236.2, 23.0 ],
+                                    "patching_rect": [ 30.0, 521.0, 236.2, 23.0 ],
                                     "text": "bachmcp.database bachmcp-help",
                                     "outlettype": [ "", "" ],
                                     "id": "obj-18"
@@ -3143,7 +3143,7 @@
                                     "maxclass": "dict.view",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 30.0, 509.0, 520.0, 260.0 ],
+                                    "patching_rect": [ 30.0, 561.0, 520.0, 260.0 ],
                                     "id": "obj-19"
                                 }
                             },
@@ -3153,7 +3153,7 @@
                                     "maxclass": "newobj",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 570.0, 509.0, 181.6, 23.0 ],
+                                    "patching_rect": [ 570.0, 561.0, 181.6, 23.0 ],
                                     "text": "print bachmcp.database",
                                     "id": "obj-20"
                                 }
@@ -3164,7 +3164,7 @@
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 570.0, 541.0, 470.0, 51.0 ],
+                                    "patching_rect": [ 570.0, 596.0, 470.0, 51.0 ],
                                     "text": "A buffer~ or a shared memory (bachmcp.shmbuffer~, bachmcp.pshmbuffer~) cannot be kept: there is no file to look at again. This is how a bachmcp.soundref~ reference gets analysed.",
                                     "linecount": 3,
                                     "id": "obj-21"
