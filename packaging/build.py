@@ -61,7 +61,8 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 
 READ_ME = """bachmcp Installer (unsigned)
 
-1. Drag "bachmcp Installer" to your Applications folder (or anywhere), then open it.
+1. Open "bachmcp Installer" right from this disk image. It does not need to be copied to Applications.
+   Keep the disk image open until the installer says it is done.
 2. macOS will say it cannot verify the app. That is expected: it is not signed.
    Click Done, then open System Settings > Privacy & Security, scroll down to
    "bachmcp Installer was blocked", click Open Anyway, and confirm.
