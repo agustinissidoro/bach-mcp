@@ -27,7 +27,7 @@ import ast
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 LIBRARY = ("audio_core", "audio_treat", "audio_engines", "audio_plugins", "audio_compose", "audio_corpus",
-           "audio_reference")
+           "audio_reference", "audio_space")
 ANALYSIS = ("numpy", "scipy", "sklearn", "librosa", "math", "cmath", "statistics")   # their calls are checked on samples
 
 SPECTRAL = ("spectral work is the library's: ae.morph, ae.cross, ae.vocoder, at.match_spectrum, "

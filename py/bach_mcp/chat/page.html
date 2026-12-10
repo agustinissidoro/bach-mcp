@@ -101,6 +101,45 @@
   textarea { flex: 1; min-width: 0; resize: none; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
              background: var(--bg); color: var(--text); max-height: 40vh; }
   #send { background: var(--accent); color: var(--accent-text); border-color: var(--accent); padding: 8px 16px; }
+  #settings[aria-pressed="true"] { background: var(--select); border-color: var(--accent); }
+  .settings { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .settings h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 4px; font-weight: 600; }
+  .settings table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .settings td { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .settings td:first-child { width: 34%; color: var(--muted); font-family: ui-monospace, Menlo, monospace; white-space: nowrap; }
+  .settings td:last-child { font-family: ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+  .settings .when { color: var(--muted); font-size: 12px; }
+  #overview[aria-pressed="true"] { background: var(--select); border-color: var(--accent); }
+  .ov { max-width: 1100px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; position: relative; }
+  .ov .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  .ov .bar .sum { color: var(--muted); margin-left: auto; font-size: 12px; }
+  .ov .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .ov .seg button { border: 0; border-radius: 0; padding: 4px 10px; background: var(--panel); }
+  .ov .seg button[aria-pressed="true"] { background: var(--select); font-weight: 600; }
+  .ov .lane { display: grid; grid-template-columns: 150px 1fr; gap: 8px; align-items: stretch; }
+  .ov .lane .lab { font-size: 12px; overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+  .ov .lane .lab b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ov .lane .lab span { color: var(--muted); font-size: 11px; }
+  .ov .lane .lab .share { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .ov .lane .lab .share i { display: block; height: 100%; }
+  .ov .lane.pick .lab b { color: var(--accent); }
+  .ov canvas { width: 100%; display: block; border-radius: 6px; background: var(--code); }
+  .ov .ev { margin-top: 2px; cursor: pointer; }
+  .ov .stack { position: relative; }
+  .ov .cursor { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--accent); opacity: .7; pointer-events: none; display: none; }
+  .ov .stamp { position: absolute; top: -16px; font-size: 11px; color: var(--muted); pointer-events: none; display: none; white-space: nowrap; }
+  .ov .card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 8px 12px; font-size: 13px; }
+  .ov .card h3 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .ov .chip { display: inline-block; border: 1px solid var(--tool-line); background: var(--tool); border-radius: 10px; padding: 0 8px;
+              margin: 0 3px 3px 0; font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
+  .ov .arrow { color: var(--muted); margin-right: 3px; }
+  .ov table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .ov td, .ov th { padding: 3px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .ov th { color: var(--muted); font-weight: 600; }
+  .ov tr.file { cursor: pointer; }
+  .ov tr.file.pick td { background: var(--select); }
+  .ov .legend span { margin-right: 12px; font-size: 12px; }
+  .ov .legend i { display: inline-block; width: 10px; height: 3px; margin-right: 4px; vertical-align: middle; }
   @media (max-width: 700px) {
     .body { flex-direction: column; }
     aside { width: auto; flex-direction: row; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--line); padding: 6px 8px; }
@@ -116,6 +155,8 @@
   <div id="model"><i class="dot" id="dot"></i><span id="label">connecting…</span></div>
   <div id="playground" title=""></div>
   <div class="spacer"></div>
+  <button type="button" id="settings" aria-pressed="false" title="Show the active instance's settings instead of its chat">Settings</button>
+  <button type="button" id="overview" aria-pressed="false" title="A quick look at the rendered sound: layers, spectrograms, events, fx, files">Overview</button>
   <button type="button" id="new">New chat</button>
 </header>
 <div class="body">
@@ -145,6 +186,10 @@ const logs = new Map();       // name -> { el, answer, unread }
 const busy = new Set();       // instances being answered or waiting
 let active = "";
 let playground = "";
+let showSettings = false;           // the Settings toggle: the main area shows settings, not the chat
+const settingsEl = add("div", "settings");
+let showOverview = false;           // the Overview toggle: the rendered sound at a glance
+const overviewEl = add("div", "ov");
 
 // ── Lines: the same form as protocol.py ─────────────────────────────── //
 function word(text) {
@@ -323,12 +368,16 @@ function hear(text) {
     case "add_instance_names_map":  // a receiver or a buffer_reference is only read: never chatted with
       if (w[2] === "receiver" || w[2] === "buffer_reference") instances.delete(w[1]); else instances.set(w[1], w[2]);
       break;
-    case "set_active_instance": active = w[1] || ""; if (logs.has(active)) logs.get(active).unread = false; break;
+    case "set_active_instance":
+      active = w[1] || ""; if (logs.has(active)) logs.get(active).unread = false;
+      if (showSettings) { settingsEl.innerHTML = ""; loadSettings(); }
+      if (showOverview) { overviewEl.innerHTML = ""; ovState.text = ""; ovState.option = 0; loadOverview(); }
+      break;
     case "server": if (w[1] === "warning") banner(w.slice(2).join(" ")); break;
     default: if (w.length >= 2) instanceLine(w[0], w[1], w.slice(2));
   }
   render();
-  follow(wasAtBottom || w[0] === "set_active_instance");
+  if (!showSettings && !showOverview) follow(wasAtBottom || w[0] === "set_active_instance");
 }
 
 function forget(name) {
@@ -419,7 +468,11 @@ function render() {
 
   const shown = active && instances.has(active);
   const main = $("scroll");
-  const log = shown ? logOf(active).el : null;
+  $("settings").setAttribute("aria-pressed", String(showSettings));
+  $("settings").textContent = showSettings ? "Chat" : "Settings";
+  $("overview").setAttribute("aria-pressed", String(showOverview));
+  document.querySelector("footer").style.display = (showSettings || showOverview) ? "none" : "";
+  const log = shown ? (showSettings ? settingsEl : showOverview ? overviewEl : logOf(active).el) : null;
   if (log && log.parentNode !== main) { main.innerHTML = ""; main.appendChild(log); }
   if (!log) {
     main.innerHTML = ""; main.appendChild(placeholder);
@@ -447,6 +500,347 @@ input.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("form").requestSubmit(); }
 });
 $("new").addEventListener("click", () => { if (active) say(active, "new"); });
+$("settings").addEventListener("click", () => {
+  showSettings = !showSettings;
+  if (showSettings) showOverview = false;
+  render();
+  if (showSettings) loadSettings();
+});
+$("overview").addEventListener("click", () => {
+  showOverview = !showOverview;
+  if (showOverview) showSettings = false;
+  ovState.text = "";
+  render();
+  if (showOverview) loadOverview();
+});
+
+// ── Settings view ───────────────────────────────────────────────────── //
+// /api/settings?name=<active>: the skill it reads; for an algorithm instance the settings its
+// runner told the hub; for a buffer instance the settings its runner in Max publishes. Read again every 2 s while shown, so a change in Max shows up.
+function value(v) {
+  if (v === null || v === undefined || v === "") return "—";
+  if (Array.isArray(v)) return v.length ? v.map((x) => Array.isArray(x) ? x.filter((y) => y !== "").join(" ") : value(x)).join(Array.isArray(v[0]) ? "\n" : " ") : "—";
+  if (typeof v === "object") return Object.keys(v).length ? JSON.stringify(v) : "—";
+  if (typeof v === "boolean") return v ? "1" : "0";
+  return String(v);
+}
+function table(title, rows) {
+  const box = add("section");
+  box.appendChild(add("h3")).textContent = title;
+  const t = box.appendChild(add("table"));
+  for (const [k, v] of rows) {
+    const tr = t.appendChild(add("tr"));
+    tr.appendChild(add("td")).textContent = k;
+    const td = tr.appendChild(add("td"));
+    td.textContent = value(v);
+    td.style.whiteSpace = "pre-wrap";
+  }
+  return box;
+}
+async function loadSettings() {
+  clearTimeout(loadSettings.timer);
+  if (!showSettings) return;
+  const name = active;
+  if (name && instances.has(name)) {
+    try {
+      const response = await fetch(`/api/settings?name=${encodeURIComponent(name)}`, { cache: "no-store" });
+      const s = await response.json();
+      if (showSettings && name === active) drawSettings(s);
+    } catch (err) {
+      settingsEl.innerHTML = "";
+      settingsEl.appendChild(add("div", "error")).textContent = `settings: ${err.message}`;
+    }
+  }
+  loadSettings.timer = setTimeout(loadSettings, 2000);
+}
+function drawSettings(s) {
+  const top = scroller.scrollTop;
+  settingsEl.innerHTML = "";
+  if (s.error) { settingsEl.appendChild(add("div", "error")).textContent = s.error; return; }
+  settingsEl.appendChild(table(`${s.name} (${s.type || "?"})`, [["playground", s.playground]]));
+  const k = s.skill || {};
+  settingsEl.appendChild(table(`skill (${k.whose === "own" ? "its own choice" : "the shared choice"})`,
+    [["profile", k.profile], ["skills", k.skills], ["files", (k.files || []).join("\n")], ["tokens", k.tokens]]));
+  if (s.runner_settings) {
+    const told = Object.entries(s.runner_settings);
+    settingsEl.appendChild(told.length ? table("runner settings (as its runner in Max told them)", told)
+                                       : table("runner settings (its runner has not told them yet)", []));
+  }
+  if (s.buffer_settings) {
+    const title = s.published ? "buffer_settings (as its runner in Max holds them)"
+                              : "buffer_settings (no runner has published them yet: the defaults)";
+    const shown = s.shown || {};   // some settings as they apply (database_mix: each source's share)
+    settingsEl.appendChild(table(title, Object.entries(s.buffer_settings).map(([k, v]) => [k, k in shown ? shown[k] : v])));
+    if (s.memories && Object.keys(s.memories).length) settingsEl.appendChild(table("memories", Object.entries(s.memories)));
+  }
+  settingsEl.appendChild(add("div", "when")).textContent = `read at ${new Date().toLocaleTimeString()}`;
+  scroller.scrollTop = top;
+}
+
+
+// ── Overview view ───────────────────────────────────────────────────── //
+// /api/overview?name=<active>&option=<n>: made by the runner after each batch (no model: numpy on the
+// rendered sound). Lanes of waveform or spectrogram for the mix and each layer, an event strip under each
+// layer (click one: its fx chain, its sources, what was done to it), the quality curves and the files in use.
+const ovState = { option: 0, mode: "spec", text: "", data: null, pick: null, file: "", options: [] };
+const LAYER_COLORS = ["#2563eb", "#d97706", "#059669", "#db2777", "#7c3aed", "#0891b2", "#ca8a04", "#dc2626"];
+const layerColor = (i) => LAYER_COLORS[i % LAYER_COLORS.length];
+const heat = (() => {   // 256 colours, dark to bright (an inferno-like ramp)
+  const stops = [[0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99], [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164]];
+  const out = new Uint8ClampedArray(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const x = i / 255 * (stops.length - 1), k = Math.min(Math.floor(x), stops.length - 2), f = x - k;
+    for (let c = 0; c < 3; c++) out[i * 3 + c] = stops[k][c] + (stops[k + 1][c] - stops[k][c]) * f;
+  }
+  return out;
+})();
+
+async function loadOverview() {
+  clearTimeout(loadOverview.timer);
+  if (!showOverview) return;
+  const name = active;
+  if (name && instances.has(name)) {
+    try {
+      const url = `/api/overview?name=${encodeURIComponent(name)}&option=${ovState.option}`;
+      const text = await (await fetch(url, { cache: "no-store" })).text();
+      if (showOverview && name === active && text !== ovState.text) {
+        ovState.text = text;
+        const d = JSON.parse(text);
+        ovState.options = d.options || [];
+        if (!ovState.option && ovState.options.length) { ovState.option = ovState.options[0]; ovState.text = ""; return loadOverview(); }
+        ovState.data = d.layers || d.master ? d : null;
+        if (ovState.data && ovState.pick && ovState.pick.option !== ovState.data.option) ovState.pick = null;
+        drawOverview(d);
+      }
+    } catch (err) {
+      overviewEl.innerHTML = "";
+      overviewEl.appendChild(add("div", "error")).textContent = `overview: ${err.message}`;
+    }
+  }
+  loadOverview.timer = setTimeout(loadOverview, 3000);
+}
+
+function ovHead(d) {
+  const bar = add("div", "bar");
+  const opts = add("span", "seg");
+  for (const o of ovState.options) {
+    const b = add("button"); b.type = "button"; b.textContent = `option ${o}`;
+    b.setAttribute("aria-pressed", String(o === ovState.option));
+    b.onclick = () => { ovState.option = o; ovState.text = ""; ovState.pick = null; ovState.file = ""; loadOverview(); };
+    opts.appendChild(b);
+  }
+  if (ovState.options.length) bar.appendChild(opts);
+  const mode = add("span", "seg");
+  for (const [k, label] of [["spec", "Spectrogram"], ["wave", "Waveform"]]) {
+    const b = add("button"); b.type = "button"; b.textContent = label;
+    b.setAttribute("aria-pressed", String(ovState.mode === k));
+    b.onclick = () => { ovState.mode = k; drawOverview(ovState.data || d); };
+    mode.appendChild(b);
+  }
+  bar.appendChild(mode);
+  if (d.making) {   // the runner is making them now (after a render): which one, how many left
+    const m = add("span", "when");
+    m.textContent = `making the overview of option ${d.making.option}` +
+                    (d.making.left && d.making.left.length > 1 ? ` (${d.making.left.length - 1} more after it)` : "") + "…";
+    bar.appendChild(m);
+  }
+  if (d.duration_ms) {
+    const sum = add("span", "sum");
+    sum.textContent = `${(d.duration_ms / 1000).toFixed(1)} s · ${d.channels} ch · ${(d.layers || []).length} layers · ` +
+                      `${(d.events || []).length} events · ${(d.files || []).length} files`;
+    bar.appendChild(sum);
+  }
+  return bar;
+}
+
+function sized(canvas, height) {   // a canvas as wide as its box, sharp on a dense screen
+  const ratio = window.devicePixelRatio || 1, w = Math.max(200, Math.floor(overviewEl.clientWidth - 158));
+  canvas.width = w * ratio; canvas.height = height * ratio; canvas.style.height = height + "px";
+  const g = canvas.getContext("2d"); g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  return [g, w];
+}
+
+function drawWave(canvas, wave, color, height) {
+  const [g, w] = sized(canvas, height);
+  g.fillStyle = color; g.globalAlpha = .9;
+  const n = wave.length, mid = height / 2;
+  for (let x = 0; x < w; x++) {
+    const [lo, hi] = wave[Math.min(n - 1, Math.floor(x / w * n))];
+    const a = mid - Math.min(1, hi) * mid, b = mid - Math.max(-1, lo) * mid;
+    g.fillRect(x, a, 1, Math.max(1, b - a));
+  }
+}
+
+function drawSpec(canvas, spec, height) {
+  const [g, w] = sized(canvas, height);
+  if (!spec || !spec.data) return;
+  const raw = atob(spec.data), bins = spec.bins, frames = spec.frames;
+  const img = g.createImageData(frames, bins);
+  for (let r = 0; r < bins; r++) for (let c = 0; c < frames; c++) {
+    const v = raw.charCodeAt(r * frames + c), o = ((bins - 1 - r) * frames + c) * 4;   // low pitch at the bottom
+    img.data[o] = heat[v * 3]; img.data[o + 1] = heat[v * 3 + 1]; img.data[o + 2] = heat[v * 3 + 2]; img.data[o + 3] = 255;
+  }
+  const small = document.createElement("canvas"); small.width = frames; small.height = bins;
+  small.getContext("2d").putImageData(img, 0, 0);
+  g.imageSmoothingEnabled = true; g.drawImage(small, 0, 0, w, height);
+}
+
+function eventBlocks(d, layer) {   // the strip under a layer: one block per event / placed sound
+  return (d.events || []).filter((e) => (e.layer || "") === layer);
+}
+function eventHasFile(e, file) {
+  return !!file && (e.sources || []).some((s) => s.path === file) || (!!file && (e.file === file || e.path === file));
+}
+function drawEvents(canvas, d, layer, color, strip) {
+  const [g, w] = sized(canvas, strip);
+  const list = eventBlocks(d, layer), total = d.duration_ms || 1;
+  canvas._hits = [];
+  list.forEach((e) => {
+    const x = (e.at_ms || 0) / total * w, wd = Math.max(2, (e.duration_ms || 0) / total * w);
+    const picked = ovState.pick === e, onFile = eventHasFile(e, ovState.file);
+    g.globalAlpha = (ovState.file && !onFile) ? .25 : .85;
+    g.fillStyle = picked ? "#ef4444" : color;
+    const fx = (e.fx || []).length || (e.ops || []).length;
+    const top = e.kind === "event" ? 1 + (fx ? 0 : 3) : 1, height = strip - 2 - (e.kind === "event" && !fx ? 3 : 0);
+    g.fillRect(x, top, wd, height);
+    canvas._hits.push([x, x + wd, e]);
+  });
+  canvas.onclick = (ev) => {
+    const r = canvas.getBoundingClientRect(), x = ev.clientX - r.left;
+    const hit = canvas._hits.filter(([a, b]) => x >= a - 2 && x <= b + 2)
+                            .sort((p, q) => Math.abs(x - (p[0] + p[1]) / 2) - Math.abs(x - (q[0] + q[1]) / 2))[0];
+    ovState.pick = hit ? hit[2] : null;
+    ovState.pick && (ovState.pick.option = d.option);
+    drawOverview(d);
+  };
+}
+
+function fmtMs(ms) { return ms == null ? "—" : ms >= 10000 ? (ms / 1000).toFixed(1) + " s" : Math.round(ms) + " ms"; }
+function base(path) { return String(path || "").split("/").pop(); }
+
+function ovCard(d) {
+  const e = ovState.pick, card = add("div", "card");
+  if (!e) {
+    card.appendChild(add("h3")).textContent = "Event";
+    card.appendChild(add("span", "when")).textContent = "Click a block under a layer to see where it comes from and what was done to it.";
+    return card;
+  }
+  card.appendChild(add("h3")).textContent = `${e.layer || "(canvas)"} · ${e.kind === "event" ? "event" : "placed sound"}${e.label ? " · " + e.label : ""}`;
+  const facts = [["at", fmtMs(e.at_ms)], ["lasts", fmtMs(e.duration_ms)], ["gain", e.gain_db == null ? "—" : e.gain_db + " dB"],
+                 ["pan", e.pan == null ? "—" : String(e.pan)]];
+  for (const k of ["depth", "send", "cents", "az", "el", "distance", "spread"]) if (e[k] != null) facts.push([k, String(e[k])]);
+  card.appendChild(add("div")).textContent = facts.map(([k, v]) => `${k} ${v}`).join("   ·   ");
+  const chain = add("div"); chain.appendChild(add("span", "arrow")).textContent = "fx";
+  const names = e.kind === "event" ? (e.fx || []) : (e.ops || []).map((o) => o.op);
+  if (names.length) for (const n of names) chain.appendChild(add("span", "chip")).textContent = n;
+  else chain.appendChild(add("span", "when")).textContent = "none";
+  card.appendChild(chain);
+  if (e.kind !== "event" && (e.ops || []).some((o) => o.args)) {
+    const det = add("div", "when"); det.style.fontFamily = "ui-monospace, Menlo, monospace";
+    det.textContent = e.ops.filter((o) => o.args).map((o) => `${o.op} ${JSON.stringify(o.args)}`).join("\n");
+    det.style.whiteSpace = "pre-wrap"; card.appendChild(det);
+  }
+  if ((e.sources || []).length) {
+    const src = add("div"); src.appendChild(add("span", "arrow")).textContent = "from";
+    src.appendChild(document.createTextNode(e.sources.map((s) => `${base(s.path)}${s.role ? " (" + s.role + ")" : ""}${s.unit != null ? " unit " + s.unit : ""}`).join(", ")));
+    card.appendChild(src);
+  } else if (e.kind === "event") {
+    const w = add("span", "when"); w.textContent = "its sound is one of the voice's: see this layer's files"; card.appendChild(w);
+  }
+  return card;
+}
+
+function ovCurves(d) {
+  const card = add("div", "card"), legend = add("div", "legend");
+  card.appendChild(add("h3")).textContent = "Over time: loudness, brightness, noisiness";
+  const canvas = add("canvas"); canvas.style.background = "transparent";
+  const [g, w] = (() => { const ratio = window.devicePixelRatio || 1, ww = Math.max(200, Math.floor(overviewEl.clientWidth - 26));
+    canvas.width = ww * ratio; canvas.height = 150 * ratio; canvas.style.height = "150px";
+    const c = canvas.getContext("2d"); c.setTransform(ratio, 0, 0, ratio, 0, 0); return [c, ww]; })();
+  const series = [["loudness (dB)", "#2563eb", d.master.curves.loudness_db, -60, 0],
+                  ["centroid (Hz, log)", "#d97706", d.master.curves.centroid_hz.map((v) => v && Math.log10(v)), Math.log10(60), Math.log10(12000)],
+                  ["flatness", "#059669", d.master.curves.flatness.map((v) => v == null ? null : Math.sqrt(v)), 0, 1]];
+  g.strokeStyle = getComputedStyle(document.body).getPropertyValue("--line"); g.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(0, i * 37.5); g.lineTo(w, i * 37.5); g.stroke(); }
+  for (const [label, color, ys, lo, hi] of series) {
+    g.strokeStyle = color; g.lineWidth = 1.6; g.beginPath(); let pen = false;
+    ys.forEach((v, i) => {
+      if (v == null) { pen = false; return; }
+      const x = i / Math.max(1, ys.length - 1) * w, y = 146 - Math.min(1, Math.max(0, (v - lo) / (hi - lo))) * 142;
+      if (pen) g.lineTo(x, y); else { g.moveTo(x, y); pen = true; }
+    });
+    g.stroke();
+    const k = add("span"); k.appendChild(add("i")).style.background = color; k.appendChild(document.createTextNode(label)); legend.appendChild(k);
+  }
+  card.appendChild(canvas); card.appendChild(legend);
+  return card;
+}
+
+function ovFiles(d) {
+  const card = add("div", "card");
+  card.appendChild(add("h3")).textContent = "Files in use (click one to light up where it is heard)";
+  const t = card.appendChild(add("table"));
+  const head = t.appendChild(add("tr"));
+  for (const h of ["file", "from", "roles", "layers", "placed"]) head.appendChild(add("th")).textContent = h;
+  for (const f of d.files || []) {
+    const tr = t.appendChild(add("tr", "file" + (ovState.file === f.path ? " pick" : "")));
+    for (const v of [f.name || base(f.path), (f.origin || "") + (f.database ? ": " + f.database : ""), (f.roles || []).join(", "),
+                     (f.layers || []).join(", "), f.placed]) tr.appendChild(add("td")).textContent = v == null ? "" : String(v);
+    tr.onclick = () => { ovState.file = ovState.file === f.path ? "" : f.path; drawOverview(d); };
+  }
+  if (!(d.files || []).length) card.appendChild(add("span", "when")).textContent = "no files: made without sources";
+  return card;
+}
+
+function drawOverview(d) {
+  const top = scroller.scrollTop;
+  overviewEl.innerHTML = "";
+  overviewEl.appendChild(ovHead(d));
+  if (d.error) { overviewEl.appendChild(add("div", "error")).textContent = d.error; return; }
+  if (!d.master) {
+    overviewEl.appendChild(add("div", "when")).textContent = d.making
+      ? "The overview is being made: it comes a few seconds per option after the sound is rendered."
+      : d.pending
+      ? "No overview yet: it is made after a batch is rendered (the runner does it, no model). Run the buffer."
+      : "Nothing to show.";
+    return;
+  }
+  const stack = add("div", "stack"), cursor = add("div", "cursor"), stamp = add("div", "stamp");
+  const lane = (label, sub, color, share, data, layer, ev) => {
+    const row = add("div", "lane"), lab = row.appendChild(add("div", "lab"));
+    lab.appendChild(add("b")).textContent = label;
+    if (sub) lab.appendChild(add("span")).textContent = sub;
+    if (share != null) { const s = lab.appendChild(add("div", "share")); const i = s.appendChild(add("i")); i.style.width = Math.round(share * 100) + "%"; i.style.background = color; }
+    const col = row.appendChild(add("div")), c = col.appendChild(add("canvas"));
+    ovState.mode === "wave" ? drawWave(c, data.wave || [], color, ev ? 64 : 80) : drawSpec(c, data.spec, ev ? 64 : 80);
+    if (ev) { const e = col.appendChild(add("canvas", "ev")); drawEvents(e, d, layer, color, 16); }
+    stack.appendChild(row);
+  };
+  lane("mix", `${d.master.peak_db} dB peak`, "#64748b", null, d.master, "", false);
+  const rootEvents = eventBlocks(d, "");
+  if (rootEvents.length) lane("(canvas)", "placed on the canvas itself", "#64748b", null, d.master, "", true);
+  (d.layers || []).forEach((L, i) => lane(L.path, `${L.gain_db != null ? L.gain_db + " dB" : ""}${L.pan != null ? " · pan " + value(L.pan) : ""}${(L.master || []).length ? " · fx " + L.master.join("+") : ""}`,
+                                         layerColor(i), L.share, L, L.path, true));
+  stack.appendChild(cursor); stack.appendChild(stamp);
+  stack.onmousemove = (ev) => {   // one playhead over every lane
+    const r = stack.getBoundingClientRect(), x0 = 158, x = ev.clientX - r.left;
+    if (x < x0) { cursor.style.display = stamp.style.display = "none"; return; }
+    cursor.style.display = stamp.style.display = "block"; cursor.style.left = x + "px"; stamp.style.left = (x + 4) + "px";
+    stamp.textContent = fmtMs((x - x0) / (r.width - x0) * d.duration_ms);
+  };
+  stack.onmouseleave = () => { cursor.style.display = stamp.style.display = "none"; };
+  overviewEl.appendChild(stack);
+  overviewEl.appendChild(ovCard(d));
+  if (d.master.curves) overviewEl.appendChild(ovCurves(d));
+  overviewEl.appendChild(ovFiles(d));
+  if ((d.master_fx || []).length) {
+    const card = add("div", "card"); card.appendChild(add("h3")).textContent = "Master chain";
+    for (const n of d.master_fx) card.appendChild(add("span", "chip")).textContent = n;
+    overviewEl.appendChild(card);
+  }
+  scroller.scrollTop = top;
+}
+window.addEventListener("resize", () => { if (showOverview && ovState.data) drawOverview(ovState.data); });
 
 // ── Connection ──────────────────────────────────────────────────────── //
 // The stream starts with the present; when it comes back after a break, the present is sent again.

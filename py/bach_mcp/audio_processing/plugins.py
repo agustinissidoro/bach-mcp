@@ -24,6 +24,8 @@ A probe (python -m bach_mcp.audio_processing.plugins probe <path> <out.json>):
     same sound twice (same instance, and loaded afresh), how fast it runs, how long its tail is;
   - its job (eq, compress, limit, saturate, reverb, delay, modulation, pitch, filter, stereo, lofi,
     gate, spatial, other): from its name, maker, category and parameter names;
+  - the channel counts it takes whole (CHANNEL_COUNTS, each in its own process: a crash is a no), as
+    "channels": [1, 2, 6, 8 ...]; on more channels than it takes, a worker runs it a pair at a time;
   - its main parameters (at most MAIN_PARAMS, the musical ones), each rendered at both ends and
     measured against the defaults: what is heard when it moves (level, brightness, tail, width,
     density). Choices named style, mode, character, type or algorithm: each value measured alike.
@@ -55,6 +57,10 @@ SAME_DB = -60.0                # two renders this close (max difference against 
 CHANGE_DB = 0.5                # a plugin whose defaults change the sound less than this does nothing by default
 CATALOGUE = os.path.join("plugins", ".scan.json")   # the scan's own record (hidden): the folder shows only the plugins
 VERSION = 2                    # a probe of another version is done again
+# the channel counts a plugin is tried with, each in a process of its own (2026-12-08: Pro-Q 4 takes 1 and 2
+# and crashes the whole process at 4); a worker runs a plugin on more channels only as many as it took here
+CHANNEL_COUNTS = (1, 2, 4, 6, 8, 12, 16)
+CHANNEL_SECONDS = 30.0
 
 JOBS = ("eq", "compress", "limit", "saturate", "reverb", "delay", "modulation", "pitch", "filter",
         "stereo", "lofi", "gate", "spatial", "other")
@@ -260,9 +266,31 @@ def main_params(params: Dict[str, Dict[str, Any]]) -> List[str]:
     return keep[:MAIN_PARAMS]
 
 
+_raw_for: Dict[tuple, float] = {}   # (plugin, parameter, value) -> the raw value pedalboard found for it
+
+
 def _set(plugin, key: str, value: Any) -> None:
     """A value in the plugin's own terms: a number into its range, a word among its values (any case),
-    a number for a parameter of worded values (\"4.00:1\") the nearest of them."""
+    a number for a parameter of worded values (\"4.00:1\") the nearest of them. The raw value a value
+    came to is kept and set directly the next time: pedalboard finds it by reading the parameter's text
+    over its range at every set (2026-12-08: 2 sets took 4.3 s of a 28 s run), the plugin left the same."""
+    try:
+        known = (id(plugin), key, type(value).__name__, repr(value))
+        hash(known)
+    except Exception:  # noqa: BLE001
+        known = None
+    if known is not None and known in _raw_for:
+        plugin.parameters[key].raw_value = _raw_for[known]
+        return
+    _set_found(plugin, key, value)
+    if known is not None:
+        try:
+            _raw_for[known] = float(plugin.parameters[key].raw_value)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _set_found(plugin, key: str, value: Any) -> None:
     p = plugin.parameters[key]
     valid = getattr(p, "valid_values", None)
     if valid and all(isinstance(v, bool) for v in valid):   # a switch
@@ -467,6 +495,34 @@ def _run(argv: List[str], timeout: float) -> Any:
             pass
 
 
+def channels_one(path: str, name: Optional[str], count: int) -> Dict[str, Any]:
+    """Whether the plugin takes `count` channels whole: the same count back, finite, none silent."""
+    plugin = _load(path, name)
+    rng = np.random.default_rng(count)
+    x = (0.1 * rng.standard_normal((SR // 4, count))).astype(np.float32)
+    plugin.reset()
+    y = _render(plugin, x, SR)
+    if y.ndim != 2 or y.shape[1] != count:
+        return {"ok": False, "why": f"gave {y.shape[1] if y.ndim == 2 else 1} channels"}
+    if not np.all(np.isfinite(y)):
+        return {"ok": False, "why": "not finite"}
+    quiet = np.sqrt((y.astype(np.float64) ** 2).mean(axis=0)) < 1e-6
+    if quiet.any():
+        return {"ok": False, "why": f"{int(quiet.sum())} channels silent"}
+    return {"ok": True}
+
+
+def channel_counts(path: str, name: str = "") -> List[int]:
+    """The CHANNEL_COUNTS the plugin takes whole, each tried in its own process."""
+    out = []
+    for count in CHANNEL_COUNTS:
+        got = _run([sys.executable, "-m", "bach_mcp.audio_processing.plugins", "channels", path, name or "-",
+                    str(count)], CHANNEL_SECONDS)
+        if isinstance(got, dict) and got.get("ok"):
+            out.append(count)
+    return out
+
+
 def scan(playground: str, force: bool = False, dirs: Optional[List[str]] = None,
          progress: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Every plugin probed (a file changed, or not yet probed, or force); the catalogue saved after
@@ -476,8 +532,17 @@ def scan(playground: str, force: bool = False, dirs: Optional[List[str]] = None,
     files = plugin_files(dirs)
     todo = [p for p in files if force or not any(e.get("path") == p and e.get("mtime") == _mtime(p)
                                                  and e.get("version") == VERSION for e in plugins.values())]
+    # offered plugins probed before channels were tried: only their channels now, not a whole probe again
+    counts_todo = [k for k, e in plugins.items() if e.get("offered") and "channels" not in e and e.get("path") in files
+                   and e.get("path") not in todo]
     if progress is not None:
-        progress.update(total=len(todo), done=0, running=True)
+        progress.update(total=len(todo) + len(counts_todo), done=0, running=True)
+    for key in counts_todo:
+        e = plugins[key]
+        e["channels"] = channel_counts(e["path"], e.get("name") if "::" in key else "")
+        _write_catalogue(playground, data)
+        if progress is not None:
+            progress["done"] = progress.get("done", 0) + 1
     for path in todo:
         for name in _names_in(path):
             key = f"{path}::{name}" if name else path
@@ -486,6 +551,8 @@ def scan(playground: str, force: bool = False, dirs: Optional[List[str]] = None,
                 got = {"path": path, "name": name or os.path.splitext(os.path.basename(path))[0], "version": VERSION,
                        "mtime": _mtime(path), "offered": False,
                        "why": (got or {}).get("error", "no answer") if isinstance(got, dict) else "no answer"}
+            if got.get("offered"):
+                got["channels"] = channel_counts(path, name)
             plugins[key] = got
             data["scanned"] = time.strftime("%Y-%m-%d %H:%M")
             _write_catalogue(playground, data)
@@ -494,7 +561,7 @@ def scan(playground: str, force: bool = False, dirs: Optional[List[str]] = None,
     gone = [k for k, e in plugins.items() if e.get("path") not in files]
     for k in gone:
         del plugins[k]
-    if gone or not todo:
+    if gone or not (todo or counts_todo):
         _write_catalogue(playground, data)
     if progress is not None:
         progress["running"] = False
@@ -523,8 +590,12 @@ def _scan_quietly(playground: str) -> None:
 
 
 def ensure_catalogue(playground: str) -> Dict[str, Any]:
-    """The scan once per installation: started in the background only when there is no catalogue yet."""
+    """The scan once per installation: started in the background only when there is no catalogue yet, or
+    when its offered plugins were never tried on more channels (only that is done then)."""
     if playground and not os.path.isfile(catalogue_path(playground)):
+        return ensure_scan(playground)
+    if playground and any(e.get("offered") and "channels" not in e
+                          for e in read_catalogue(playground)["plugins"].values()):
         return ensure_scan(playground)
     return dict(_progress)
 
@@ -893,6 +964,15 @@ def main(argv: List[str]) -> int:
         with open(out, "w", encoding="utf-8") as f:
             json.dump(got, f)
         return 0
+    if len(argv) >= 5 and argv[0] == "channels":
+        path, name, count, out = argv[1], argv[2], int(argv[3]), argv[4]
+        try:
+            got = channels_one(path, None if name == "-" else name, count)
+        except Exception as exc:  # noqa: BLE001
+            got = {"ok": False, "why": f"{type(exc).__name__}: {str(exc)[:160]}"}
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(got, f)
+        return 0
     if argv and argv[0] == "scan":
         playground = argv[1] if len(argv) > 1 else os.environ.get("BACHMCP_PLAYGROUND", "")
         progress: Dict[str, Any] = {}
@@ -909,7 +989,8 @@ def main(argv: List[str]) -> int:
             on = (config.get(e["name"]) or {}).get("use", True)
             print(f'{"on " if on else "off"}  {e["job"]:10} {e["name"]}' + ("  [described]" if e.get("profiled") else ""))
         return 0
-    print("usage: plugins scan <playground> [--force] | list <playground> | probe <path> <name|-> <out.json> | names <path> <out.json>")
+    print("usage: plugins scan <playground> [--force] | list <playground> | probe <path> <name|-> <out.json> | "
+          "names <path> <out.json> | channels <path> <name|-> <count> <out.json>")
     return 2
 
 

@@ -15,7 +15,7 @@ from bach_mcp.tools.buffer_process_tools import static_check  # noqa: E402
 
 def entry(name, job, offered=True, **kw):
     return {"path": f"/x/{name}.vst3", "name": name, "job": job, "offered": offered, "realtime": 200.0,
-            "version": plugins.VERSION, "params": {"mix": {"range": [0, 100], "default": "50"}},
+            "version": plugins.VERSION, "channels": [1, 2], "params": {"mix": {"range": [0, 100], "default": "50"}},
             "moves": {"mix": {"low": "4 dB louder", "high": "about the same"}}, **kw}
 
 
@@ -142,6 +142,11 @@ class CatalogueTest(unittest.TestCase):
         plugins.startup(self.root, "start")          # looked at again
         plugins.startup(self.root, "off")
         self.assertEqual(calls, [empty, self.root])
+        data = plugins.read_catalogue(self.root)   # a catalogue from before channels were tried: only that done
+        next(e for e in data["plugins"].values() if e.get("offered")).pop("channels")
+        plugins._write_catalogue(self.root, data)
+        plugins.startup(self.root, "once")
+        self.assertEqual(calls, [empty, self.root, self.root])
 
     def test_profile_ranks_first_and_unoffered_left_out(self):
         best = plugins.preferred(self.root)

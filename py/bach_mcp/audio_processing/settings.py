@@ -11,6 +11,7 @@ The settings of a buffer instance, set from Max one at a time:
     <name> buffer_settings plans <int>
     <name> buffer_settings variety <0..1>
     <name> buffer_settings explore <int>
+    <name> buffer_settings channels <int>
     <name> buffer_settings freesound 1 | 0
     <name> buffer_settings freesound_candidates <int>
     <name> buffer_settings material_exclude none | [add | remove] <unit or path> ...
@@ -19,7 +20,11 @@ The settings of a buffer instance, set from Max one at a time:
     <name> buffer_settings become_mode 1 | 0
     <name> buffer_settings allow_vst 1 | 0
     <name> buffer_settings listen 1 | 0
+    <name> buffer_settings sanity_check 1 | 0
     <name> buffer_settings freesound_write_with_preview 1 | 0
+    <name> buffer_settings rubber_band_model r2 | r3
+    <name> buffer_settings placed_time_limit <seconds>
+    <name> buffer_settings length_ms <ms>
     <name> buffer_settings use_only none | [add | remove] <unit, file or folder> ...
     <name> buffer_settings use none | [add | remove] <unit, file or folder> ...
     <name> buffer_settings database_mix none | <share> <share> ...
@@ -60,6 +65,12 @@ explore             how many versions a run renders per option kept (1 by defaul
                     furthest from the words, and keeps the variations most different (CLAP and
                     descriptors of the results, as far apart as possible from option 1 and from
                     each other). Saved with the instance's settings.
+channels            how many channels every result has (2 by default, 1 to 64): a Canvas is made with
+                    that many (audio_compose.CHANNELS): on more than 2, speakers round the listener that
+                    the recipe's space (audio_space) is heard through; whatever process returns is
+                    made that many in the end (one
+                    channel copied to all, fewer cycled, more dropped). 8: an 8-channel composition into
+                    an 8-channel buffer. Saved with the instance's settings.
 variety             how different the options are (0..1, 1 by default): audio_compose.material
                     gives each option other units of the recipe's material roles, as far apart
                     as can be found (their CLAP embeddings) among the role's best matches; the
@@ -73,8 +84,8 @@ freesound           1: Freesound among the soundfile_sources (the same as naming
                     (no "from", or freesound in it) is looked for in freesound.db first (the sounds
                     found and previewed before): with enough close sounds there it is not searched.
                     The others are searched on Freesound with their text and bounds (once per search,
-                    freesound.ensure_roles), and at least half of each role's candidates come from
-                    Freesound (audio_corpus.FREESOUND_SHARE; database_mix sets the shares instead). Each run says its API requests and the
+                    freesound.ensure_roles). Its sounds and the databases' are then ranked together,
+                    the best first (database_mix sets shares instead). Each run says its API requests and the
                     day's (Freesound allows 2000 a day).
 
 freesound_candidates  how many sounds a whole run may bring from the Freesound API (15 by default,
@@ -117,8 +128,8 @@ database_mix        each database's share of the sounds a run places (his call 2
                     Over the whole run (each option), best effort: a database with nothing for one
                     role makes it up in the others. Numbers past the databases are ignored, missing
                     ones are -1; with one database it does nothing. Shares adding up past 1 are scaled
-                    down. Set, it replaces Freesound's minimum (FREESOUND_SHARE). Default: none
-                    (-1 -1: no limit). Saved with the instance's settings.
+                    down. Default: none (-1 -1: no share: every sound equally eligible, the best
+                    ones whatever database they are in). Saved with the instance's settings.
 
 database_level      the levels of the databases the material comes from: file, section, attack,
                     event (a database with whole attacks: its attacks), layer, phase, grid. A search
@@ -164,12 +175,42 @@ freesound_write_with_preview  1: write / writeall make their files from the prev
                     (the preview is deleted, freesound.db holds the original), so the sound is used from
                     its original from then on. Saved with the instance's settings.
 
+sanity_check        1 (the default): the sounds a role finds are checked for damage before they are chosen,
+                    on their samples as the file has them (about 5 ms a sound): clipped (flat tops where the
+                    peak was cut) and squashed (limited or saturated hard, not a tone). The damaged are put
+                    last in the role's rank, not left out, and the look and the Selection count them. A role
+                    that wants them ("a distorted guitar") says "sanity": false. 0: no check.
+                    Saved with the instance's settings.
+
 allow_vst           1: the user's own plugins (AU, VST3) may be used and are PREFERRED for their jobs
                     (audio_plugins, plugins.py): every plugin on this computer is scanned and tested in
                     the background (only those that load, sound, change the sound and give the same
                     sound twice are offered), the model is told the one to use for each job with its
                     parameters and what moving them does (measured), and ae.finish uses them. 0 (the
                     default): the library only. Saved with the instance's settings.
+
+rubber_band_model   the Rubber Band engine every pitch shift and time stretch of the library goes through
+                    (audio_treat: stretch, pitch, tune, glide, fit, and a Sound's pitch steps). r2 (the
+                    default): the faster engine, with its long window (4096-sample FFT at 48 kHz, the FFT
+                    rule); about 4 times faster on a fixed shift, about 2 on a glide (measured 2026-12-08:
+                    60 s of stereo, 0.7 s against 2.7 s). r3: the finer engine, slower. Saved with the
+                    instance's settings.
+
+placed_time_limit   at most so many seconds of sound placed in one option (600 by default, 10 minutes; 0: no
+                    limit): every sound a recipe places on a canvas (place, layer.place) and every event
+                    play() places, their lengths added. A sound placed again counts again only where it
+                    costs again: put in the space again (more than 2 channels, or a scene); placed as it is,
+                    it is made once and counts once. The place that would go past it is refused, before the
+                    sounds placed are made (their pitch steps, the space, the mix), and the recipe fails
+                    there, naming the line (audio_compose.Canvas.place). The model is told it with every
+                    prompt, its sliders' ranges too (his call 2026-12-08: 16 strands of 60 s, 6 options, took
+                    minutes). Saved with the instance's settings.
+
+length_ms           how long every result lasts, in ms (0 by default: not set). Set, it wins; not set, the
+                    longest of the instance's masks ([bachmcp.shmdict <name>]) gives it; no masks, the recipe
+                    decides (its own length_ms). A fixed length is p["length_ms"] in the code, every Canvas
+                    is made that long whatever length the code gives it, and a result that is not a Canvas
+                    is cut (faded) or filled with silence to it. Saved with the instance's settings.
 
 They shape what the model is told (prompt_block), what send_buffer_process's check refuses
 (buffer_process_tools.static_check), what the freesound tool refuses, and how the runner runs.
@@ -188,14 +229,18 @@ import ast
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from ..utilities import shmnote
 
 KEYS = ("soundfile_sources", "soundfile_sources_exclude", "fx", "fx_exclude", "variations", "plans", "variety",
-        "explore", "freesound", "freesound_candidates", "material_exclude", "negative_prompt", "style_reference",
+        "explore", "channels", "freesound", "freesound_candidates", "material_exclude", "negative_prompt", "style_reference",
         "become_mode", "use_only", "use_only_recursive", "use", "database_mix", "database_level", "allow_vst", "listen",
-        "freesound_write_with_preview")
+        "sanity_check", "freesound_write_with_preview", "rubber_band_model", "placed_time_limit",
+        "length_ms")
+RUBBER_BAND_MODELS = ("r2", "r3")   # audio_treat.RUBBER_BAND_MODELS
+RUBBER_BAND_MODEL = "r2"   # his call 2026-12-08: the faster engine by default
+PLACED_TIME_LIMIT = 600.0   # seconds of sound placed in one option (audio_compose.PLACED_LIMIT); 0: no limit
 LEVELS = ("file", "section", "attack", "event", "layer", "phase", "grid")   # audio_corpus.LEVELS (no numpy here)
 DEFAULT_DB = ""  # the database of bachmcp.toml, found by the worker (audio_corpus.database_path)
 MAX_VARIATIONS = 64
@@ -206,6 +251,8 @@ PLANS = 1            # plans a prompt pre-composes, by default (his call 2026-12
 MAX_PLANS = 12       # recipe_spec.MOST_PLANS
 EXPLORE = 1          # a run renders explore x variations versions, and keeps the variations most different (1: every one, in parallel; measured 2026-12-04: as spread as x3 in half the time)
 MAX_EXPLORE = 30
+CHANNELS = 2         # every result's channels, by default
+MAX_CHANNELS = 64    # worker.MAX_CHANNELS
 _TREAT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "library", "audio_treat.py")
 
 
@@ -340,6 +387,7 @@ class BufferSettings:
     plans: int = PLANS
     variety: float = 1.0
     explore: int = EXPLORE
+    channels: int = CHANNELS
     freesound_candidates: int = FREESOUND_CANDIDATES
     use: List[Any] = field(default_factory=list)       # use_only's unit keys (12, "freesound:12"): only these, everywhere
     avoid: List[Any] = field(default_factory=list)     # material_exclude
@@ -354,7 +402,11 @@ class BufferSettings:
     levels: Optional[List[str]] = None                  # database_level: None, every level
     allow_vst: bool = False                             # allow_vst: the user's own plugins, preferred
     freesound_write_with_preview: bool = False          # write: files from the previews (1) or the originals (0)
+    sanity: bool = True                                 # sanity_check: damaged sounds (clipped, squashed) last in the rank
     listen: bool = False                                # listen: the full listen test (else every plan rendered once)
+    rubber_band: str = RUBBER_BAND_MODEL                # rubber_band_model: r2 or r3
+    placed_limit: float = PLACED_TIME_LIMIT             # placed_time_limit: seconds placed per option (0: none)
+    length_ms: float = 0.0                              # length_ms: every result this long (0: the masks', or the recipe's)
 
     # ── What the sources come to ── #
 
@@ -401,7 +453,8 @@ class BufferSettings:
                 "only": list(self.only), "only_recursive": self.only_recursive,
                 "only_layers": {k: list(v) for k, v in self.only_layers.items()},
                 "levels": None if self.levels is None else list(self.levels), "allow_vst": self.allow_vst,
-                "place": list(self.place), "mix": self.mix_by_source()}
+                "sanity": self.sanity, "place": list(self.place), "mix": self.mix_by_source(), "channels": self.channels,
+                "rubber_band": self.rubber_band, "placed_limit": self.placed_limit, "length_ms": self.length_ms}
 
     def mix_sources(self) -> List[str]:
         """The sources database_mix's numbers go to, in order: the databases of soundfile_sources as given
@@ -416,6 +469,34 @@ class BufferSettings:
             return []
         shares = list(self.mix[:len(sources)]) + [-1.0] * (len(sources) - len(self.mix))
         return [[s, float(v)] for s, v in zip(sources, shares)]
+
+    def mix_shown(self) -> str:
+        """database_mix as the page's settings view shows it: each source with its share as it applies,
+        one per line (the page drew -1 -1, kept as [], as nothing at all: 2026-12-09)."""
+        sources = self.mix_sources()
+        name = lambda s: "freesound" if s == "freesound" else os.path.splitext(os.path.basename(s))[0] or "database"
+        if len(sources) < 2:
+            return f"-1 (one source, {', '.join(map(name, sources)) or 'none'}: nothing to share)"
+        pairs = self.mix_by_source()
+        if not pairs:
+            return "\n".join(f"{name(s)} -1" for s in sources) + "\n(no share: every sound eligible, the best first)"
+        lines = [f"{name(s)} {v:g}" if v >= 0 else f"{name(s)} -1 (takes what the others leave)" for s, v in pairs]
+        ignored = self.mix_ignored()
+        return "\n".join(lines + ([ignored] if ignored else []))
+
+    def mix_ignored(self) -> str:
+        """What is wrong with database_mix as the sources stand, said ("" when nothing): more shares than
+        sources (2026-12-08: database_mix 0.5 0.5 with freesound 0 left one database, the second share
+        went nowhere and every sound came from mydatabase, silently)."""
+        sources = self.mix_sources()
+        extra = [v for v in self.mix[len(sources):] if v >= 0]
+        if not extra:
+            return ""
+        names = ", ".join(os.path.splitext(os.path.basename(s))[0] if s != "freesound" else s for s in sources) or "none"
+        off = "" if self.freesound else " Freesound is off (freesound 0): freesound 1 puts it among them."
+        return (f"database_mix {' '.join(f'{v:g}' for v in self.mix)}: {len(self.mix)} shares for {len(sources)} "
+                f"source{'s' if len(sources) != 1 else ''} ({names}); the share{'s' if len(extra) > 1 else ''} "
+                f"{' '.join(f'{v:g}' for v in extra)} go{'es' if len(extra) == 1 else ''} nowhere.{off}")
 
     def negative_terms(self) -> List[str]:
         return negative_terms(self.negative)
@@ -488,6 +569,38 @@ class BufferSettings:
                 return f"explore is 1 to {MAX_EXPLORE}"
             self.explore = n
             return None
+        if key == "channels":
+            try:
+                n = int(float(words[0]))
+            except (IndexError, ValueError):
+                return "channels needs a number"
+            if not 1 <= n <= MAX_CHANNELS:
+                return f"channels is 1 to {MAX_CHANNELS}"
+            self.channels = n
+            return None
+        if key == "placed_time_limit":
+            try:
+                v = float(words[0]) if len(words) == 1 else None
+            except ValueError:
+                v = None
+            if v is None or not v >= 0 or v == float("inf"):
+                return "placed_time_limit is a number of seconds (0: no limit)"
+            self.placed_limit = v
+            return None
+        if key == "length_ms":
+            try:
+                v = float(words[0]) if len(words) == 1 else None
+            except ValueError:
+                v = None
+            if v is None or not v >= 0 or v == float("inf"):
+                return "length_ms is a number of ms (0: not set, the masks' length or the recipe's)"
+            self.length_ms = v
+            return None
+        if key == "rubber_band_model":
+            if len(low) != 1 or low[0] not in RUBBER_BAND_MODELS:
+                return f"rubber_band_model is {' or '.join(RUBBER_BAND_MODELS)}"
+            self.rubber_band = low[0]
+            return None
         if key == "variety":
             try:
                 v = float(words[0])
@@ -516,10 +629,12 @@ class BufferSettings:
                 return f"freesound_candidates is 1 to {MAX_FREESOUND_CANDIDATES}"
             self.freesound_candidates = n
             return None
-        if key in ("become_mode", "use_only_recursive", "allow_vst", "listen", "freesound_write_with_preview"):
+        if key in ("become_mode", "use_only_recursive", "allow_vst", "listen", "sanity_check",
+                   "freesound_write_with_preview"):
             if len(low) != 1 or low[0] not in ("1", "0", "1.", "0.", "on", "off"):
                 return f"{key} is 1 or 0"
-            setattr(self, {"become_mode": "become", "use_only_recursive": "only_recursive"}.get(key, key),
+            setattr(self, {"become_mode": "become", "use_only_recursive": "only_recursive",
+                              "sanity_check": "sanity"}.get(key, key),
                     low[0] in ("1", "1.", "on"))
             return None
         if key == "use_only":
@@ -607,6 +722,48 @@ class BufferSettings:
         allowed = everything if self.fx is None else self.fx
         return (everything - allowed) | self.fx_exclude
 
+    def placed_row(self) -> str:
+        """What the model is told of placed_time_limit ("" with no limit)."""
+        if self.placed_limit <= 0:
+            return ""
+        n = self.placed_limit
+        return (f"Each option places at most {n:g} s of sound (the user's placed_time_limit, a hard limit): the "
+                "lengths of every sound you place (place, layer.place) and every event play() places, added. A sound "
+                "placed again counts again when it is put in the space again (more than 2 channels, or a scene). "
+                "The place that would pass it fails the run. Keep the sliders' ranges inside it too: at the highest "
+                f"values of count and length together (for example {int(n // 60) or 1} sounds of 60 s at most), "
+                "not only at the declared ones.")
+
+    def database_paths(self, playground: str = "") -> List[tuple]:
+        """[(path, name)]: the databases the instance draws from (DEFAULT_DB found), freesound.db too."""
+        from . import measures
+        paths = []
+        for path in self.databases():
+            real = measures.default_database(playground) if path == DEFAULT_DB else path
+            if real:
+                paths.append((real, os.path.splitext(os.path.basename(real))[0]))
+        if self.freesound and playground:
+            paths.append((os.path.join(playground, "databases", "freesound.db"), "freesound"))
+        return paths
+
+    def measure_columns(self, playground: str = "") -> frozenset:
+        """Every descriptor some database of the instance has (measures.columns): what a role's where/rank
+        and the code's order_by, unit["..."] may name. Empty when none can be read (then nothing is checked)."""
+        from . import measures
+        out: set = set()
+        for path, _ in self.database_paths(playground):
+            out |= measures.columns(path)
+        return frozenset(out)
+
+    def measures_rows(self, playground: str = "") -> List[str]:
+        """The measures sheet (measures.sheet_rows) of the databases the instance draws from, freesound.db too."""
+        from . import measures
+        paths = self.database_paths(playground)
+        try:
+            return measures.sheet_rows(paths)
+        except Exception:  # noqa: BLE001 - words only: a database that cannot be read says nothing
+            return []
+
     def is_default(self) -> bool:
         return self == BufferSettings()
 
@@ -619,13 +776,20 @@ class BufferSettings:
             return 0
         return max(2, min(self.plans, self.variations))
 
+    def skill_conditions(self) -> Set[str]:
+        """The settings that are on, by the names of the skill's parts that wait for them
+        (<!-- when plans --> ...: prompt/skill.py settings_skill)."""
+        on = {"plans": bool(self.plans_wanted()), "listen": self.listen, "reference": bool(self.reference),
+              "negative": bool(self.negative), "vst": self.allow_vst, "speakers": self.channels > 2}
+        return {name for name, value in on.items() if value}
+
     def as_dict(self) -> Dict[str, Any]:
         """The settings by their names (KEYS), as JSON keeps them."""
         return {"soundfile_sources": [list(s) for s in self.sources],
                 "soundfile_sources_exclude": [list(s) for s in self.exclude],
                 "fx": None if self.fx is None else sorted(self.fx), "fx_exclude": sorted(self.fx_exclude),
                 "variations": self.variations, "plans": self.plans, "variety": self.variety, "explore": self.explore,
-                "freesound_candidates": self.freesound_candidates,
+                "channels": self.channels, "freesound_candidates": self.freesound_candidates,
                 "material_exclude": list(self.avoid),
                 "negative_prompt": self.negative, "style_reference": list(self.reference),
                 "become_mode": int(self.become), "use_only": list(self.only) + list(self.use),
@@ -633,8 +797,10 @@ class BufferSettings:
                 "use_only_recursive": int(self.only_recursive),
                 "use_only_layers": {k: list(v) for k, v in self.only_layers.items()},
                 "database_level": None if self.levels is None else list(self.levels),
-                "allow_vst": int(self.allow_vst), "listen": int(self.listen),
-                "freesound_write_with_preview": int(self.freesound_write_with_preview)}
+                "allow_vst": int(self.allow_vst), "listen": int(self.listen), "sanity_check": int(self.sanity),
+                "freesound_write_with_preview": int(self.freesound_write_with_preview),
+                "rubber_band_model": self.rubber_band, "placed_time_limit": self.placed_limit,
+                "length_ms": self.length_ms}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "BufferSettings":
@@ -657,7 +823,8 @@ class BufferSettings:
             out.fx = None if d["fx"] is None else frozenset(str(w) for w in d["fx"] or [])
         if isinstance(d.get("fx_exclude"), list):
             out.fx_exclude = frozenset(str(w) for w in d["fx_exclude"])
-        for key, kind in (("variations", int), ("plans", int), ("variety", float), ("explore", int), ("freesound_candidates", int)):
+        for key, kind in (("variations", int), ("plans", int), ("variety", float), ("explore", int), ("channels", int),
+                          ("freesound_candidates", int)):
             try:
                 if key in d:
                     setattr(out, key, kind(d[key]))
@@ -689,8 +856,23 @@ class BufferSettings:
             out.freesound_write_with_preview = bool(d["freesound_write_with_preview"])
         if d.get("listen") in (0, 1, True, False):
             out.listen = bool(d["listen"])
+        if d.get("sanity_check") in (0, 1, True, False):
+            out.sanity = bool(d["sanity_check"])
+        try:
+            if "placed_time_limit" in d and float(d["placed_time_limit"]) >= 0:
+                out.placed_limit = float(d["placed_time_limit"])
+        except (TypeError, ValueError):
+            pass
+        try:
+            if "length_ms" in d and float(d["length_ms"]) >= 0:
+                out.length_ms = float(d["length_ms"])
+        except (TypeError, ValueError):
+            pass
+        if str(d.get("rubber_band_model", "")).lower() in RUBBER_BAND_MODELS:
+            out.rubber_band = str(d["rubber_band_model"]).lower()
         if d.get("use_only_recursive") in (0, 1, True, False):
             out.only_recursive = bool(d["use_only_recursive"])
+        out.channels = min(MAX_CHANNELS, max(1, out.channels))
         if isinstance(d.get("database_level"), list):
             out.levels = list(dict.fromkeys(str(l).lower() for l in d["database_level"] if str(l).lower() in LEVELS)) or None
         return out
@@ -726,7 +908,8 @@ class BufferSettings:
         """What the model is told of them, with each prompt ("" when all are at their defaults).
         text: the prompt (allow_vst: the plugins its words call for are described too)."""
         if self.is_default():
-            return ""
+            return "\n".join(x for x in ["[The settings of this buffer instance, set by the user in Max]",
+                                          self.placed_row(), *self.measures_rows(playground)] if x)
         rows = []
         sources = []
         for path, rules in self.databases().items():
@@ -740,7 +923,7 @@ class BufferSettings:
         if self.freesound:
             sources.append("Freesound: every material role is searched there with its text before the recipe runs, "
                            "and draws from Freesound and the databases together, " + ("by the database_mix below "
-                           if self.mix_by_source() else "at least half from Freesound ") + 
+                           if self.mix_by_source() else "ranked together, the best first ") + 
                            "(\"from\": [\"database\"] keeps a role off it; audio_corpus.freesound() alone; "
                            "audio_corpus.freesound_info(unit) gives author and license); the freesound tool for other searches")
         if self.paths():
@@ -750,6 +933,7 @@ class BufferSettings:
             sources.append(text)
         rows.append("Sound you may use besides x: " + ("; ".join(sources) if sources else "none, only x")
                     + ". Do not use any other.")
+        rows += self.measures_rows(playground)
         if self.only and self.database:
             rows.append("From the databases, only the sounds in these files and folders"
                         + ("" if self.only_recursive else " (not their subfolders)") + ": " + ", ".join(self.only)
@@ -795,6 +979,15 @@ class BufferSettings:
             rows.append("become_mode is 0: material roles are chosen as found, nothing is tried through what they "
                         "become (faster). Still write \"becomes\" where a sound is transformed: it is used when the "
                         "user turns become_mode on, and unit.become(sr) treats it either way.")
+        if self.channels != CHANNELS:
+            rows.append(f"Every result has {self.channels} channel" + ("" if self.channels == 1 else "s")
+                        + " (the user's channels setting): audio_compose.Canvas(sr) is made with "
+                        f"{self.channels} by default (do not give it another count), and whatever process "
+                        f"returns is made {self.channels} in the end"
+                        + (". They are speakers round the listener: compose a space, not channels (the Space "
+                           "part of the skill: canvas.scene(...), place(az=, el=, distance=, spread=)); "
+                           "a sound said nothing about is in front."
+                           if self.channels > 2 else ": pan does nothing." if self.channels == 1 else "."))
         refused = sorted(self.refused_fx())
         if refused:
             rows.append("audio_treat functions you may NOT call: " + ", ".join(refused) + ".")
@@ -822,6 +1015,11 @@ class BufferSettings:
                            if self.explore > 1 else ""))
         else:
             rows.append("Each run makes one sound, no options.")
+        if self.placed_limit > 0:
+            rows.append(self.placed_row())
+        if self.length_ms > 0:
+            rows.append(f"Every result lasts {self.length_ms:g} ms (the user's length_ms): p[\"length_ms\"] is that, "
+                        "and every Canvas is made that long.")
         block = "[The settings of this buffer instance, set by the user in Max]\n" + "\n".join(rows)
         if self.allow_vst and playground:
             try:
@@ -880,6 +1078,6 @@ def has_settings(playground: str, name: str) -> bool:
     return bool(playground and name) and shmnote.read(_note(playground, name)) is not None
 
 
-__all__ = ["BufferSettings", "parse_source", "local_path", "DEFAULT_DB", "KEYS", "LEVELS", "MAX_VARIATIONS", "VARIATIONS", "EXPLORE", "MAX_EXPLORE",
+__all__ = ["BufferSettings", "parse_source", "local_path", "DEFAULT_DB", "KEYS", "LEVELS", "MAX_VARIATIONS", "VARIATIONS", "EXPLORE", "MAX_EXPLORE", "CHANNELS", "MAX_CHANNELS",
            "publish_settings", "retire_settings", "has_settings", "read_settings", "read_memories",
            "FREESOUND_CANDIDATES", "MAX_FREESOUND_CANDIDATES", "treatments", "parse_entry", "parse_reference", "negative_terms", "negative_calls", "RELATED"]

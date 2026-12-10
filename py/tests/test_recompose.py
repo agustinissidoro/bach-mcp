@@ -672,7 +672,7 @@ class ToolTests(unittest.TestCase):
     def test_sound_from_the_database_with_no_source(self):
         result = self.mcp.tools["send_buffer_process"](RECIPE, PARAMS)
         self.assertTrue(result.startswith("OK."), result)
-        self.assertIn("Checked: 3 runs", result)
+        self.assertIn("Checked: by the run's options themselves", result)   # a database recipe: no test-sound runs (2026-12-08)
         self.assertNotIn("Not listened to", result)
         self.assertIn("Made of 2 sounds placed, from 2 units of 2 files of the database: ", result)
         self.assertRegex(result, r'"[^"/]+/(low|mid|high)\.wav", "[^"/]+/(low|mid|high)\.wav" '
@@ -718,9 +718,12 @@ class ToolTests(unittest.TestCase):
             self.assertIn(name, at.__all__, name)
             self.assertIn(name + "(", mine, name)
         import audio_plugins as ap
+        from bach_mcp.prompt.skill import settings_skill
+        vst = settings_skill(text, "buffer", {"vst"}, "buffer")   # the plugins' part: only with allow_vst
         for name in ("saturate", "compress", "eq", "space", "echo", "modulate", "crush", "use"):
             self.assertIn(name, ap.__all__, name)
-            self.assertIn("s." + name + "(", mine, name)
+            self.assertIn("s." + name + "(", vst if name == "use" else mine, name)
+        self.assertNotIn("s.use(", mine)
         for name in ("grains", "hold", "morph", "cross", "vocoder", "mosaic", "resonator", "texture", "stutter", "finish"):
             self.assertIn(name, ae.__all__, name)
             self.assertIn(name + "(", mine, name)

@@ -115,6 +115,17 @@ class MaterialSourcesTests(unittest.TestCase):
         audio_compose.set_materials({"hit": {"text": "metal struck", "level": "file"}}, {"hit": ["freesound:1"]})
         self.assertEqual(audio_compose.material({}, "hit").name, "1-metal.mp3")    # a pin by its key
 
+    def test_no_mix_the_best_ones_whatever_database(self):
+        # his rule 2026-12-09: database_mix -1 -1 = every sound equally eligible, the best first
+        audio_compose.set_materials({"any": {"text": "an animal", "level": "file", "limit": 5}})
+        found = audio_compose.candidates("any")
+        sims = [u.similarity for u in found]
+        self.assertEqual(sims, sorted(sims, reverse=True), [(u.key, u.similarity) for u in found])
+        every = audio_corpus.find_all(audio_corpus.corpora(), text="an animal", level="file", limit=50)
+        best = sorted(every, key=lambda u: -u.similarity)[:2]
+        self.assertEqual([u.key for u in audio_corpus.find_all(audio_corpus.corpora(), text="an animal", level="file",
+                                                                limit=2)], [u.key for u in best])
+
     def test_database_mix_shares_what_a_run_places(self):
         roles = {"any": {"text": "an animal", "level": "file", "per_file": 1}}
         audio_compose.set_materials(roles)
@@ -165,6 +176,22 @@ class MaterialSourcesTests(unittest.TestCase):
             audio_compose.set_batch(option, 3, 1.0, 1)
             keys.append(audio_compose.material({"seed": 0, "variation": option}, "hit").key)
         self.assertEqual(len(set(keys)), 3)
+
+    def test_a_batch_with_a_database_mix_keeps_each_option_s_own_unit(self):
+        # 2026-12-09, metal2rain: database_mix 0.5 0.5 gave all 6 options the one main-database bell
+        self.scope(mix=[["", 0.5], ["freesound", 0.5]])
+        main = [u.key for u in audio_corpus.corpus().find(level="file")]
+        for roles in ({"any": {"text": "an animal", "level": "file", "per_file": 1}},
+                      {"any": {"text": "an animal", "level": "file", "units": [main[0], "freesound:1", "freesound:2"]}}):
+            audio_compose.set_materials(roles)
+            keys = []
+            for option in (1, 2, 3, 4):
+                audio_compose.set_batch(option, 4, 1.0, 1)
+                audio_compose.set_materials(roles)   # a new run: what the last option took is forgotten
+                keys.append(audio_compose.material({"seed": 0, "variation": option}, "any").key)
+            names = [audio_corpus.source_of(k) for k in keys]
+            self.assertGreaterEqual(len(set(keys)), 3, keys)                   # their own units, not one for all
+            self.assertTrue(any(n == self.main for n in names) and any(n != self.main for n in names), keys)
 
     def test_use_and_exclude_lists(self):
         audio_compose.set_materials({"any": {"level": "file", "limit": 10}, "hit": {"text": "metal struck", "level": "file"}})
@@ -224,7 +251,7 @@ class SettingTests(unittest.TestCase):
         self.assertIn("Delay (line 5)", notes[0])
         self.assertEqual(negative_calls(code.replace("Delay(0.3)", "x"), s), [])
         self.assertIsNone(s.set("negative_prompt", ["none"]))
-        self.assertEqual((s.negative, s.prompt_block()), ("", ""))
+        self.assertEqual((s.negative, s.prompt_block()), ("", BufferSettings().prompt_block()))
 
     def test_the_listen_line(self):
         from bach_mcp.audio_processing.worker import effect_terms, effects_heard, negative_line, negative_match

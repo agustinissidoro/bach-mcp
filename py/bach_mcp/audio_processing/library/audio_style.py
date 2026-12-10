@@ -79,7 +79,7 @@ def fx_model() -> Any:
             else:
                 from bach_mcp.config import AudioConfig
                 folder = AudioConfig().model_path(name)
-                _fx_model = listen.Fx(folder) if listen.available(folder) else \
+                _fx_model = listen.shared("fx", folder) if listen.available(folder) else \
                     f"the effects model {name} is not downloaded (python py/main.py download {name})"
         except Exception as exc:  # noqa: BLE001 — no fx part, never fatal
             _fx_model = f"the effects model could not load ({type(exc).__name__}: {str(exc).splitlines()[0][:120]})"

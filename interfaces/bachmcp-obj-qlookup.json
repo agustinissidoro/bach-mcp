@@ -216,7 +216,9 @@
       "script",
       "process",
       "run",
-      "shell"
+      "shell",
+      "editor",
+      "open"
     ]
   },
   "bachmcp.shmbuffer~": {
@@ -306,6 +308,37 @@
       "read",
       "roll",
       "value"
+    ]
+  },
+  "bachmcp.mask.1d": {
+    "digest": "Masks painted over time, one lane each",
+    "module": "bachmcp",
+    "category": [
+      "bachmcp"
+    ],
+    "keywords": [
+      "mask",
+      "paint",
+      "weight",
+      "lane",
+      "gradient",
+      "density"
+    ]
+  },
+  "bachmcp.mask.2d": {
+    "digest": "Masks painted over time and an axis (pitch, space, frequency)",
+    "module": "bachmcp",
+    "category": [
+      "bachmcp"
+    ],
+    "keywords": [
+      "mask",
+      "paint",
+      "weight",
+      "field",
+      "pitch",
+      "azimuth",
+      "frequency"
     ]
   }
 }

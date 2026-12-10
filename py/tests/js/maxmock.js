@@ -131,6 +131,7 @@ function load(script, options = {}) {
   const embedded = [];
   const tasks = [];
   const notified = { count: 0 };  // notifyclients() calls (pattr)
+  const attributes = {};         // declareattribute(): name -> options
   const ctx = {
     autowatch: 0, inlets: 1, outlets: 1, messagename: "", jsarguments: [script, ...(options.args || [])],
     box: { rect: [0, 0, options.width || 300, options.height || 100] },
@@ -141,6 +142,11 @@ function load(script, options = {}) {
     setinletassist() {},
     setoutletassist() {},
     embedmessage: (...a) => embedded.push(a),
+    // An attribute: a message of its name calls its setter, as Max does.
+    declareattribute: (name, opts) => {
+      if (typeof name === "object") { opts = name; name = opts.name; }
+      attributes[name] = Object.assign({}, opts);
+    },
     notifyclients: () => { notified.count++; },
     // A [send] to a named [receive]: recorded, and handed to options.receivers[name] if the test gives one.
     messnamed: (name, ...a) => {
@@ -178,6 +184,8 @@ function load(script, options = {}) {
 
   function send(selector, ...args) {
     ctx.messagename = selector;
+    const attr = attributes[selector];
+    if (attr && attr.setter && typeof ctx[attr.setter] === "function") return ctx[attr.setter](...args);
     const fn = ctx[selector];
     if (typeof fn === "function" && !fn.local && !["anything"].includes(selector)) return fn(...args);
     if (typeof ctx.anything === "function") return ctx.anything(...args);
@@ -204,7 +212,7 @@ function load(script, options = {}) {
     flush(false, ms);
   }
 
-  return { ctx, out, posts, embedded, named, send, flush, wait, dicts, notified };
+  return { ctx, out, posts, embedded, named, send, flush, wait, dicts, notified, attributes };
 }
 
 function readDict(name) {

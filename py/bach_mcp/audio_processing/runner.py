@@ -103,6 +103,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ..utilities import scratch
 from ..utilities.shmbuffer import NoShmBuffer, ShmBuffer, is_plain
+from ..utilities.shmdict import NoShmDict, ShmDict
+from . import overview as overview_file
 from . import recipe_spec
 from .settings import BufferSettings, publish_settings, retire_settings
 
@@ -116,7 +118,13 @@ LOAD_RUN_WAIT_SECONDS = 1.0   # the run on a patch's load waits so long for the 
 MOST_SLOTS = 6        # an explored run: at most so many worker processes at once (the instance's own included);
                       # 16 measured 2026-12-04 (60 versions in 112 s) took 32 GB: too much beside Max
 SPARE_CORES = 2       # ... left to Max's audio and the rest
-WORKER_GB = 2.0       # ... each worker's memory, about (measured 2026-12-04: 31.8 GB for 16 on a 24 s recipe): at most half the memory so used
+WORKER_GB = 2.0       # ... each worker's memory before any is measured (2026-12-04: 31.8 GB for 16 on a 24 s recipe)
+MEMORY_SHARE = 0.5    # every worker together within this part of the computer's memory: a batch renders on as many
+                      # as the recipe's measured peak (each answer's memory_gb) lets fit, and each worker is stopped
+                      # past its share of it (2026-12-08: 4 workers at ~8 GB each and 40% of the memory allowed each,
+                      # ~90 GB in all on a 48 GB computer)
+MEMORY_BUDGET_GB = 12.0   # ... and never more than this in all (his rule 2026-12-08: audio needs no more)
+MEMORY_MARGIN = 1.25  # ... a recipe's next run may take that much more than its last
 
 
 def sound_models(audio: Any) -> Dict[str, str]:
@@ -196,6 +204,45 @@ def _plain_state(v: Any) -> Any:
     return str(v)
 
 
+def instance_masks(name: str) -> Dict[str, Any]:
+    """The instance's masks: what [bachmcp.shmdict <name>] holds ({<mask>: its JSON}, as [bachmcp.mask.1d] /
+    [bachmcp.mask.2d] send it), read when a run starts. {} when there is none (no such shmdict, a name too
+    long for one, or an empty one). Not checked here: the worker says what a wrong one gets wrong."""
+    try:
+        found = ShmDict(name).read()
+    except (NoShmDict, ValueError, OSError):
+        return {}
+    return {str(k): {**v, "name": str(k)} if isinstance(v, dict) else v for k, v in (found or {}).items()}
+
+
+def recipe_masks(name: str, playground: Optional[str]) -> Dict[str, Any]:
+    """The masks a run of the instance uses: they travel with its recipe, under "masks" in recipes/<name>.json
+    (kept across new versions, as the .json's other keys are). Masks sent to [bachmcp.shmdict <name>] are the
+    new ones: when they differ from the recipe's, they replace them there. Nothing in the shmdict (a patch just
+    reopened, the box not sent): the recipe's own. {} when neither has any."""
+    sent = instance_masks(name)
+    path = os.path.join(playground, "recipes", f"{name}.json") if playground else ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            about = json.load(f)
+        if not isinstance(about, dict):
+            about = None
+    except (OSError, ValueError, TypeError):
+        about = None
+    stored = about.get("masks") if about is not None and isinstance(about.get("masks"), dict) else {}
+    if not sent:
+        return stored
+    if about is not None and sent != stored:   # a recipe there: the masks sent become its own
+        about["masks"] = sent
+        try:
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(about, f, indent=1)
+            os.replace(path + ".tmp", path)
+        except OSError:
+            pass
+    return sent
+
+
 @dataclass
 class _Instance:
     source: str
@@ -210,6 +257,7 @@ class _Instance:
     syncing: bool = False        # a listen test is running it, on a tool's thread
     has_result: bool = False     # a run wrote its target
     goal: str = ""
+    name: str = ""               # the instance's name (its masks: [bachmcp.shmdict <name>])
     prompt_open: bool = False    # the hub is answering a prompt for it (set_goal .. end_prompt)
     sent: bool = False           # that prompt's send_buffer_process already answered OK: no second one
     held_load: bool = False      # its recipe reaches Max when the answer ends, not before
@@ -227,6 +275,7 @@ class _Instance:
     batch_said: Dict[str, Any] = field(default_factory=dict)     # the batch the panel's tabs show: options, done, rendering
     helpers: List["_Instance"] = field(default_factory=list)      # more workers, for an explored batch (_slots)
     helper: bool = False         # this is one of them
+    share_of: int = 1            # a helper: how many workers its batch renders on (its share of the memory budget)
     shared_mark: Optional[tuple] = None   # (loads, base, versions) whose auditions the helpers were given
     # the listen test's options 2 .., rendered at once on the helpers and kept in their pools until commit
     # places them: {"token", "file", "options": {k: (helper, answer)}} (_listen_at_once)
@@ -274,17 +323,26 @@ class ProcessRunner:
         self._saying = threading.Lock()   # one state said at a time, in order
         self._instances: Dict[str, _Instance] = {}
         self._listens_taken: Dict[str, str] = {}   # the last listen request each instance took (answer_listens)
+        self._listen_threads: Dict[str, threading.Thread] = {}   # the listen test running for each instance
         self._listened: set = set()                 # instances with a listen test answered, not yet committed
+        self._busy = 0                              # workers with a request in flight (the memory budget's shares)
+        self._busy_change = threading.Condition()
+        self._alone = threading.Lock()              # a worker stopped for memory beside others tries again alone
+        self._peak_gb: Dict[str, float] = {}        # target -> the most a worker took for it, last batch (memory_gb)
 
     def _scope(self, instance: "_Instance") -> Dict[str, Any]:
         """What the worker gives audio_corpus.set_scope: the instance's databases, and the playground
         (where the default database is looked for)."""
-        return {**instance.settings.scope(), "playground": self.playground() or ""}
+        scope = {**instance.settings.scope(), "playground": self.playground() or ""}
+        masks = recipe_masks(instance.name, self.playground())   # the user's masks (audio_mask): ac.mask
+        if masks:
+            scope["masks"] = masks
+        return scope
 
     def _get(self, name: str) -> _Instance:
         """Call with the lock held."""
         if name not in self._instances:
-            self._instances[name] = _Instance(f"{name}-in", name)  # the target: [bachmcp.pshmbuffer~ <name>]
+            self._instances[name] = _Instance(f"{name}-in", name, name=name)  # the target: [bachmcp.pshmbuffer~ <name>]
         return self._instances[name]
 
     # ── What the hub asks ───────────────────────────────────────────── #
@@ -397,6 +455,8 @@ class ProcessRunner:
         self._state_said(name)
         for note in answer.get("warnings") or []:
             self.send(name, "process_note", f"candidate {option}: {note}")
+        with self._batch(instance):   # its overview again: what the page shows is what is heard
+            self._overview_after(name, instance, only=member)
         self.send(name, "processed", round(float(answer.get("ms") or 0)), answer["frames"], answer["channels"], answer["sr"])
 
     def set_auto(self, name: str, on: bool) -> None:
@@ -592,6 +652,20 @@ class ProcessRunner:
             return "REFERENCES: " + ", ".join(names) + f" (not described: {said})"
         return answer.get("text") or ""
 
+    def prompt_masks(self, name: str) -> str:
+        """The [Masks] block of a prompt of this instance: its masks described by its worker ("" with none:
+        the mask workflow is off, gated by presence)."""
+        with self._lock:
+            instance = self._get(name)
+            scope = self._scope(instance)
+        if not scope.get("masks"):
+            return ""
+        answer = self._ask(instance, {"masks": {"scope": scope}})
+        if not answer or not answer.get("ok"):
+            return "[The user's masks]\n" + ", ".join(scope["masks"]) + \
+                f" (not described: {(answer or {}).get('error') or 'the worker ended'})"
+        return answer.get("text") or ""
+
     def prompt_analysis(self, name: str) -> str:
         """What the hub adds to a prompt of this instance: its source described, and its result
         when there is one: written by a run here, or by Max's own runner (bachmcp.python), so
@@ -656,7 +730,8 @@ class ProcessRunner:
                     request["batch_options"] = max(request["batch_options"],
                                                    len([q for q in plans if isinstance(q, dict) and q.get("name")]))
             instance.listened_at_once = {}
-            at_once = request["batch_options"] > 1 and not request["full_listen"] and self._slot_count() > 1
+            at_once = (request["batch_options"] > 1 and not request["full_listen"]
+                       and self._slot_count(self._estimate_gb(instance)) > 1)
         try:
             answer = (self._listen_at_once(name, instance, request) if at_once
                       else self._ask(instance, {"listen": request}))
@@ -725,6 +800,10 @@ class ProcessRunner:
         if instance.stopped:
             return None
         checked_out = not own.get("ok") and own.get("stage") == "check"
+        # a failure of the worker's own code (not the recipe's) in any option: the whole refusal says so
+        system = next(({"system": True, **({"where": a["where"]} if a.get("where") else {})}
+                       for a in [own] + [results.get(k, (None, None, 0.0))[1] for k in range(2, heard + 1)]
+                       if a is not None and not a.get("ok") and a.get("system")), {})
         failed: List[tuple] = []   # (line, what), option 1's first
         if not own.get("ok") and not checked_out:
             failed.append((own.get("line"), own.get("error") or "option 1 fails"))
@@ -747,15 +826,15 @@ class ProcessRunner:
                 1, "1) " + (f"line {own['line']}: " if own.get("line") else "") + said)
             items += "".join(f"; {count + i}) " + (f"line {line}: " if line else "") + what
                              for i, (line, what) in enumerate(failed, 1))
-            return {"ok": False, "line": None, "stage": "check",
+            return {"ok": False, "line": None, "stage": "check", **system,
                     "error": f"{count + len(failed)} runs fail, every one tried: {items}"}
         if failed:
             if len(failed) == 1:
                 return {"ok": False, "line": failed[0][0], "stage": "listen" if not own.get("ok") else "options",
-                        "error": failed[0][1]}
+                        "error": failed[0][1], **system}
             listed = "; ".join(f"{i}) " + (f"line {line}: " if line else "") + what
                                for i, (line, what) in enumerate(failed, 1))
-            return {"ok": False, "line": None, "stage": "options",
+            return {"ok": False, "line": None, "stage": "options", **system,
                     "error": f"{len(failed)} options fail, every one rendered: {listed}"}
         timings = dict(own.get("timings") or {})
         timings.pop("all", None)
@@ -797,7 +876,7 @@ class ProcessRunner:
             made.append(answer)
         return made
 
-    def _freesound(self, name: str, roles: Any) -> bool:
+    def _freesound(self, name: str, roles: Any, said: Optional[List[str]] = None) -> bool:
         """With Freesound among the instance's sources: every material role that may draw from it searched
         there and its finds analysed into freesound.db (freesound.ensure_roles; once per search), so that
         the roles draw from Freesound with the databases. What it does or fails is said to Max as a note.
@@ -806,14 +885,22 @@ class ProcessRunner:
         with self._lock:
             settings = self._get(name).settings
             on, candidates, negative = settings.freesound, settings.freesound_candidates, settings.negative
+            ignored = settings.mix_ignored()
+        if ignored:   # said at every run: a share that goes nowhere is never silent
+            self.send(name, "process_note", ignored)
         if not on or not root or not isinstance(roles, dict) or not roles:
             return False
         from bach_mcp.audio_processing import freesound as fsmod
         try:
-            done = fsmod.ensure_roles(root, roles, candidates=candidates, negative=negative,
-                                      say=lambda text: self.send(name, "process_note", text))
+            def say(text: str) -> None:
+                self.send(name, "process_note", text)
+                if said is not None:
+                    said.append(text)
+            done = fsmod.ensure_roles(root, roles, candidates=candidates, negative=negative, say=say)
         except Exception as exc:  # noqa: BLE001 - the run goes on with the databases
             self.send(name, "process_note", f"freesound: not searched ({exc})")
+            if said is not None:
+                said.append(f"freesound: not searched ({exc})")
             return False
         return any(isinstance(d, dict) and d.get("new") for d in done.values())
 
@@ -850,7 +937,18 @@ class ProcessRunner:
         with open(taken + ".tmp", "w", encoding="utf-8") as f:
             json.dump({"id": request_id}, f)
         os.replace(taken + ".tmp", taken)
-        self.listen_request(name, request_id)
+        # A newer send while one still runs: the one running is stopped first (its caller gave up: Claude
+        # Code's tool timeout, then a resend), so that sends never queue behind each other (2026-12-08: three
+        # sends of ~15 min one after another, each answer to a call nobody waited for any more).
+        running = self._listen_threads.get(name)
+        if running is not None and running.is_alive():
+            self.send(name, "process_note", "a newer send_buffer_process came: the listen test running is stopped")
+            self.stop(name)
+            running.join()
+        thread = threading.Thread(target=self.listen_request, args=(name, request_id),
+                                  name=f"bach-listen-request-{name}", daemon=True)
+        self._listen_threads[name] = thread
+        thread.start()   # here, not in the watch: the watch keeps looking for a newer request meanwhile
         return True
 
     def has_listened(self, name: str) -> bool:
@@ -874,6 +972,12 @@ class ProcessRunner:
         else:
             if request_id and str(request.get("id", "")) != str(request_id):
                 answer = {"ok": False, "error": f"the listen request is {request.get('id')}, not {request_id}"}
+            elif request.get("look"):   # the model's look at its materials: no render, nothing to commit
+                try:
+                    answer = self.look(name, request)
+                except Exception as exc:  # noqa: BLE001 — said in the answer: the tool is waiting for it
+                    answer = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                answer = {**answer, "id": str(request_id or ""), "look": True}
             else:
                 try:
                     answer = self.listen(name, request["file"], request.get("spec") or {}, request.get("materials"),
@@ -884,7 +988,9 @@ class ProcessRunner:
                     answer = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         answer = {**answer, "id": str(request_id or "")}
         with self._lock:
-            if answer.get("ok"):
+            if answer.get("look"):
+                pass
+            elif answer.get("ok"):
                 self._listened.add(name)
             else:
                 self._listened.discard(name)
@@ -894,6 +1000,26 @@ class ProcessRunner:
                 json.dump(answer, f, default=str)
             os.replace(answered + ".tmp", answered)
         return answer
+
+    def look(self, name: str, request: Dict[str, Any]) -> Dict[str, Any]:
+        """send_buffer_process's look ({"materials", "roles"}): the roles searched on Freesound first (as a
+        run would: the run after finds them searched), then each role's candidates from the instance's
+        worker (worker.look), with what Freesound said."""
+        roles = request.get("materials") or {}
+        looked = {r: roles[r] for r in (request.get("roles") or list(roles)) if r in roles}
+        said: List[str] = []
+        self._freesound(name, looked, said)
+        root = self.playground()
+        with self._lock:
+            instance = self._get(name)
+            ask = {"file": os.path.join(root, "recipes", f"{name}.py") if root else "", "materials": roles,
+                   "roles": list(looked), "scope": self._scope(instance)}
+        self._stage(name, "looking at the materials", ", ".join(looked))
+        try:
+            answer = self._ask(instance, {"look": ask}) or {"ok": False, "error": "the worker ended"}
+        finally:
+            self._stage(name, "")
+        return {**answer, "freesound": said}
 
     def commit(self, name: str) -> bool:
         """After load: what the listen test made into the target as the first option of a batch (and
@@ -937,6 +1063,7 @@ class ProcessRunner:
             # the listen test's options 2 .. rendered on the helpers at once: placed, not rendered again
             members = self._place_listened(instance, list(answer["members"]), variations)
             self._run_once(name, instance, request, made=members)
+            self._overview_after(name, instance)   # the commit's options are the ones the user hears: the page's overview
         return True
 
     @contextlib.contextmanager
@@ -1051,6 +1178,42 @@ class ProcessRunner:
                 finally:
                     with self._lock:
                         instance.silent = False
+                self._overview_after(name, instance)
+
+    def _overview_after(self, name: str, instance: _Instance, only: Optional[int] = None) -> None:
+        """The chat page's overview of each option (overview.py), made after a batch, one option at a time on
+        the instance's worker, inside the batch lock: a newer run, a stop or a new file ends it early (what is
+        not made is not shown). No LLM, no sound written: JSON in the scratch folder, which the hub serves."""
+        root = self.playground()
+        if not root:
+            return
+        with self._lock:
+            if instance.wanted or instance.stopped:
+                return
+            members = {int((r.get("request") or {}).get("option") or m): (m, r) for m, r in instance.rendered.items()
+                       if only is None or m == only}
+            loads = instance.loads
+        there = scratch.folder(root)
+        order = sorted(members)
+        try:
+            for i, option in enumerate(order):
+                member, record = members[option]
+                with self._lock:
+                    if instance.wanted or instance.stopped or instance.loads != loads:
+                        return
+                overview_file.making(there, name, option, order[i:])   # the page says what is coming
+                request = {**record["request"], "member": member, "fresh": False, "size": 0, "manifest": False,
+                           "scope": self._scope(instance), "name": name, "option": option,
+                           "out_path": overview_file.path_of(there, name, option)}
+                if record.get("materials"):
+                    request["pins"] = record["materials"]   # the same units as the option heard
+                if record.get("originals"):
+                    request["originals"] = record["originals"]
+                answer = self._ask(instance, {"overview": request}) or {}
+                if not answer.get("ok"):
+                    self.send(name, "process_note", f"overview {option}: {answer.get('error') or 'not made'}")
+        finally:
+            overview_file.making(there, name, None, [])
 
     def _run_once(self, name: str, instance: _Instance, request: Dict[str, Any],
                   made: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
@@ -1080,12 +1243,13 @@ class ProcessRunner:
                 request["pins"] = {k: list(v) for k, v in instance.pins.items()}   # the units chosen in the panel
             members = list(range(1, count + 1))
             instance.batch_said = {"options": count, "done": 0, "rendering": True}
+            overview_file.clear(scratch.folder(root), name)   # these were of the batch before
             for gone in [m for m in instance.rendered if m > count]:
                 del instance.rendered[gone]   # a smaller batch: those members are no longer in the target
         self.send(name, "processing")
         with self._lock:
             factor = instance.settings.explore
-        if len(members) > 1 and (factor > 1 or self._slot_count() > 1):   # several at once
+        if len(members) > 1 and (factor > 1 or self._slot_count(self._estimate_gb(instance)) > 1):   # several at once
             return self._explore(name, instance, request, made, count, factor, base, variety, loads)
 
         def stale() -> bool:     # a new file was loaded (or is loading): this batch ends here
@@ -1155,15 +1319,34 @@ class ProcessRunner:
     # ── Exploring: many versions, the most different kept ───────────── #
 
     @staticmethod
-    def _slot_count() -> int:
-        """How many workers a batch renders on at once: the strong cores less SPARE_CORES, no more than half
-        the memory holds (WORKER_GB each), at most MOST_SLOTS; the environment's BACH_MCP_WORKERS lowers it
-        (1: one option after another, in the instance's own worker)."""
-        from ..utilities.cores import memory_gb, strong_cores
+    def _budget_gb() -> float:
+        """The memory every worker together may use: MEMORY_BUDGET_GB (BACH_MCP_MEMORY_GB to change it), never
+        more than MEMORY_SHARE of the computer's; 0 when unknown."""
+        from ..utilities.cores import memory_gb
+        try:
+            most = float(os.environ.get("BACH_MCP_MEMORY_GB") or MEMORY_BUDGET_GB)
+        except ValueError:
+            most = MEMORY_BUDGET_GB
+        have = float(memory_gb() or 0) * MEMORY_SHARE
+        return min(most, have) if have else 0.0
+
+    def _estimate_gb(self, instance: Optional["_Instance"]) -> float:
+        """What one worker is expected to take for the instance's recipe: its last measured peak, with a margin."""
+        if instance is None:
+            return WORKER_GB
+        return max(WORKER_GB, self._peak_gb.get(instance.target, 0.0) * MEMORY_MARGIN)
+
+    @classmethod
+    def _slot_count(cls, worker_gb: float = WORKER_GB) -> int:
+        """How many workers a batch renders on at once: the strong cores less SPARE_CORES, no more than the memory
+        budget holds (worker_gb each: the recipe's measured peak, WORKER_GB before one is known), at most
+        MOST_SLOTS; the environment's BACH_MCP_WORKERS lowers it (1: one option after another, in the instance's
+        own worker)."""
+        from ..utilities.cores import strong_cores
         count = strong_cores() - SPARE_CORES
-        memory = memory_gb()
-        if memory:
-            count = min(count, int(memory * 0.5 / WORKER_GB))
+        budget = cls._budget_gb()
+        if budget:
+            count = min(count, int(budget / max(worker_gb, 0.1)))
         try:
             count = min(count, int(os.environ.get("BACH_MCP_WORKERS") or count))
         except ValueError:
@@ -1180,11 +1363,19 @@ class ProcessRunner:
     def _slots(self, instance: _Instance) -> List[_Instance]:
         """The workers a batch renders on: the instance's own, then its helpers (made as needed, each a
         worker of its own), _slot_count in all."""
-        count = self._slot_count()
+        count = self._slot_count(self._estimate_gb(instance))
         with self._lock:
             while len(instance.helpers) < count - 1:
-                instance.helpers.append(_Instance(instance.source, instance.target, helper=True))
-            return [instance] + instance.helpers[:count - 1]
+                instance.helpers.append(_Instance(instance.source, instance.target, name=instance.name, helper=True))
+            extra = [h.worker for h in instance.helpers[count - 1:] if h.worker is not None]
+            for h in instance.helpers[count - 1:]:   # fewer fit now: the others end, their memory with them
+                h.worker = None
+            del instance.helpers[count - 1:]
+            for h in instance.helpers:
+                h.share_of = count
+        for w in extra:
+            _end(w)
+        return [instance] + instance.helpers
 
     def _explore(self, name: str, instance: _Instance, request: Dict[str, Any], made: List[Dict[str, Any]],
                  count: int, factor: int, base: int, variety: float, loads: int) -> Optional[Dict[str, Any]]:
@@ -1755,6 +1946,44 @@ class ProcessRunner:
             return self._ask_now(instance, request)
 
     def _ask_now(self, instance: _Instance, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """_ask's sending, within the memory budget: the worker gets its share of it (the budget over the workers
+        busy now, a helper over its batch's), and a helper stopped for memory while others ran tries once more
+        when it is alone, with all of it: an option never fails for being rendered beside others."""
+        budget = self._budget_gb()
+        with self._busy_change:
+            self._busy += 1
+            sharing = max(self._busy, instance.share_of if instance.helper else 1)
+        try:
+            answer = self._ask_worker(instance, self._with_limit(request, budget / sharing if budget else 0.0))
+        finally:
+            with self._busy_change:
+                self._busy -= 1
+                self._busy_change.notify_all()
+        if answer is not None and answer.get("memory") and budget and sharing > 1:
+            with self._alone:   # those stopped take turns, each with no other worker running
+                with self._busy_change:
+                    self._busy_change.wait_for(lambda: self._busy == 0 or instance.stopped, timeout=self.timeout)
+                    self._busy += 1
+                try:
+                    answer = self._ask_worker(instance, self._with_limit(request, budget))
+                finally:
+                    with self._busy_change:
+                        self._busy -= 1
+                        self._busy_change.notify_all()
+        if answer is not None and answer.get("memory_gb"):
+            with self._lock:   # the batch's heaviest worker: what the next batch of this recipe plans by
+                self._peak_gb[instance.target] = max(float(answer["memory_gb"]),   # a lighter recipe: back in a few runs
+                                                     0.8 * self._peak_gb.get(instance.target, 0.0))
+        return answer
+
+    @staticmethod
+    def _with_limit(request: Dict[str, Any], gb: float) -> Dict[str, Any]:
+        if gb <= 0 or len(request) != 1:
+            return request
+        kind, body = next(iter(request.items()))
+        return {kind: {**body, "memory_limit_gb": round(gb, 2)}} if isinstance(body, dict) else request
+
+    def _ask_worker(self, instance: _Instance, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         with self._lock:
             worker = instance.worker
             if worker is None or worker.poll() is not None:

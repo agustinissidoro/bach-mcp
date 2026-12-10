@@ -241,6 +241,19 @@ def planned(code, n):
 
 
 class Memory(unittest.TestCase):
+    def doCleanups(self):
+        """The runner's files outside the test's playground (the page's overviews in the scratch folder), gone too."""
+        root = getattr(self, "root", None)
+        folder = scratch.folder(root) if root else ""   # before the playground is removed (realpath)
+        result = super().doCleanups()
+        if folder:
+            shutil.rmtree(os.path.join(folder, "overview"), ignore_errors=True)
+            try:
+                os.rmdir(folder)   # only when nothing else of the test is left in it
+            except OSError:
+                pass
+        return result
+
     def memory(self, frames=4800, channels=2, sr=48000.0):
         name = shm_name()
         buf = ShmBuffer.create(name, frames, channels, sr)
@@ -498,7 +511,7 @@ class ToolTests(Memory):
         self.assertEqual(panel["params"]["plan"]["options"], [f"plan {i + 1}" for i in range(plans)])
         self.assertEqual(self.bridge.verbs(), ["load_buffer_process"])
         self.assertEqual(self.bridge.sent[-1], "amp load_buffer_process amp.json")
-        self.assertIn("Listen test on the real sound: 4800 frames, 1 ch", result)
+        self.assertIn("Listen test on the real sound: 4800 frames, 2 ch", result)   # channels 2, the default
         self.assertIn("RESULT (not yet in Max)", result)
         self.assertIn("level rms", result)
         self.assertIn("Max plays this very sound as the first option", result)
@@ -511,6 +524,14 @@ class ToolTests(Memory):
         self.assertTrue(self.commit())
         self.assertEqual(len(PShmBuffer(self.target)), VARIATIONS)
         np.testing.assert_allclose(first_of(self.target).array[:, 0], 0.5 * 10 ** (-6 / 20), rtol=1e-5)
+        from bach_mcp.audio_processing import overview   # the chat page's look at each option, made after the commit too
+        for k in range(1, VARIATIONS + 1):
+            path = overview.path_of(scratch.folder(self.root), "amp", k)
+            for _ in range(600):
+                if os.path.exists(path):
+                    break
+                threading.Event().wait(0.05)
+            self.assertIsNotNone(overview.read(path), f"overview of option {k}")
 
         self.send(SPECTRAL, SPECTRAL_PARAMS, plans=plans)  # the first version is kept
         self.assertEqual([f for f in os.listdir(os.path.join(self.root, "recipes")) if f.endswith(".py")], ["amp.py"])
@@ -803,7 +824,8 @@ class ChanceTests(unittest.TestCase):
     def test_a_recipe_s_own_seed(self):
         path = self.file("drawn", "return x * audio_compose.rng(p).uniform(0.1, 1.0)")
         plain = self.run_it(path)
-        np.testing.assert_allclose(plain, self.x * np.random.default_rng([0, 1]).uniform(0.1, 1.0), rtol=1e-6)  # none: as before
+        np.testing.assert_allclose(plain, np.repeat(self.x * np.random.default_rng([0, 1]).uniform(0.1, 1.0), 2, axis=1)[:, :2],
+                                   rtol=1e-6)  # none: as before (a mono source made 2 channels: the channels setting)
         mine = self.run_it(path, seed=11)
         np.testing.assert_array_equal(self.run_it(path, seed=11), mine)
         self.assertFalse(np.array_equal(self.run_it(path, seed=12), mine))

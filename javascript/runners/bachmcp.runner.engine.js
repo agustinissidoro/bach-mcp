@@ -65,6 +65,16 @@ Every type also takes bypass 0/1 (runs do nothing; a score at the inlet goes
 straight out of outlet 0, see passThrough) and snap 0/1/3: the pitches of every
 score sent rounded to semitones (0), quarter tones (1) or left free (3, default).
 
+The settings are also told to the hub (the chat page's settings view): once the
+instance has a name, every change sends one line to [r bachmcp.server.s], which the
+server forwards to the hub, coalesced (SETTINGS_MS):
+
+    <name> runner_settings type <t> auto_dump 0|1 bypass 0|1 snap 0|1|3 source_mode 0|1
+        process_only_selection 0|1 dump_selection_only 0|1 dump_replacesel 0|1 involutive 0|1
+        verbose 0|1 watch 0|1 preset <n> algorithm <file>       (algorithm last: a name may have spaces)
+
+report_settings sends it now (the hub asks when an instance joins its map).
+
 The last score sent is also kept in a dict of its own (lastScore), for bang,
 repeat and write_to_playground: writeScore() writes it to the playground's
 scores folder, <playground>/scores/<name>.json (the algorithm is in
@@ -92,6 +102,8 @@ const { copy } = need("bachmcp.lib.build.js");
 
 const OUT = { SCORE: 0, BACH: 1, PANEL: 2, DONE: 3, STATUS: 4 };
 const DEBOUNCE_MS = 20;
+const SETTINGS_MS = 30;   // settings changes this close together are told to the hub once
+const SERVER = "bachmcp.server.s";  // the [receive] the server forwards to the hub
 const WATCH_MS = 1000;
 const SNAP_STEPS = { 0: 100, 1: 50, 3: 0 };  // snap -> midicents (0: free)
 
@@ -142,12 +154,14 @@ function createEngine(max) {
                          // only its result, as "addchords replacesel dictionary <name>"
     involutive: false,   // involutive 1: kept for later, ignored for now
     verbose: false,      // verbose 1: say in the Max console what happens (errors are always said)
+    named: false,        // set_name came: the settings are told to the hub from now on
   };
   const scoreDict = new max.Dict();
   const lastScore = new max.Dict();
   const pending = new max.Task(autoRun);
   const watcher = new max.Task(checkFile);
   watcher.interval = WATCH_MS;
+  const telling = new max.Task(reportSettings);
 
   // ── Saying what happened ─────────────────────────────────────────────── //
 
@@ -197,6 +211,7 @@ function createEngine(max) {
     type = next;
     pending.cancel();
     state.changed = true;
+    settingsChanged();
     if (!quiet) tellPanel("type", type.name);
     if (state.waiting && !state.text) {  // a try_load_algo that came before the type
       const { path, text } = state.waiting;
@@ -222,6 +237,29 @@ function createEngine(max) {
     tellPanel("dump_selection_only", state.selectionOnly ? 1 : 0);
     tellPanel("involutive", state.involutive ? 1 : 0);
   }
+  /** The settings, as the hub keeps them: [key, value, ...], the algorithm's file last. */
+  function settingsAtoms() {
+    return ["type", type ? type.name : "none", "auto_dump", state.autorun ? 1 : 0, "bypass", state.bypass ? 1 : 0,
+            "snap", state.snap, "source_mode", state.destructive ? 0 : 1,
+            "process_only_selection", state.selectedOnly ? 1 : 0, "dump_selection_only", state.selectionOnly ? 1 : 0,
+            "dump_replacesel", state.replaceSel ? 1 : 0, "involutive", state.involutive ? 1 : 0,
+            "verbose", state.verbose ? 1 : 0, "watch", state.watching ? 1 : 0, "preset", state.preset,
+            "algorithm", state.path ? basename(state.path) : "none"];
+  }
+
+  /** <name> runner_settings ... to the hub, now (report_settings) or for a change (settingsChanged). */
+  function reportSettings() {
+    if (!state.named || typeof max.messnamed !== "function") return;
+    max.messnamed(SERVER, state.name, "runner_settings", ...settingsAtoms());
+  }
+
+  /** A setting changed: the hub is told, once for changes that come together. */
+  function settingsChanged() {
+    if (!state.named) return;
+    telling.cancel();
+    telling.schedule(SETTINGS_MS);
+  }
+
   function hook(name, ...args) {
     return type && typeof type[name] === "function" ? type[name](...args) : undefined;
   }
@@ -230,7 +268,9 @@ function createEngine(max) {
 
   function setname(name, file) {
     state.name = String(name);
+    state.named = true;
     if (file !== undefined && !state.path) load(file);
+    settingsChanged();
   }
 
   function load(path) {
@@ -287,6 +327,7 @@ function createEngine(max) {
     state.text = text;
     compile();
     if (state.watching) watcher.repeat();
+    settingsChanged();
   }
 
   function reload() {
@@ -296,6 +337,7 @@ function createEngine(max) {
 
   function verbose(on) {
     state.verbose = Boolean(Number(on));
+    settingsChanged();
   }
 
   /** auto_dump 1 (default): a parameter change outputs a score; 0: only bang does. */
@@ -304,12 +346,14 @@ function createEngine(max) {
     if (m === null) return refuse(`auto_dump is 0 or 1, got ${on}`);
     state.autorun = m === 1;
     tellPanel("auto_dump", m);
+    settingsChanged();
   }
 
   function watch(on) {
     state.watching = Boolean(Number(on));
     if (state.watching && state.path) watcher.repeat();
     else watcher.cancel();
+    settingsChanged();
   }
 
   function setParam(name, args) {
@@ -355,6 +399,7 @@ function createEngine(max) {
     if (state.bypass) pending.cancel();
     hook("bypassed", state.bypass);
     tellPanel("bypass", m);
+    settingsChanged();
   }
 
   /** snap 0 semitones, 1 quarter tones, 3 free: the output's pitches. */
@@ -363,6 +408,7 @@ function createEngine(max) {
     if (!(m in SNAP_STEPS)) return refuse(`snap is 0 (semitones), 1 (quarter tones) or 3 (free), got ${n}`);
     state.snap = m;
     tellPanel("snap", m);
+    settingsChanged();
     changed();
   }
 
@@ -376,6 +422,7 @@ function createEngine(max) {
     state.destructive = m === 0;
     hook("setting", "source_mode");
     tellPanel("source_mode", m);
+    settingsChanged();
   }
 
   /** process_only_selection 0 the whole score (default), 1 only its selected notes. */
@@ -386,6 +433,7 @@ function createEngine(max) {
     state.selectedOnly = m === 1;
     if (was !== state.selectedOnly) hook("setting", "process_only_selection");
     tellPanel("process_only_selection", m);
+    settingsChanged();
     changed();
   }
 
@@ -395,6 +443,7 @@ function createEngine(max) {
     if (m === null) return refuse(`dump_selection_only is 0 or 1, got ${value}`);
     state.selectionOnly = m === 1;
     tellPanel("dump_selection_only", m);
+    settingsChanged();
     changed();
   }
 
@@ -407,6 +456,7 @@ function createEngine(max) {
     const m = flag(value);
     if (m === null) return refuse(`dump_replacesel is 0 (the whole score) or 1 (addchords replacesel), got ${value}`);
     state.replaceSel = m === 1;
+    settingsChanged();
     changed();
   }
 
@@ -416,6 +466,7 @@ function createEngine(max) {
     if (m === null) return refuse(`involutive is 0 (sel) or 1 (select), got ${value}`);
     state.involutive = m === 1;
     tellPanel("involutive", m);
+    settingsChanged();
   }
 
   /** A score at the inlet while bypassed: out of outlet 0 as it came. */
@@ -453,6 +504,7 @@ function createEngine(max) {
   function deleted() {
     pending.cancel();
     watcher.cancel();
+    telling.cancel();
     hook("deleted");
   }
 
@@ -510,6 +562,7 @@ function createEngine(max) {
   /** To the panel: presets <current slot, 0 none> <stored slots...>. */
   function sendPresets() {
     tellPanel("presets", state.preset, ...presetFile.slots(state.presets));
+    settingsChanged();
   }
 
   /** preset <index> save | recall | remove: slots 1 to 10, kept in the algorithm's file. */
@@ -709,7 +762,7 @@ function createEngine(max) {
   return {
     OUT, state, files, max,
     say, fail, refuse, status, tellPanel, flag,
-    setType, setname, getSpecs, load, loadAlgo, tryLoadAlgo, reload, autoDump, verbose, watch, setParam,
+    setType, setname, getSpecs, reportSettings, load, loadAlgo, tryLoadAlgo, reload, autoDump, verbose, watch, setParam,
     preset,
     changed, quietly, setBypass, setSourceMode, setProcessOnlySelection, setDumpSelectionOnly, setDumpReplaceSel, setInvolutive, setSnap, passThrough, bang, repeat, runNow, process, schedule, sendScore, writeScore, deleted,
     get type() { return type; },

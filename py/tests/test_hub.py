@@ -159,7 +159,8 @@ class MapTests(HubTest):
         self.assertEqual(self.hub.instances, {"scales1": "transformer"})
         self.assertEqual(self.heard(), ["clear_instance_names_map", "add_instance_names_map scales1 transformer",
                                         "scales1 history []"])
-        self.assertEqual(self.bridge.sent, [], "Max is not told what it said")
+        self.assertEqual(self.bridge.sent, ["scales1 report_settings"],
+                         "Max is not told what it said: the runner is only asked for its settings")
 
     def test_the_active_instance_from_the_page_goes_to_max_and_the_pages(self):
         self.setup_patch()
@@ -457,7 +458,8 @@ class ActiveInstanceTests(HubTest):
         self.assertEqual((self.hub.active, self.hub.instances["chords1"]), ("chords1", "selector"))
         self.assertEqual(self.heard(), ["add_instance_names_map chords1 selector", "chords1 history []",
                                         "set_active_instance chords1"])
-        self.assertEqual(self.bridge.sent, [], "Max is not told what it said")
+        self.assertEqual(self.bridge.sent, ["chords1 report_settings"],
+                         "Max is not told what it said: the runner is only asked for its settings")
         self.bridge.from_max("set_active_instance notes1 score")
         self.assertEqual(self.heard()[-1], "set_active_instance notes1", "known: only the active one changes")
         self.bridge.from_max("set_active_instance x mixer")
@@ -490,7 +492,8 @@ class ActiveInstanceTests(HubTest):
         self.answer = "instances scales1 generator notes1 score chords1 selector"
         self.assertEqual(self.call("get_instances"),
                          "active: scales1 (generator)\nscales1 generator\nnotes1 score\nchords1 selector")
-        self.assertEqual(self.bridge.sent, ["server get_instances"])
+        self.assertEqual(self.bridge.sent, ["server get_instances", "scales1 report_settings", "chords1 report_settings"],
+                         "the algorithm runners are asked for their settings; the score instance is not")
 
     def test_get_instances_without_an_answer_gives_the_last_map(self):
         self.setup_patch()
@@ -880,6 +883,45 @@ class WebTests(HubTest):
         self.assertEqual(self.bridge.sent, ["set_active_instance scales1"])
         bad = client.post("/api/line", content="dance now")
         self.assertEqual((bad.status_code, bad.json()["error"]), (400, "unknown command: dance now"))
+
+    def test_the_settings_view_reads_what_the_runner_published(self):
+        """/api/settings: the type and skill of any instance; a buffer's settings as its runner holds them."""
+        from bach_mcp.audio_processing.settings import BufferSettings, publish_settings, retire_settings
+        client = self.app()
+        self.setup_patch()
+        self.bridge.from_max("add_instance_names_map lig buffer")
+        self.assertEqual(client.get("/api/settings").status_code, 400)
+        algo = client.get("/api/settings", params={"name": "scales1"}).json()
+        self.assertEqual((algo["type"], algo["skill"]["whose"]), ("generator", "shared"))
+        self.assertNotIn("buffer_settings", algo)
+        before = client.get("/api/settings", params={"name": "lig"}).json()
+        self.assertFalse(before["published"])
+        self.assertEqual(before["buffer_settings"]["plans"], BufferSettings().plans)
+        s = BufferSettings()
+        for key, words_ in (("plans", ["3"]), ("variations", ["3"]), ("database_mix", ["0.33", "0.66"])):
+            self.assertIsNone(s.set(key, words_))
+        self.addCleanup(retire_settings, self.hub.playground, "lig")
+        publish_settings(self.hub.playground, "lig", s, {"source": "lig-in", "target": "lig"})
+        after = client.get("/api/settings", params={"name": "lig"}).json()
+        self.assertTrue(after["published"])
+        self.assertEqual((after["buffer_settings"]["plans"], after["buffer_settings"]["variations"],
+                          after["buffer_settings"]["database_mix"]), (3, 3, [0.33, 0.66]))
+        self.assertEqual(after["memories"], {"source": "lig-in", "target": "lig"})
+
+    def test_the_settings_view_shows_what_an_algorithm_runner_told(self):
+        """<name> runner_settings ... from Max: kept as told, numbers as numbers, the file whole."""
+        client = self.app()
+        self.setup_patch()
+        self.assertEqual(client.get("/api/settings", params={"name": "scales1"}).json()["runner_settings"], {},
+                         "nothing told yet")
+        self.assertTrue(self.bridge.from_max('scales1 runner_settings type generator auto_dump 0 snap 3 preset 2 '
+                                             'algorithm "my scales.js"'))
+        told = client.get("/api/settings", params={"name": "scales1"}).json()["runner_settings"]
+        self.assertEqual(told, {"type": "generator", "auto_dump": 0, "snap": 3, "preset": 2, "algorithm": "my scales.js"})
+        self.assertNotIn("runner_settings", client.get("/api/settings", params={"name": "notes1"}).json(),
+                         "a score instance has no runner")
+        self.bridge.from_max("scales1 remove")
+        self.assertNotIn("scales1", self.hub.runner_settings, "removed: forgotten")
 
     def test_serve_has_the_page_beside_the_tools(self):
         """bachmcp.server claude: the page, the hub's two ends and /mcp on one port."""

@@ -99,7 +99,7 @@ Filters, echoes, modulation, steering
 
 from __future__ import annotations
 
-from typing import Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -166,23 +166,42 @@ def _tail_fade(y: np.ndarray, sr: float, tail_ms: float) -> np.ndarray:
 
 # ── Time and pitch ───────────────────────────────────────────────────────── #
 
+RUBBER_BAND_MODELS = ("r2", "r3")   # settings.RUBBER_BAND_MODELS
+RUBBER_BAND = ["r2"]                # the instance's rubber_band_model (the worker sets it with each request)
+
+
+def set_rubber_band(model) -> None:
+    """The Rubber Band engine of every stretch and pitch shift from now on: r2 or r3 (anything else: r2)."""
+    model = str(model or "").lower()
+    RUBBER_BAND[0] = model if model in RUBBER_BAND_MODELS else "r2"
+
+
+def _rubber_band(x, sr: float, **options):
+    """pedalboard.time_stretch with the instance's engine (rubber_band_model). r2: Rubber Band's faster
+    engine with its long window (a 4096-sample FFT at 48 kHz, the FFT rule); r3: its finer engine
+    (measured 2026-12-08, 60 s of stereo: a fixed shift 0.7 s against 2.7 s, a 700-cent glide 1.6 s against 3.8 s)."""
+    import pedalboard
+    if RUBBER_BAND[0] == "r3":
+        return pedalboard.time_stretch(x, sr, high_quality=True, **options)
+    return pedalboard.time_stretch(x, sr, high_quality=False, use_long_fft_window=True, **options)
+
 def stretch(x, sr: float, factor: float, cents: float = 0.0, formants: bool = True) -> Samples:
     """`factor` times as long (Rubber Band, through pedalboard), the pitch moved by `cents`. Either may
     be a curve over x: a stretch that slows down, a pitch that bends."""
-    import pedalboard
     x = _f32(x)
     if ac.is_curve(factor) or ac.is_curve(cents):   # moving: per sample of x (Rubber Band reads it every 1024)
         if len(x) < 8:
             return x.copy()
         f = np.clip(ac.values(factor, len(x), sr, log=True), 0.02, 100.0)
-        semitones = ac.values(cents, len(x), sr) / 100.0
-        y = pedalboard.time_stretch(x.T, float(sr), stretch_factor=1.0 / f, pitch_shift_in_semitones=semitones,
+        semitones = _stepped(ac.values(cents, len(x), sr) / 100.0, sr)
+        f = np.exp(_stepped(np.log(f), sr, scale=1200.0 / np.log(2.0)))   # its steps as small as a cent of speed
+        y = _rubber_band(x.T, float(sr), stretch_factor=1.0 / f, pitch_shift_in_semitones=semitones,
                                     preserve_formants=bool(formants))
         return _length(_f32(y.T), max(1, int(round(float(np.sum(f))))))
     factor = float(np.clip(factor, 0.02, 100.0))
     if len(x) < 8 or (abs(factor - 1.0) < 1e-6 and abs(cents) < 1e-6):
         return x.copy()
-    y = pedalboard.time_stretch(x.T, float(sr), stretch_factor=1.0 / factor, pitch_shift_in_semitones=float(cents) / 100.0,
+    y = _rubber_band(x.T, float(sr), stretch_factor=1.0 / factor, pitch_shift_in_semitones=float(cents) / 100.0,
                                 preserve_formants=bool(formants))
     return _length(_f32(y.T), int(round(len(x) * factor)))
 
@@ -234,12 +253,53 @@ def varispeed(x, sr: float, cents: float) -> Samples:
 
 def glide(x, sr: float, start_cents: float, end_cents: float, formants: bool = True) -> Samples:
     """The pitch moving from start_cents to end_cents over the sound, its length kept."""
-    import pedalboard
     x = _f32(x)
     if len(x) < 8:
         return x.copy()
-    curve = np.linspace(float(start_cents), float(end_cents), len(x)) / 100.0
-    y = pedalboard.time_stretch(x.T, float(sr), pitch_shift_in_semitones=curve, preserve_formants=bool(formants))
+    curve = _stepped(np.linspace(float(start_cents), float(end_cents), len(x)) / 100.0, sr)
+    y = _rubber_band(x.T, float(sr), pitch_shift_in_semitones=curve, preserve_formants=bool(formants))
+    return _length(_f32(y.T), len(x))
+
+
+CURVE_STEP_CENTS = 1.0       # a pitch curve given to Rubber Band moves by at most this between its updates
+CURVE_FASTEST = 1024         # samples: Rubber Band reads a curve no more often than this
+CURVE_SLOWEST_MS = 500.0     # ... and here at least this often
+
+
+def _stepped(curve: np.ndarray, sr: float, scale: float = 100.0) -> np.ndarray:
+    """A curve per sample (semitones; scale 100: cents, a step of CURVE_STEP_CENTS) as steps Rubber Band
+    can follow without cost: held for as long as it moves less than a step (from CURVE_FASTEST samples to
+    CURVE_SLOWEST_MS), each step the curve's mean there. pedalboard renders a curve in chunks, one at each
+    change, and copies what it made at each one: per sample, a 120 s glide took 17.7 s, a constant shift
+    6.6 s (2026-12-08: the four Rubber Band passes of 24 strands of 120 s took 16 minutes); in steps 7 s."""
+    c = np.asarray(curve, dtype=np.float64).reshape(-1)
+    n = len(c)
+    if n < 2 * CURVE_FASTEST:
+        return c
+    slope = float(np.max(np.abs(np.diff(c[::CURVE_FASTEST])))) / CURVE_FASTEST * scale   # cents a sample, at most
+    longest = max(CURVE_FASTEST, int(sr * CURVE_SLOWEST_MS / 1000.0))
+    hop = longest if slope <= 0 else int(np.clip(CURVE_STEP_CENTS / slope, CURVE_FASTEST, longest))
+    hop = max(CURVE_FASTEST, hop // CURVE_FASTEST * CURVE_FASTEST)
+    blocks = -(-n // hop)
+    padded = np.concatenate([c, np.full(blocks * hop - n, c[-1])])
+    return np.repeat(padded.reshape(blocks, hop).mean(axis=1), hop)[:n]
+
+
+def _shift(x, sr: float, semitones, formants: bool = True) -> Samples:
+    """One Rubber Band pass, the length kept: semitones a number, or one per frame of x (several pitch,
+    tune and glide calls in a row on a Sound come here as their sum, audio_compose.Sound: one pass, not
+    one each; 2026-12-08: a tune then a glide of 60 s took 11.6 s, together 7.9 s)."""
+    x = _f32(x)
+    if len(x) < 8:
+        return x.copy()
+    if isinstance(semitones, np.ndarray):
+        semitones = np.asarray(semitones, dtype=np.float64).reshape(-1)
+        if semitones.size and float(np.ptp(semitones)) < 1e-9:   # a curve that does not move: the faster pass
+            semitones = float(semitones[0])
+    if not isinstance(semitones, np.ndarray) and abs(float(semitones)) < 1e-9:
+        return x.copy()
+    shift = _stepped(semitones, sr) if isinstance(semitones, np.ndarray) else float(semitones)
+    y = _rubber_band(x.T, float(sr), pitch_shift_in_semitones=shift, preserve_formants=bool(formants))
     return _length(_f32(y.T), len(x))
 
 
@@ -777,15 +837,49 @@ def swell(x, sr: float, millis: float, curve: float = 2.0) -> Samples:
 
 
 def loudness(x, sr: float) -> float:
-    """Integrated loudness in LUFS (BS.1770); the RMS level in dB for less than 400 ms."""
+    """Integrated loudness in LUFS (BS.1770); the RMS level in dB for less than 400 ms. Any number of
+    channels: up to five weighted as pyloudnorm weighs them (1.41 for the 4th and 5th), more each weighted 1
+    (BS.1770 for a channel that is no surround), summed before the gates."""
     x = _f32(x)
     if len(x) >= int(0.4 * sr) + 1:
-        import pyloudnorm
-        value = float(pyloudnorm.Meter(int(sr)).integrated_loudness(x.astype(np.float64)))
+        value = _loudness_many(x, sr)
         if np.isfinite(value):
             return value
     rms = float(np.sqrt(np.mean(x.astype(np.float64) ** 2))) if x.size else 0.0
     return ac.to_db(rms)
+
+
+_K_SOS: Dict[int, np.ndarray] = {}   # pyloudnorm's K-weighting as one filter, by rate
+
+
+def _loudness_many(x: np.ndarray, sr: float) -> float:
+    """BS.1770 integrated loudness: pyloudnorm's K-weighting and gates (400 ms blocks, 75% overlap, -70 LUFS
+    absolute, -10 LU relative), the channels' powers summed, weighted. The K-weighting's two filters in one
+    pass, the power summed without a squared copy (2026-12-08: 0.31 s -> 0.11 s for 60 s of 8 channels, the
+    same value; a run measures 20 to 30 times)."""
+    from scipy.signal import sosfilt, tf2sos
+    rate = int(sr)
+    if rate not in _K_SOS:
+        import pyloudnorm
+        meter = pyloudnorm.Meter(rate)
+        _K_SOS[rate] = np.concatenate([tf2sos(f.passband_gain * f.b, f.a) for f in meter._filters.values()])
+    x = ac.as_frames(x)
+    k = sosfilt(_K_SOS[rate], x, axis=0)   # the high shelf, then the high pass
+    weights = np.ones(k.shape[1])
+    if k.shape[1] <= 5:
+        weights[3:5] = 1.41   # pyloudnorm's surround channels
+    block, step = int(round(0.4 * sr)), int(round(0.1 * sr))
+    power = np.concatenate([[0.0], np.cumsum((k * k) @ weights)])
+    starts = np.arange(0, len(k) - block + 1, step)
+    z = (power[starts + block] - power[starts]) / block
+    with np.errstate(divide="ignore"):
+        blocks = -0.691 + 10.0 * np.log10(z)
+    kept = z[blocks >= -70.0]
+    if not len(kept):
+        return -np.inf
+    relative = -0.691 + 10.0 * np.log10(kept.mean()) - 10.0
+    kept = z[(blocks >= -70.0) & (blocks > relative)]
+    return float(-0.691 + 10.0 * np.log10(kept.mean())) if len(kept) else -np.inf
 
 
 def match_loudness(x, sr: float, target: Union[float, np.ndarray], limit_db: float = 30.0) -> Samples:
@@ -1188,9 +1282,19 @@ def dereverb(x, sr: float, amount: float = 1.0, rt_ms: Optional[float] = None, f
     return ac.istft(S * np.sqrt(gain)[None], sr, len(x), n_fft, hop)
 
 
+def _reverb_all_round(x, sr, size, wet, damping, tail_ms):
+    import audio_space as sp
+    tail = 500.0 + 5500.0 * float(size) if tail_ms is None else float(tail_ms)
+    return sp.room(x, sr, decay_ms=0.8 * tail, size=float(size), damping=float(damping), wet=wet,
+                   n=ac.as_frames(x).shape[1], tail_ms=tail)
+
+
+@ac.all_round(_reverb_all_round)
+@ac.by_pairs
 def reverb(x, sr: float, size: float = 0.6, wet: float = 0.3, damping: float = 0.5, tail_ms: Optional[float] = None) -> Samples:
     """A room around x (Freeverb: the plain one; room() has a character of its own); the result is
-    longer by the tail (tail_ms, by default from the size). wet may be a curve."""
+    longer by the tail (tail_ms, by default from the size). wet may be a curve. More than 2 channels: a
+    room all round (audio_space.room)."""
     import pedalboard
     x = ac.channels(_f32(x), 2)
     tail = 500.0 + 5500.0 * float(size) if tail_ms is None else float(tail_ms)
@@ -1239,6 +1343,13 @@ def _decorrelator(sr: float) -> np.ndarray:
     return _widen_cache[key]
 
 
+def _widen_all_round(x, sr, amount, low_hz):
+    import audio_space as sp
+    return sp.widen(x, sr, amount, low_hz)
+
+
+@ac.all_round(_widen_all_round)
+@ac.by_pairs
 def widen(x, sr: float, amount: float = 1.0, low_hz: float = 200.0) -> Samples:
     """Width made from the sound itself, for one channel or a sound the same on both sides (what
     width() cannot widen), or more width on stereo: a decorrelated copy of the middle (a filter that
@@ -1246,7 +1357,8 @@ def widen(x, sr: float, amount: float = 1.0, low_hz: float = 200.0) -> Samples:
     lows stay in the middle). Left = middle + side, right = middle - side, each as loud as before:
     summed to mono it is the sound as it was, only quieter (about 3 dB at amount 1), never coloured.
     amount 0: as it is (two channels); 0.5 wide; 1 as wide as two unrelated channels above low_hz.
-    amount may be a curve: the sound opening out. The result is stereo."""
+    amount may be a curve: the sound opening out. The result is stereo (more channels: each channel
+    made unlike the others, audio_space.widen, every channel kept)."""
     from scipy.signal import fftconvolve
     x = _f32(x)
     n = len(x)
@@ -1328,15 +1440,39 @@ def attacks(x, sr: float, fn, ms: float = 25.0) -> Samples:
     return keep_attacks(x, _f32(made), sr, ms)
 
 
-def pan(x, position: float, sr: float = 48000.0) -> Samples:
+def pan(x, position: float, sr: float = 48000.0, channels: int = 2) -> Samples:
     """Two channels: -1 left, 0 the middle, 1 right (equal power; a stereo sound is balanced).
-    position may be a curve: the sound moves (pass sr for one in ms)."""
+    position may be a curve: the sound moves (pass sr for one in ms).
+    channels more than 2: the sound (its channels summed) across them in order, -1 the first, 1 the
+    last, equal power between the two it falls between (the stereo pan's level at each end);
+    channels 1: the channels summed, position ignored."""
+    channels = int(channels)
+    if channels == 1:
+        return np.mean(ac.as_frames(_f32(x)), axis=1, keepdims=True).astype(np.float32)
+    if channels > 2:
+        return _pan_across(np.mean(ac.as_frames(_f32(x)), axis=1, keepdims=True), position, sr, channels)
     x = ac.channels(_f32(x), 2)
     if ac.is_curve(position):
         angle = (np.clip(_samplewise(position, len(x), sr), -1, 1) + 1) * np.pi / 4
         return (x * np.concatenate([np.cos(angle), np.sin(angle)], axis=1) * np.sqrt(2.0)).astype(np.float32)
     angle = (float(np.clip(position, -1, 1)) + 1) * np.pi / 4
     return (x * np.array([[np.cos(angle), np.sin(angle)]], dtype=np.float32) * np.sqrt(2.0)).astype(np.float32)
+
+
+def _pan_across(mono: np.ndarray, position, sr: float, channels: int) -> Samples:
+    """mono (frames, 1) across channels in order: -1 the first, 1 the last (pan's channels > 2)."""
+    n = len(mono)
+    if ac.is_curve(position):
+        where = (np.clip(_samplewise(position, n, sr)[:, 0], -1, 1) + 1) * 0.5 * (channels - 1)
+    else:
+        where = np.full(n, (float(np.clip(position, -1, 1)) + 1) * 0.5 * (channels - 1))
+    low = np.minimum(np.floor(where).astype(int), channels - 2)
+    part = (where - low) * np.pi / 2
+    gains = np.zeros((n, channels), dtype=np.float32)
+    rows = np.arange(n)
+    gains[rows, low] = np.cos(part)
+    gains[rows, low + 1] = np.sin(part)
+    return (mono * gains * np.sqrt(2.0)).astype(np.float32)
 
 
 # ── Filters, echoes, modulation, steering ────────────────────────────────── #
@@ -1688,7 +1824,7 @@ def spectral_gate(x, sr: float, threshold_db: float = 6.0, keep: str = "peaks", 
     and what lies between them (noise, breath, the room): keep "peaks" keeps the partials (a tone
     stripped of its air), "noise" what lies between (the breath without the note). What goes is
     lowered reduction_db. threshold_db may be a curve."""
-    from scipy.ndimage import median_filter, uniform_filter
+    from scipy.ndimage import uniform_filter
     if keep not in ("peaks", "noise"):
         raise ValueError(f"spectral_gate: keep {keep!r}, \"peaks\" or \"noise\"")
     x = _f32(x)
@@ -1699,12 +1835,71 @@ def spectral_gate(x, sr: float, threshold_db: float = 6.0, keep: str = "peaks", 
     frames = max(1, int(round(float(smooth_ms) / 1000.0 * sr / hop)))
     power = uniform_filter((np.abs(S) ** 2).mean(axis=0), size=(1, frames), mode="nearest")   # noise steadied, partials kept
     level = 10.0 * np.log10(np.maximum(power, 1e-24))                                          # (bins, frames)
-    around = median_filter(level, size=((31 * n_fft // 2048) | 1, 1), mode="nearest")   # ~730 Hz, as at 2048
+    around = _median_over_bins(level, (31 * n_fft // 2048) | 1)   # ~730 Hz, as at 2048
     threshold = _framewise(threshold_db, S.shape[2], sr, hop=hop)
     partial = (level - around) > (threshold[0] if isinstance(threshold, np.ndarray) else threshold)
     gain = np.where(partial if keep == "peaks" else ~partial, 1.0, 10.0 ** (float(reduction_db) / 20.0))
     gain = uniform_filter(gain, size=(3, frames), mode="nearest")
     return ac.istft(S * gain[None], sr, len(x), n_fft, hop)
+
+
+def _median_bins_loop(level, size, out):
+    """Each frame's running median over `size` bins (odd), the ends repeated (scipy's median_filter with
+    mode "nearest" along the bins): a sorted window, one value out and one in at each bin (numba)."""
+    bins, frames = level.shape
+    h = size // 2
+    for f in _prange_treat(frames):
+        win = np.empty(size, np.float64)
+        for j in range(size):
+            win[j] = level[min(max(j - h, 0), bins - 1), f]
+        win.sort()
+        out[0, f] = win[h]
+        for i in range(1, bins):
+            gone = level[min(max(i - 1 - h, 0), bins - 1), f]
+            came = level[min(max(i + h, 0), bins - 1), f]
+            if gone != came:
+                lo, hi = 0, size - 1   # the value that leaves
+                while lo < hi:
+                    mid = (lo + hi) // 2
+                    if win[mid] < gone:
+                        lo = mid + 1
+                    else:
+                        hi = mid
+                k = lo
+                if came > gone:   # the new value in its place, the others shifted
+                    while k + 1 < size and win[k + 1] < came:
+                        win[k] = win[k + 1]
+                        k += 1
+                else:
+                    while k > 0 and win[k - 1] > came:
+                        win[k] = win[k - 1]
+                        k -= 1
+                win[k] = came
+            out[i, f] = win[h]
+
+
+_prange_treat = range   # numba.prange when compiled
+_MEDIAN: Dict[str, Any] = {}
+
+
+def _median_over_bins(level: np.ndarray, size: int) -> np.ndarray:
+    """median_filter(level, size=(size, 1), mode="nearest"), exact, compiled and over frames at once
+    (2026-12-08: scipy's took 0.44 s for a 6 s sound, 4.4 s of a run's 47 s); scipy's without numba."""
+    if "fn" not in _MEDIAN:
+        try:
+            import numba
+            global _prange_treat
+            _prange_treat = numba.prange
+            _MEDIAN["fn"] = numba.njit(cache=True, nogil=True, parallel=True)(_median_bins_loop)
+        except Exception:  # noqa: BLE001 — no numba
+            _MEDIAN["fn"] = None
+    level = np.ascontiguousarray(level, dtype=np.float64)
+    if _MEDIAN["fn"] is None or level.ndim != 2 or size < 1 or size % 2 == 0:
+        from scipy.ndimage import median_filter
+        return median_filter(level, size=(size, 1), mode="nearest")
+    out = np.empty_like(level)
+    _MEDIAN["fn"](level, int(size), out)
+    return out
 
 
 def resonate(x, sr: float, hz=None, decay_ms: float = 1500.0, mix: float = 1.0, midicents=None, levels=None,
@@ -1823,6 +2018,16 @@ def _recorded_impulse(ir, sr: float, decay_ms: Optional[float], predelay_ms: flo
     return (r / np.sqrt(energy) if energy > 0 else r), mono
 
 
+def _room_all_round(x, sr, decay_ms, size, damping, predelay_ms, early, wet, tail_ms, rng, ir):
+    if ir is not None:   # a recorded space: a pair at a time
+        return None
+    import audio_space as sp
+    return sp.room(x, sr, decay_ms=ROOM_DECAY_MS if decay_ms is None else decay_ms, size=size, damping=damping,
+                   early=early, predelay_ms=predelay_ms, wet=wet, n=ac.as_frames(x).shape[1], tail_ms=tail_ms, rng=rng)
+
+
+@ac.all_round(_room_all_round)
+@ac.by_pairs
 def room(x, sr: float, decay_ms: Optional[float] = None, size: float = 0.5, damping: float = 0.5,
          predelay_ms: float = 12.0, early: float = 0.5, wet: float = 0.3, tail_ms: Optional[float] = None, rng=None,
          ir=None) -> Samples:
@@ -1837,7 +2042,8 @@ def room(x, sr: float, decay_ms: Optional[float] = None, size: float = 0.5, damp
     channel is made stereo (widen). The database holds many: find them, measure them with
     ac.reverberation_ms.
     wet 0..1 (a curve: the room comes and goes), dry 1 - wet, the room as loud as the dry sound. The
-    result is longer by the tail (tail_ms; by default the whole decay)."""
+    result is longer by the tail (tail_ms; by default the whole decay). More than 2 channels: a room all
+    round, its reflections from where the sound is (audio_space.room); a recorded one a pair at a time."""
     from scipy.signal import fftconvolve
     x = ac.channels(_f32(x), 2)
     n = len(x)
@@ -1861,10 +2067,30 @@ def room(x, sr: float, decay_ms: Optional[float] = None, size: float = 0.5, damp
     return _peak_safe(_length(x.astype(np.float64), total) * (1.0 - k) + rung * k)
 
 
+def _distance_all_round(x, sr, amount, decay_ms, rng):
+    import audio_space as sp
+    x = _f32(x)
+    n = len(x)
+    if not n:
+        return x.copy()
+    far = sp.room(x, sr, decay_ms=decay_ms, size=0.6, damping=0.4, predelay_ms=8.0, early=0.6, wet=1.0,
+                  n=x.shape[1], rng=rng).astype(np.float64)
+    total = len(far)
+    a = np.clip(ac.values(amount, total, sr, length=n), 0.0, 1.0)
+    a = a[:, 0] if a.ndim > 1 else a
+    share = (0.03 + 0.62 * a)[:, None]
+    y = _length(x.astype(np.float64), total) * (1.0 - share) + far * share
+    y = filter(y, sr, "lowpass", 18000.0 * (2200.0 / 18000.0) ** a, q=0.5)
+    return _peak_safe(y * (10.0 ** (-14.0 * a / 20.0))[:, None])
+
+
+@ac.all_round(_distance_all_round)
+@ac.by_pairs
 def distance(x, sr: float, amount: float = 0.5, decay_ms: float = 1400.0, rng=None) -> Samples:
     """How far away: 0 close and dry, 1 far behind the air: lower, its highs lost, its image narrower,
     more of it a room (room(), decay_ms) and less of it direct. amount may be a curve: the sound
-    comes near or goes away. The result is stereo, longer by the room's tail."""
+    comes near or goes away. The result is stereo (more channels: kept, the room all round,
+    audio_space.room), longer by the room's tail."""
     x = ac.channels(_f32(x), 2)
     n = len(x)
     if not n:

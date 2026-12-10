@@ -39,6 +39,9 @@ Messages, every type:
   load_algo <path>          the same; a failure is "error: impossible to load ..."
   try_load_algo <path>      the same, silent: a file that cannot be loaded is ignored
   reload                    read the file again
+  report_settings           the settings to the hub now, as "<name> runner_settings ..." to [r bachmcp.server.s]
+                            (sent by itself after every change once the instance has a name: the chat
+                            page's settings view shows them)
   get_specs                 the loaded algorithm's spec again, out of outlet 2, with the current values
                             (for a panel that was not listening at load); always answers on dumpout:
                             <name> specs 1 (sent) or <name> specs 0 (no algorithm loaded)
@@ -108,6 +111,7 @@ const TYPES = {
 
 const engine = createEngine({
   outlet: (...a) => outlet(...a), post: (...a) => post(...a), Dict, Task, File,
+  messnamed: (...a) => messnamed(...a),
 });
 
 try {
@@ -159,6 +163,7 @@ function load_algo(path) { engine.loadAlgo(path); }
 function try_load_algo(path) { engine.tryLoadAlgo(path); }
 function reload() { engine.reload(); }
 function get_specs() { engine.getSpecs(); }
+function report_settings() { engine.reportSettings(); }
 function bang() { engine.bang(); }
 function dump() { engine.bang(); }
 function run() { engine.runNow(); }

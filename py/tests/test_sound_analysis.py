@@ -306,7 +306,9 @@ class HubTests(unittest.TestCase):
         self.addCleanup(hub.close)
         hub.processes.models = {}
         hub.processes.prompt_analysis = lambda name: "SOURCE: described"
-        self.assertEqual(hub._with_sound("a", Target("a", "buffer", "/tmp"), "into the jungle"), "into the jungle\n\nSOURCE: described")
+        from bach_mcp.audio_processing.settings import BufferSettings
+        said = hub._with_sound("a", Target("a", "buffer", "/tmp"), "into the jungle")   # the placed_time_limit always said
+        self.assertEqual(said, "into the jungle\n\n" + BufferSettings().prompt_block() + "\n\nSOURCE: described")
         self.assertEqual(hub.processes._get("a").goal, "into the jungle")
         self.assertEqual(hub._with_sound("g", Target("g", "generator", "/tmp"), "a canon"), "a canon")
 

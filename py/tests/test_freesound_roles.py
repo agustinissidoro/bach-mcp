@@ -1,6 +1,6 @@
 """freesound 1: every material role searched on Freesound before a run (freesound.ensure_roles, Freesound
 and the CLAP faked, previews analysed by the shipped core), Freesound's share of a role's candidates
-(audio_corpus._with_freesound, audio_compose._gate), and what a layer is made of (layers.made_of)."""
+(no source minimum without a database_mix, audio_compose._gate), and what a layer is made of (layers.made_of)."""
 
 import json
 import os
@@ -162,15 +162,10 @@ class ShareTests(unittest.TestCase):
         self.mine = FakeCorpus("/x/mydatabase.db")
         self.free = FakeCorpus("/x/" + audio_corpus.FREESOUND_DB)
 
-    def test_freesound_has_at_least_its_share_and_keeps_its_rank(self):
-        merged = [FakeUnit(i, self.mine, 0.9 - i * 0.01) for i in range(8)] + \
-                 [FakeUnit(f"freesound:{i}", self.free, 0.5 - i * 0.01) for i in range(8)]
-        out = audio_corpus._with_freesound(merged, 8)
-        free = [u for u in out if u.corpus is self.free]
-        self.assertEqual(len(free), 4)                                        # half, however they compare
-        self.assertEqual(out[0].key, 0)                                       # the best still first
-        best_first = [FakeUnit("freesound:0", self.free, 0.95)] + merged[:8]
-        self.assertEqual(audio_corpus._with_freesound(best_first, 4)[0].key, "freesound:0")
+    def test_no_mix_no_freesound_minimum(self):
+        # his rule 2026-12-09: -1 -1 = the best ones; no source has a minimum (the 50% Freesound one is gone)
+        self.assertFalse(hasattr(audio_corpus, "_with_freesound"))
+        self.assertFalse(hasattr(audio_corpus, "FREESOUND_SHARE"))
 
     def test_a_roles_own_sound_stays_close_to_the_words(self):
         """_close: within CLOSE_TO_BEST of its database's best and at CLOSE_FLOOR or more (the pad at 0.30

@@ -271,6 +271,18 @@ def _touched(e: Dict[str, Any]) -> set:
     return got[2] if got else set()
 
 
+def run_width(e: Dict[str, Any], count: int) -> int:
+    """How many channels the plugin is run on at once for a sound of `count`: all of them when its scan found
+    it takes that many, else a pair (or one at a time for a plugin that takes only 1). A plugin the scan never
+    tried on more channels is run by pairs."""
+    takes = e.get("channels")
+    if count <= 2 or not takes:
+        return min(count, 2) if count <= 2 else 2
+    if count in takes:
+        return count
+    return 2 if 2 in takes else 1
+
+
 def _run(e: Dict[str, Any], x, sr: float, values: Dict[str, Any], tail_ms: Optional[float]) -> np.ndarray:
     from bach_mcp.audio_processing import plugin_profiles
     from bach_mcp.audio_processing.plugins import _set as set_value
@@ -298,12 +310,33 @@ def _run(e: Dict[str, Any], x, sr: float, values: Dict[str, Any], tail_ms: Optio
             info = (e.get("params") or {}).get(real, {})
             takes = info.get("values") or info.get("range")
             raise PluginError(f"{e['name']}.{k} = {v!r}: {exc}" + (f" (it takes {takes})" if takes else "")) from None
-    x = ac.channels(np.ascontiguousarray(ac.as_frames(x), dtype=np.float32), 2)
+    x = np.ascontiguousarray(ac.as_frames(x), dtype=np.float32)
+    count = x.shape[1]
     if tail_ms is None:
         tail_ms = MAX_TAIL_MS if e.get("job") in TAIL_JOBS else float(e.get("base", {}).get("tail_ms", 0.0)) + 50.0
     tail = float(np.clip(tail_ms, 0.0, MAX_TAIL_MS))
-    padded = np.concatenate([x, np.zeros((ac.ms(sr, tail), 2), np.float32)]) if tail > 0 else x
-    y = np.asarray(p(padded.T.copy(), float(sr)), np.float32).T
+    pad = ac.ms(sr, tail) if tail > 0 else 0
+
+    def through(block: np.ndarray) -> np.ndarray:   # channels through the plugin at once, its tail after them
+        if hasattr(p, "reset"):
+            p.reset()   # each block from silence: no tail of the block before
+        padded = np.concatenate([block, np.zeros((pad, block.shape[1]), np.float32)]) if pad else block
+        return np.asarray(p(padded.T.copy(), float(sr)), np.float32).reshape(-1, len(padded)).T
+
+    width = run_width(e, count)
+    if count <= 2:
+        y = through(ac.channels(x, 2))
+    elif width == count:   # the plugin takes them all at once (a limiter linked across every speaker)
+        y = through(x)
+    else:   # a stereo (or mono) plugin on more channels: a group at a time, every channel kept (2026-12-08: 8 came back 2)
+        parts = []
+        for c in range(0, count, width):
+            got = through(ac.channels(x[:, c:c + width], width))
+            parts.append(got[:, :min(width, count - c)] if c + width <= count else
+                         got.mean(axis=1, keepdims=True).repeat(count - c, axis=1))
+        y = np.zeros((max(len(q) for q in parts), count), np.float32)
+        for k, q in enumerate(parts):
+            y[:len(q), width * k:width * k + q.shape[1]] = q
     if not np.all(np.isfinite(y)):
         raise PluginError(f"{e['name']} gave samples that are not finite with these values")
     if tail > 0 and e.get("job") in TAIL_JOBS:   # a long tail: cut where it falls silent
@@ -546,12 +579,34 @@ SPACE = {"room": (0.25, 0.5, 10.0), "hall": (0.9, 0.5, 25.0), "plate": (0.4, 0.2
          "dark": (0.8, 0.85, 20.0), "broken": (0.7, 0.6, 30.0)}   # room size, damping, predelay
 
 
+def _space_all_round(x, sr, character, size, wet, ir):
+    """ap.space on more than 2 channels: a room all round (audio_space); the user's plugin for this
+    character (allow_vst) and a recorded space (ir) a pair at a time (None: by_pairs does it)."""
+    if ir is not None:
+        return None
+    if character != "room" and not _moving(wet) and _preferred_entry("space", character) is not None:
+        return None   # his call 2026-12-08: the user's plugin kept, a pair at a time
+    import audio_space as sp
+    import audio_treat as at
+    _check("space", character)
+    _library("space", character, "more than 2 channels: a room all round")
+    room_size, damping, predelay = SPACE[character]
+    s = float(np.clip(size, 0, 1))
+    y = sp.room(x, sr, decay_ms=400.0 + 3600.0 * s, size=room_size, damping=damping, predelay_ms=predelay,
+                wet=_unit(wet), n=ac.as_frames(x).shape[1])
+    return at.distort(y, sr, drive_db=8.0, kind="soft", mix=0.4) if character == "broken" else y
+
+
 @_takes_sounds
+@ac.all_round(_space_all_round)
+@ac.by_pairs
 def space(x, sr: float, character: str = "room", size: float = 0.5, wet: float = 0.25, ir=None) -> np.ndarray:
     """A space around x. size 0..1: short to long (the library: 0.4 s .. 4 s). wet 0..1: 0.15-0.3 under
     the sound, 1 the space alone (a layer of its own, quieter); a curve: the space comes and goes. ir: a
     recording of a real space (samples or a Sound, from the database or a reference) instead of a made
-    one. room, a moving wet and ir: the library's."""
+    one. room, a moving wet and ir: the library's. More than 2 channels: a room all round, its reflections
+    from where the sound is (the library's); the user's plugin for the character, or a recorded space, a
+    pair at a time."""
     import audio_treat as at
     _check("space", character)
     s = float(np.clip(size, 0, 1))
@@ -574,6 +629,7 @@ ECHO_TONE = {"tape": 5000.0, "dub": 2500.0, "clean": None}
 
 
 @_takes_sounds
+@ac.by_pairs
 def echo(x, sr: float, character: str = "tape", ms: float = 375.0, feedback: float = 0.4, wet: float = 0.3) -> np.ndarray:
     """Echoes every ms; feedback 0..1 how many (0.3 a few, 0.6 many, 0.9 near endless); wet 0..1. Each
     may be a curve (then the library's): a moving ms bends the pitch in the line (a tape, a flanger)."""
@@ -591,6 +647,7 @@ def echo(x, sr: float, character: str = "tape", ms: float = 375.0, feedback: flo
 
 
 @_takes_sounds
+@ac.by_pairs
 def modulate(x, sr: float, character: str = "chorus", rate_hz: Optional[float] = None, depth: float = 0.5,
              wet: float = 0.5) -> np.ndarray:
     """Movement: chorus, ensemble, flanger, phaser, ring (rate_hz = the carrier), tremolo. depth 0..1.

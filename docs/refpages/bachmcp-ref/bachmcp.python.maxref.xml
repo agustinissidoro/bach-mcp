@@ -14,7 +14,7 @@
 	</metadatalist>
 	<inletlist>
 		<inlet id="0" type="">
-			<digest>run, call, eof, stop, kill, folder, python</digest>
+			<digest>run, call, eof, stop, kill, open, folder, python</digest>
 		</inlet>
 	</inletlist>
 	<outletlist>
@@ -25,7 +25,7 @@
 			<digest>Log: stdout &lt;line&gt;, stderr &lt;line&gt;</digest>
 		</outlet>
 		<outlet id="2" type="">
-			<digest>Status: pid, done, error, failed</digest>
+			<digest>Status: run, pid, done, reload, error, failed</digest>
 		</outlet>
 	</outletlist>
 	<methodlist>
@@ -43,6 +43,16 @@
 			<arglist />
 			<digest>Close the call channel</digest>
 			<description>Closes the channel into the script once the calls already sent are written. <i>bachmcp_max.loop()</i> returns, so a script built around it ends and sends <m>done</m>.</description>
+		</method>
+		<method name="open">
+			<arglist><arg name="script" optional="1" type="symbol" /></arglist>
+			<digest>Open the script in a text editor</digest>
+			<description>Opens the script of the last <m>run</m>, or the <i>script</i> named (found like <m>run</m>'s: from <at>folder</at> when set, else absolute, <i>~/...</i> or from the patch's folder), in Max's text editor. The editor works on the file itself: Save writes it, and with <at>watch</at> on a running script restarts. Max's own preference for an external text editor is honoured, as for <o>js</o>. With <at>editor</at> set, the script opens in that app instead. Double-clicking the object does the same as <m>open</m>. <m>error</m> &lt;reason&gt; out of the right outlet when nothing has run yet and no script is named, or the file is not found.</description>
+		</method>
+		<method name="dblclick">
+			<arglist />
+			<digest>Open the script of the last run</digest>
+			<description>The same as <m>open</m> with no argument.</description>
 		</method>
 		<method name="stop">
 			<arglist />
@@ -63,6 +73,13 @@
 				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Python Interpreter" />
 			</attributelist>
 		</attribute>
+		<attribute name="editor" get="1" set="1" type="symbol" size="1">
+			<digest>The app <m>open</m> uses</digest>
+			<description>An app to open scripts in instead of Max's text editor, by name or path, for example <i>"Visual Studio Code"</i>, <i>BBEdit</i> or <i>"Sublime Text"</i> (in quotes when the name has spaces): <m>open</m> runs <i>open -a &lt;app&gt; &lt;script&gt;</i>. Max's own editor shows Python without syntax colours; such an app colours it, and its saves restart the script like any other (<at>watch</at>). No default: Max's editor. <m>editor</m> with no argument goes back to it.</description>
+			<attributelist>
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Open Scripts In (App)" />
+			</attributelist>
+		</attribute>
 		<attribute name="folder" get="1" set="1" type="symbol" size="1">
 			<digest>Working folder (required)</digest>
 			<description>The script's current directory, and where relative script paths start. No default: <m>run</m> refuses until it is set. A relative path starts from the patch's folder. <m>folder</m> with no argument unsets it.</description>
@@ -79,6 +96,15 @@
 				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
 			</attributelist>
 		</attribute>
+		<attribute name="watch" get="1" set="1" type="int" size="1">
+			<digest>Restart the script when its file changes</digest>
+			<description><m>1</m> (default): the file of the running script is checked twice a second. When it changes, saved from any editor, the object sends <m>reload</m> &lt;file&gt; out of the right outlet, stops the script as <m>stop</m> does, and runs it again with the same arguments, Python and folder once it has ended (<m>done</m>, then <m>run</m> and <m>pid</m>). A script that has already ended is not run again: the next <m>run</m> reads the new file anyway. <m>stop</m> or <m>kill</m> cancel a restart that is waiting. <m>0</m>: changes are not watched.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="1" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Restart the Script When Its File Changes" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
 	</attributelist>
 	<misc name="Output">
 		<entry name="Messages (left outlet)">
@@ -88,7 +114,7 @@
 			<description>Everything the script and its libraries print: <m>stdout</m> &lt;line&gt; and <m>stderr</m> &lt;line&gt;, a line each, as printed. Also in the Max console with <at>console</at> 1.</description>
 		</entry>
 		<entry name="Status (right outlet)">
-			<description><m>pid</m> &lt;n&gt; when the script starts; <m>done</m> &lt;exit code&gt; when it ends (negative: killed by that signal); <m>error</m> &lt;reason&gt; when it could not start or <m>call</m> found nothing running; <m>failed</m> &lt;function&gt; &lt;message&gt; when a call raised or named no function.</description>
+			<description><m>run</m> &lt;file&gt; then <m>pid</m> &lt;n&gt; when the script starts; <m>reload</m> &lt;file&gt; when its file changed and it is being restarted (<at>watch</at>); <m>done</m> &lt;exit code&gt; when it ends (negative: killed by that signal); <m>error</m> &lt;reason&gt; when it could not start or <m>call</m> found nothing running; <m>failed</m> &lt;function&gt; &lt;message&gt; when a call raised or named no function.</description>
 		</entry>
 	</misc>
 	<misc name="bachmcp_max">

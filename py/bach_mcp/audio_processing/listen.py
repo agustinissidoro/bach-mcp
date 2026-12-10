@@ -345,6 +345,21 @@ def _unit(v: np.ndarray) -> np.ndarray:
 VARIANTS = ("_fp16.onnx", "_quantized.onnx", ".int8.onnx", "_int8.onnx", "_uint8.onnx", "_q4.onnx", "_q4f16.onnx", "_bnb4.onnx")
 
 
+_shared: Dict[tuple, Any] = {}
+_shared_lock = __import__("threading").Lock()
+
+
+def shared(kind: str, path: str) -> Any:
+    """The model of this kind in this folder, loaded once for the whole process and handed to every user of it
+    (each database's search, Freesound's, the measures): one CLAP, not one per database (2026-12-08: the same
+    CLAP was loaded twice in every worker, 1.6 GB, and once more for the measures)."""
+    key = (kind, os.path.realpath(path))
+    with _shared_lock:
+        if key not in _shared:
+            _shared[key] = {"tagger": Tagger, "clap": Clap, "pitch": Pitch, "fx": Fx}[kind](path)
+        return _shared[key]
+
+
 def available(path: str) -> bool:
     """A whole model in the folder: a full-precision .onnx file at its top or in its onnx/
     (Hugging Face moves a file in only when complete)."""

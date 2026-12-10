@@ -21,6 +21,16 @@ from typing import Dict, Iterable, List, Optional, Sequence
 from .buffer_process_tools import COMPOSE_GONE, LIBRARY, REPLACED, REPLACED_ON_SOUND, SHORT
 
 MARKER = "<!-- library api -->"
+# the space's calls, only in the part of the skill for more than 2 channels (<!-- when speakers -->):
+# a stereo buffer's sheet has no scene, no az/el/distance on the canvas and no sp (2026-12-08)
+SPACE_MARKER = "<!-- library api space -->"
+SPACE_ARGS = ("az", "el", "distance", "spread", "width", "room")   # canvas.layer / canvas.place
+SPACE_FIELDS = ("az", "el", "distance", "spread")                    # an event's
+# the masks' calls, only in the part of the skill for an instance with masks (gated by presence, his call
+# 2026-12-10): with none, the sheet has no ac.mask and no events(edges=)
+MASK_MARKER = "<!-- library api masks -->"
+MASK_ARGS = ("edges",)                                                # canvas.events
+MASK_METHODS = ("follow",)                                            # an Events list's
 DEFAULT_CHARS = 16   # a default longer than this is shown as …
 # a corpus's methods the runner and the analysis use, never a recipe (left out of the sheet only: not refused)
 CORPUS_INTERNAL = ("analysis", "centred", "clap", "close", "kept_levels", "kind_shift", "labels", "music_score",
@@ -52,7 +62,17 @@ def _default(node: ast.AST) -> str:
     return text if len(text) <= DEFAULT_CHARS else "…"
 
 
-def signature(fn: ast.FunctionDef, drop: Sequence[str] = ("self",)) -> str:
+def _space_rooms() -> List[str]:
+    """The room words of audio_space (read from its source)."""
+    tree = _tree("audio_space")
+    for node in (tree.body if tree is not None else []):
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "ROOMS" for t in node.targets) \
+                and isinstance(node.value, ast.Dict):
+            return [k.value for k in node.value.keys if isinstance(k, ast.Constant)]
+    return []
+
+
+def signature(fn: ast.FunctionDef, drop: Sequence[str] = ("self",), hide: Sequence[str] = ()) -> str:
     """name(a, b=1, *, c=2, **kw): its arguments as the call takes them, `drop` left out."""
     a = fn.args
     positional = a.posonlyargs + a.args
@@ -64,9 +84,11 @@ def signature(fn: ast.FunctionDef, drop: Sequence[str] = ("self",)) -> str:
         out.append(p.arg if d is None else f"{p.arg}={_default(d)}")
     if a.vararg:
         out.append("*" + a.vararg.arg)
-    elif a.kwonlyargs:
+    elif [p for p in a.kwonlyargs if not p.arg.startswith("_") and p.arg not in hide]:
         out.append("*")
     for p, d in zip(a.kwonlyargs, a.kw_defaults):
+        if p.arg.startswith("_") or p.arg in hide:   # the library's own (canvas.place(_as_is=)): not the recipe's
+            continue
         out.append(p.arg if d is None else f"{p.arg}={_default(d)}")
     if a.kwarg:
         out.append("**" + a.kwarg.arg)
@@ -161,8 +183,13 @@ def _constant(module: str, name: str):
     return None
 
 
-def _lines(prefix: str, fns: Iterable[ast.FunctionDef], drop: Sequence[str] = ("self",)) -> List[str]:
-    return [f"  {prefix}{signature(f, drop)}" for f in sorted(fns, key=lambda f: f.name)]
+def _lines(prefix: str, fns: Iterable[ast.FunctionDef], drop: Sequence[str] = ("self",),
+           hide: Optional[Dict[str, Sequence[str]]] = None) -> List[str]:
+    return [f"  {prefix}{signature(f, drop, (hide or {}).get(f.name, ()))}" for f in sorted(fns, key=lambda f: f.name)]
+
+
+def _canvas_space_hidden() -> Dict[str, Sequence[str]]:
+    return {"layer": SPACE_ARGS, "place": SPACE_ARGS, "events": MASK_ARGS}
 
 
 def sheet() -> str:
@@ -188,16 +215,18 @@ def sheet() -> str:
     out.append("")
     out.append("**a canvas and its layers** (`cv = audio_compose.Canvas(...)`, `layer = cv.layer(\"name\")`: "
                "the same methods):")
-    out += _lines("layer.", _methods("audio_compose", "Canvas", leave=("all_layers", "stems", "manifest", "render")))
+    out += _lines("layer.", _methods("audio_compose", "Canvas", leave=("all_layers", "stems", "manifest", "render", "scene")),
+                  hide=_canvas_space_hidden())
     out.append("")
     out.append("**events** (`ev = layer.events(...)`: a list of dicts, `ev[i][\"field\"]`, `ev + other`):")
-    out += _lines("ev.", _methods("audio_events", "Events"))
+    out += _lines("ev.", _methods("audio_events", "Events", leave=MASK_METHODS))
     props = _properties("audio_events", "Events")
     if props:
         out.append(f"  ev.{', ev.'.join(props)} (no call)")
     fields = _constant("audio_events", "EVENT_FIELDS") or ()
     qualities = _constant("audio_events", "QUALITIES") or {}
     if fields:
+        fields = [f for f in fields if f not in SPACE_FIELDS]
         out.append(f"  an event's fields (`ev.set(\"<field>\", ...)`; not arguments of any call): {', '.join(fields)}; "
                    f"qualities 0..1 that pick the nearest sound: {', '.join(qualities)}")
     picks = _constant("audio_events", "PICKS")
@@ -241,15 +270,45 @@ def sheet() -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def space_sheet() -> str:
+    """The space's calls, for more than 2 channels: the canvas's scene and positions, an event's, and sp."""
+    out: List[str] = ["The space's exact calls (on top of the sheet's):"]
+    wanted = ("layer", "place", "scene")
+    out += _lines("canvas.", [f for f in _methods("audio_compose", "Canvas") if f.name in wanted])
+    out.append(f"  an event's fields for where it is: {', '.join(SPACE_FIELDS)}")
+    out.append("**sp** (`import audio_space as sp`): az degrees clockwise from the front, el degrees up, "
+               "distance m, spread degrees; each may be a curve. These on a sound alone (samples or a Sound):")
+    out.append("  sp.Room(kind='room', size_m=None, absorption=None, decay_ms=None, damping=None, early=1.0, "
+               "level_db=0.0)   kinds: " + ", ".join(_space_rooms()))
+    out += _lines("sp.", _functions("audio_space", leave=("gains", "reach_frames", "ring", "elevations", "heard_from",
+                                                          "layout", "decorrelate")))
+    return "\n".join(out).rstrip() + "\n"
+
+
+def mask_sheet() -> str:
+    """The masks' calls, for an instance with masks: ac.mask, what a lane (and a field, a choice, a score)
+    answers, and canvas.events with its edges."""
+    out: List[str] = ["The masks' exact calls (on top of the sheet's):",
+                      "  canvas.events(..., edges=None)   edges: a mask (its sharp rises), its edges(), or ms",
+                      "  ac.mask(name)   the user's mask of that name: a lane, field, choice or score"]
+    out += _lines("ev.", [f for f in _methods("audio_events", "Events") if f.name in MASK_METHODS])
+    out.append('  a role\'s keys: "follow": "<mask>", "along": {"<measure>": [<at mask 0>, <at mask 1>], ...}')
+    for cls, var in (("Lane", "lane"), ("Field", "field"), ("Choice", "choice"), ("Score", "score")):
+        out += _lines(f"{var}.", _methods("audio_mask", cls, leave=("describe", "head", "outline", "from_dict")))
+    return "\n".join(out).rstrip() + "\n"
+
+
 def expand(text: str) -> str:
-    """The text with the marker line replaced by the sheet (unchanged when it has none)."""
-    if MARKER not in text:
-        return text
-    try:
-        made = sheet()
-    except Exception as exc:   # never a skill lost for it: the model is told the sheet is missing
-        made = f"(The library's exact calls could not be listed: {exc}.)\n"
-    return text.replace(MARKER, made.rstrip("\n"))
+    """The text with the marker lines replaced by the sheet and the space's sheet (unchanged when it has none)."""
+    for marker, make in ((MARKER, sheet), (SPACE_MARKER, space_sheet), (MASK_MARKER, mask_sheet)):
+        if marker not in text:
+            continue
+        try:
+            made = make()
+        except Exception as exc:   # never a skill lost for it: the model is told the sheet is missing
+            made = f"(The library's exact calls could not be listed: {exc}.)\n"
+        text = text.replace(marker, made.rstrip("\n"))
+    return text
 
 
-__all__ = ["MARKER", "sheet", "expand", "signature"]
+__all__ = ["MARKER", "SPACE_MARKER", "sheet", "space_sheet", "expand", "signature"]

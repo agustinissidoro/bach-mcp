@@ -388,7 +388,7 @@ def text_vector(text: str):
         if not listen.available(folder):
             raise FreesoundError("Freesound's CLAP is not downloaded: python py/main.py download laion-clap-freesound "
                                  "(or the model download in Max)")
-        _clap = listen.Clap(folder)
+        _clap = listen.shared("clap", folder)
     return np.asarray(_clap.embed_text(text), dtype=np.float32)
 
 
@@ -574,6 +574,8 @@ def searches_freesound(role: dict) -> bool:
     """A role whose words can be searched on Freesound and that may draw from it."""
     if not isinstance(role, dict) or not str(role.get("text") or "").strip():
         return False
+    if role.get("units"):   # its units chosen already (from a look): nothing to search
+        return False
     origin = role.get("from")
     if not origin:
         return True
@@ -604,6 +606,228 @@ def _write_roles(store: Store, found: dict) -> None:
 LOCAL_MATCH = 0.52   # a sound of freesound.db this close to a role's words (cosine, Freesound's CLAP space) counts as found
 # measured 2026-12-06 on 30 role searches: the search's own finds had medians 0.46-0.61 (Freesound's top 3 ~0.06
 # closer than what freesound.db held): a sound at 0.52 or more is as good as most searches bring
+
+
+# ── A role's qualities before the download: Freesound's own descriptors, calibrated against ours ── #
+# A role's "where" and "rank" name our descriptors (the core's analysis in freesound.db). Before a preview is
+# fetched only Freesound's analysis is known; where one of Freesound's descriptors follows one of ours on the
+# sounds analysed both ways (rank correlation PROXY_RHO or more), it stands in for it: a search brings
+# PROXY_OVERFETCH times what it needs and keeps those whose proxies pass (bounds) and come first (rank).
+# Measured 2026-12-09 on 614 sounds: pitched ~ pitch_confidence 0.63 (>= 0.5 kept 98% of the pitched, half of
+# all), centroid_mean ~ spectral_centroid 0.78, log_attack ~ log_attack_time 0.79, lufs ~ loudness 0.97,
+# onset_count 0.60, roughness_mean ~ roughness 0.54; pitch ~ pitch 0.46 and pitch_std ~ pitch_var -0.09 too weak.
+PROXIES = {"pitched": "pitch_confidence", "periodicity_mean": "pitch_confidence", "centroid_mean": "spectral_centroid",
+           "rolloff_mean": "spectral_centroid", "log_attack": "log_attack_time", "attack_ms": "log_attack_time",
+           "lufs": "loudness", "onset_count": "onset_count", "roughness_mean": "roughness", "pitch": "pitch_mc"}
+PROXY_RHO = 0.5        # a proxy stands in only when it follows our descriptor at least this well (|Spearman|)
+PROXY_PAIRS = 40       # ... measured on at least so many sounds analysed both ways
+PROXY_KEEP = 0.95      # a bound's proxy keeps this share of the paired sounds that pass our bound
+PROXY_PASS = 15        # ... found among at least so many of them (fewer: no proxy for that bound)
+PROXY_OVERFETCH = 3    # a role with proxies asks Freesound for so many times what it needs (one request either way)
+_calibration: dict = {}
+
+
+def calibration(store: "Store") -> dict:
+    """{our descriptor: {"key": Freesound's, "rho": Spearman, "pairs": [(ours, theirs), ...]}} for the proxies
+    that hold (PROXY_RHO, PROXY_PAIRS), measured on the sounds of freesound.db (our analysis, file level) whose
+    Freesound analysis search.db keeps. Kept until freesound.db grows."""
+    import sqlite3
+    import numpy as np
+    if not os.path.isfile(store.analysis):
+        return {}
+    try:
+        db = sqlite3.connect(f"file:{store.analysis}?mode=ro", uri=True, timeout=10)
+        try:
+            cols = {r[1] for r in db.execute("PRAGMA table_info(units)")}
+            ours = [k for k in PROXIES if k in cols]
+            if not ours:
+                return {}
+            count = db.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+            mark = (store.analysis, count)
+            if _calibration.get("mark") == mark:
+                return _calibration["found"]
+            rows = db.execute("SELECT f.path, " + ", ".join("u." + k for k in ours) +
+                              " FROM units u JOIN files f ON f.id = u.file WHERE u.level = 'file'").fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return {}
+    theirs: dict = {}
+    for i, a, path in store.db.execute("SELECT id, analysis, preview_path FROM sounds WHERE preview_path != ''"):
+        try:
+            theirs[os.path.basename(path)] = json.loads(a or "{}")
+        except ValueError:
+            continue
+    from scipy.stats import spearmanr
+    found: dict = {}
+    for j, k in enumerate(ours):
+        fk = PROXIES[k]
+        pairs = []
+        for r in rows:
+            t = theirs.get(os.path.basename(r[0])) or {}
+            v, w = r[1 + j], t.get(fk)
+            if isinstance(v, (int, float)) and isinstance(w, (int, float)) and not isinstance(w, bool):
+                pairs.append((float(v), float(w)))
+        if len(pairs) < PROXY_PAIRS:
+            continue
+        m = np.asarray(pairs)
+        rho = float(spearmanr(m[:, 0], m[:, 1])[0])
+        if np.isfinite(rho) and abs(rho) >= PROXY_RHO:
+            found[k] = {"key": fk, "rho": round(rho, 3), "pairs": m}
+    _calibration.update(mark=mark, found=found)
+    return found
+
+
+def _bound(where_value):
+    """(low, high) of a where condition ([min, max] or {"min", "max"}; None: open), None when not a range."""
+    if isinstance(where_value, dict):
+        low, high = where_value.get("min"), where_value.get("max")
+    elif isinstance(where_value, (list, tuple)) and len(where_value) == 2 and \
+            all(v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)) for v in where_value):
+        low, high = where_value
+    else:
+        return None
+    return (None if low is None else float(low), None if high is None else float(high))
+
+
+def proxy_bounds(role: dict, cal: dict) -> list:
+    """[(Freesound key, low, high)] standing in for the role's where bounds on our descriptors: on the paired
+    sounds that pass our bound, the span that keeps PROXY_KEEP of them (one side when our bound has one)."""
+    import numpy as np
+    out = []
+    for k, said in ((role.get("where") or {}) if isinstance(role.get("where"), dict) else {}).items():
+        c, b = cal.get(k), _bound(said)
+        if c is None or b is None:
+            continue
+        m = c["pairs"]
+        if b[0] is not None and b[0] <= float(m[:, 0].min()):   # a bound at the edge of what is found: open
+            b = (None, b[1])
+        if b[1] is not None and b[1] >= float(m[:, 0].max()):
+            b = (b[0], None)
+        if b == (None, None):
+            continue
+        ok = np.ones(len(m), dtype=bool)
+        if b[0] is not None:
+            ok &= m[:, 0] >= b[0]
+        if b[1] is not None:
+            ok &= m[:, 0] <= b[1]
+        if ok.sum() < PROXY_PASS:
+            continue
+        w = m[ok, 1]
+        up = c["rho"] > 0   # our low bound is their low bound when they rise together
+        lows, highs = (b[0] is not None, b[1] is not None) if up else (b[1] is not None, b[0] is not None)
+        tail = 1.0 - PROXY_KEEP if not (lows and highs) else (1.0 - PROXY_KEEP) / 2.0
+        low = float(np.quantile(w, tail)) if lows else None
+        high = float(np.quantile(w, 1.0 - tail)) if highs else None
+        out.append((c["key"], low, high))
+    return out
+
+
+def proxy_rank(role: dict, cal: dict) -> dict:
+    """The role's rank in Freesound's descriptors ({key: weight}, the sign turned where they fall as ours rise;
+    "match": the search's own order); {} when no rank key has a proxy. A "near" is left to after the analysis."""
+    rank = role.get("rank") if isinstance(role.get("rank"), dict) else {}
+    out: dict = {}
+    for k, w in rank.items():
+        if k == "match" and isinstance(w, (int, float)):
+            out["match"] = float(w)
+        elif k in cal and isinstance(w, (int, float)) and not isinstance(w, bool):
+            fk = cal[k]["key"]
+            out[fk] = out.get(fk, 0.0) + float(w) * (1.0 if cal[k]["rho"] > 0 else -1.0)
+    return out if any(k != "match" for k in out) else {}
+
+
+def prefer(store: "Store", ids: list, bounds: list, rank: dict) -> list:
+    """The ids (best match first) whose Freesound descriptors pass the proxy bounds (a sound without the
+    descriptor passes), ordered by the proxy rank ("match": their place in ids)."""
+    sys_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "library")
+    import sys
+    if sys_path not in sys.path:
+        sys.path.insert(0, sys_path)
+    import audio_corpus
+    kept, analysis = [], {}
+    for i in ids:
+        r = store.row(i)
+        a = json.loads(r["analysis"] or "{}") if r is not None else {}
+        ok = True
+        for key, low, high in bounds:
+            v = a.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                ok &= (low is None or v >= low) and (high is None or v <= high)
+        if ok:
+            kept.append(i)
+            analysis[i] = a
+    if not rank or len(kept) < 2:
+        return kept
+    place = {i: -n for n, i in enumerate(kept)}
+
+    def value(i, key):
+        if key == "match":
+            return place[i]
+        v = analysis[i].get(key)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    scores = audio_corpus.rank_scores(kept, rank, value)
+    return [kept[n] for n in sorted(range(len(kept)), key=lambda n: -scores[n])]
+
+
+def local_qualities(store: "Store", ids: list, role: dict) -> list:
+    """The ids of freesound.db sounds (already analysed by our core) whose analysis passes the role's where,
+    ordered by its rank when it has one; ids not found there are kept, after."""
+    where = role.get("where") if isinstance(role.get("where"), dict) else {}
+    rank = role.get("rank") if isinstance(role.get("rank"), dict) else {}
+    bounded = [k for k, v in where.items() if k != "duration_ms" and _bound(v) is not None]
+    keys = list(dict.fromkeys(bounded + [k for k in rank if k != "match"]))
+    if not ids or not keys or not os.path.isfile(store.analysis):
+        return list(ids)
+    import sqlite3
+    try:
+        db = sqlite3.connect(f"file:{store.analysis}?mode=ro", uri=True, timeout=10)
+        try:
+            cols = {r[1] for r in db.execute("PRAGMA table_info(units)")}
+            keys = [k for k in dict.fromkeys(keys) if k in cols]
+            if not keys:
+                return list(ids)
+            rows = db.execute("SELECT f.path, " + ", ".join("u." + k for k in keys) +
+                              " FROM units u JOIN files f ON f.id = u.file WHERE u.level = 'file'").fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return list(ids)
+    values = {}
+    for r in rows:
+        stem = os.path.splitext(os.path.basename(r[0]))[0]
+        if stem.isdigit():
+            values[int(stem)] = dict(zip(keys, r[1:]))
+    known = [i for i in ids if i in values]
+    unknown = [i for i in ids if i not in values]
+    passed = []
+    for i in known:
+        ok = True
+        for k in keys:
+            b = _bound(where.get(k)) if k in where else None
+            v = values[i].get(k)
+            if b is not None:
+                ok &= v is not None and (b[0] is None or v >= b[0]) and (b[1] is None or v <= b[1])
+        if ok:
+            passed.append(i)
+    if rank and len(passed) > 1:
+        sys_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "library")
+        import sys
+        if sys_path not in sys.path:
+            sys.path.insert(0, sys_path)
+        import audio_corpus
+        place = {i: -n for n, i in enumerate(passed)}
+        scores = audio_corpus.rank_scores(passed, rank, lambda i, k: place[i] if k == "match" else values[i].get(k))
+        passed = [passed[n] for n in sorted(range(len(passed)), key=lambda n: -scores[n])]
+    return passed + unknown
+
+
+def qualities_mark(role: dict) -> str:
+    """What of the role's where and rank changes a search (roles.json: another rank or bound is searched again)."""
+    where = role.get("where") if isinstance(role.get("where"), dict) else {}
+    said = {k: v for k, v in where.items() if k != "duration_ms"}
+    rank = role.get("rank") if isinstance(role.get("rank"), dict) else {}
+    return json.dumps({"where": said, "rank": rank}, sort_keys=True) if (said or rank) else ""
 
 
 def _search_key(text: str, flt: str, avoid: list, licenses) -> list:
@@ -701,7 +925,8 @@ def ensure_roles(playground: str, roles: dict, candidates: int = 15, negative: s
                 text = str(role["text"]).strip()
                 avoid = [t for t in (role.get("not"), negative) if t]
                 flt = role_filter(role)
-                base = _search_key(text, flt, avoid, licenses)
+                mark = qualities_mark(role)
+                base = _search_key(text, flt + (" | " + mark if mark else ""), avoid, licenses)
                 plan[name] = (text, flt, avoid, base, _known_search(known, base))
             texts = {name: p[0] for name, p in plan.items() if p[4] is None}
             vectors: dict = {}
@@ -733,6 +958,7 @@ def ensure_roles(playground: str, roles: dict, candidates: int = 15, negative: s
                     continue
                 try:
                     good = [i for c, i in local_matches(store, vector_of(name), flt, avoid, licenses) if c >= LOCAL_MATCH]
+                    good = local_qualities(store, good, roles[name])   # by our analysis: its where and rank
                 except Exception as exc:  # noqa: BLE001
                     fail(name, exc)
                     continue
@@ -765,9 +991,24 @@ def ensure_roles(playground: str, roles: dict, candidates: int = 15, negative: s
                         _count_requests(fs, requests)
                     if new:   # asked for as many more as it holds, so that its own ones can be skipped (one request either way)
                         have = set(local.get(name) or [])
-                        found = find(fs, store, text=text, filter=flt, page_size=shares[name] + len(have),
+                        cal = calibration(store)
+                        bounds, prank = proxy_bounds(roles[name], cal), proxy_rank(roles[name], cal)
+                        asked = shares[name] + len(have)
+                        found = find(fs, store, text=text, filter=flt,
+                                     page_size=min(150, asked * PROXY_OVERFETCH) if (bounds or prank) else asked,
                                      licenses=licenses, negative=avoid, vector=vector_of(name))
-                        fresh = [int(r["id"]) for r in found["results"] if int(r["id"]) not in have][:shares[name]]
+                        fresh = [int(r["id"]) for r in found["results"] if int(r["id"]) not in have]
+                        if bounds or prank:   # Freesound's own descriptors standing in for the role's qualities
+                            kept = prefer(store, fresh, bounds, prank)
+                            if say is not None:
+                                said = ", ".join(f"{k} {'' if lo is None else f'>= {lo:.3g}'}"
+                                                 f"{' ' if lo is not None and hi is not None else ''}"
+                                                 f"{'' if hi is None else f'<= {hi:.3g}'}" for k, lo, hi in bounds)
+                                say(f"freesound: {name}: {len(kept)} of {len(fresh)} found pass the role's qualities "
+                                    f"by Freesound's analysis" + (f" ({said})" if said else "")
+                                    + (", ranked by " + ", ".join(k for k in prank if k != "match") if prank else ""))
+                            fresh = kept
+                        fresh = fresh[:shares[name]]
                         ids = list(local.get(name) or []) + fresh
                         gone = [i for i in fresh if not _has_preview(store, i)]
                         key = json.dumps(base + [shares[name]])

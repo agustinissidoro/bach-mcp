@@ -1484,7 +1484,7 @@ def _model(kind: str, name: str, warn: List[str]):
         warn.append(f"{kind} {name} not loaded (not downloaded): download it with  python py/main.py download {name}")
     else:
         try:
-            model = {"tagger": listen.Tagger, "clap": listen.Clap, "pitch": listen.Pitch}[kind](folder)
+            model = listen.shared(kind, folder)
             if kind == "tagger":
                 csv = next((os.path.join(folder, n) for n in ("class_labels_indices.csv", "labels.csv")
                             if os.path.isfile(os.path.join(folder, n))), None) or listen._first(folder, ".csv")

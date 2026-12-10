@@ -68,8 +68,12 @@ def _draw(r: tuple, rng) -> float:
     return r[0] if r[0] == r[1] else float(rng.uniform(r[0], r[1]))
 
 
-def _at(amount, t_ms: np.ndarray, span_ms: float, log: bool = False) -> np.ndarray:
-    """A number or a curve (positions 0..1 over the span, or ms) read at the times t_ms from the span's start."""
+def _at(amount, t_ms: np.ndarray, span_ms: float, log: bool = False, start_ms: float = 0.0) -> np.ndarray:
+    """A number or a curve (positions 0..1 over the span, or ms) read at the times t_ms from the span's start.
+    A mask's lane (audio_mask: absolute) is read at the events' own times, from the result's start (start_ms:
+    where the span starts in it)."""
+    if getattr(amount, "absolute", False):
+        return np.asarray(amount.at(float(start_ms) + np.asarray(t_ms, dtype=np.float64)), dtype=np.float64)
     m = int(np.ceil(span_ms)) + 1
     grid = ac.values(amount, m, CONTROL, log=log)
     return np.interp(np.clip(t_ms, 0, m - 1), np.arange(m), grid)
@@ -190,6 +194,40 @@ def _carrying_ms(y: np.ndarray, sr: float) -> float:
 
 # ── Time: the event list ───────────────────────────────────────────────── #
 
+FOLLOW_NEAREST = 3   # Events.follow: the shape chooses among so many sounds closest to the mask's level
+
+
+def _measure(item, key: str, default):
+    try:
+        x = item.get(key) if hasattr(item, "get") and hasattr(item, "corpus") else None
+    except Exception:  # noqa: BLE001 - a measure its database lacks
+        x = None
+    return default if x is None or isinstance(x, (str, bytes, bool)) else float(x)
+
+
+def _length(item) -> float:
+    ms = getattr(item, "duration_ms", None)
+    if ms is None and hasattr(item, "samples") and hasattr(item, "sr"):
+        ms = len(item.samples) * 1000.0 / float(item.sr)
+    return float(ms or 0.0)
+
+
+def _pool_levels(items: Sequence[Any]) -> List[float]:
+    """The mask level each sound of a pool stands for: its own (mask_level, a following role's), else its
+    loudness's place in the pool (lufs), else its place in the list."""
+    own = [getattr(u, "mask_level", None) for u in items]
+    if all(x is not None for x in own):
+        return [float(x) for x in own]
+    loud = [_measure(u, "lufs", None) for u in items]
+    known = [x for x in loud if x is not None]
+    n = len(items)
+    if len(known) >= 2 and max(known) > min(known):
+        lo, hi = min(known), max(known)
+        return [float(own[i]) if own[i] is not None else
+                (loud[i] - lo) / (hi - lo) if loud[i] is not None else 0.5 for i in range(n)]
+    return [float(own[i]) if own[i] is not None else (i / (n - 1) if n > 1 else 0.5) for i in range(n)]
+
+
 class Events(list):
     """The event list: what time, density and form decide, before any sound. Each event a dict:
     "at_ms" (from the canvas's start) and any fields the other modules read: "position" 0..1 (where
@@ -239,7 +277,7 @@ class Events(list):
         elif callable(value) and not isinstance(value, ac.Curve):
             vals = [value(e, k) for k, e in zip(which, items)]
         elif ac.is_curve(value):
-            vals = list(_at(value, self._local()[which], self.span_ms))
+            vals = list(_at(value, self._local()[which], self.span_ms, start_ms=self.start_ms))
         elif isinstance(value, (list, tuple)) and len(value) == 2 and all(isinstance(v, (int, float)) for v in value) \
                 and len(items) != 2:
             lo, hi = sorted(float(v) for v in value)
@@ -254,12 +292,53 @@ class Events(list):
             e[field] = float(v) if isinstance(v, (int, float, np.floating, np.integer)) and not isinstance(v, bool) else v
         return self
 
+    def follow(self, pool, mask, rng=None) -> "Events":
+        """Each event the sound of the pool that fits the mask where it is (its "sound": the pool's index, as
+        voice(pool) reads it; "mask_level" the mask there). By level: a sound of a role that follows a mask
+        carries the level it stands for (mask_level), others are spread by loudness within the pool. Among the
+        FOLLOW_NEAREST closest, the drawing's shape there decides: at an entrance (an "edge" event, or an
+        enter) the sharpest attack, in a held stretch of a second or more the longest sound, in a rise or a
+        fall the softest attack; elsewhere one of the two closest, by chance."""
+        import audio_mask
+        rng = ac.chances(rng)
+        items = list(pool.values())[0] if isinstance(pool, dict) and len(pool) == 1 else pool
+        items = list(items) if isinstance(items, (list, tuple)) else [items]
+        if not items or not len(self):
+            return self
+        if isinstance(mask, audio_mask.Field):
+            mask = mask.amount()
+        levels = _pool_levels(items)
+        times = np.array([e["at_ms"] for e in self], dtype=np.float64)
+        here = mask.at(times)
+        parts = mask.shape()
+
+        def kind_at(t: float, e: Dict[str, Any]) -> str:
+            if "edge" in e or any(q["kind"] == "enter" and abs(q["from_ms"] - t) <= 60.0 for q in parts):
+                return "enter"
+            for q in parts:
+                if q["from_ms"] <= t <= q["to_ms"] and q["kind"] not in ("enter", "cut"):
+                    return "hold" if q["kind"] == "hold" and q["to_ms"] - q["from_ms"] >= 1000.0 else q["kind"]
+            return ""
+        for e, t, v in zip(self, times, here):
+            near = sorted(range(len(items)), key=lambda i: abs(levels[i] - float(v)))[:FOLLOW_NEAREST]
+            kind = kind_at(float(t), e)
+            if kind == "enter":
+                pick = min(near, key=lambda i: _measure(items[i], "attack_ms", 1e9))
+            elif kind == "hold":
+                pick = max(near, key=lambda i: _measure(items[i], "sustain_ms", None) or _length(items[i]))
+            elif kind in ("rise", "fall"):
+                pick = max(near, key=lambda i: _measure(items[i], "attack_ms", -1.0))
+            else:
+                pick = near[int(rng.integers(0, min(2, len(near))))]
+            e["sound"], e["mask_level"] = int(pick), round(float(v), 3)
+        return self
+
     def thin(self, keep, rng=None) -> "Events":
         """Only some of them: keep is the chance each stays (a number, or a curve over the span: a
         stream that dies away by thinning, as rain stops, instead of fading). Form, not texture: what
         is thinned out gets quieter (steady evens out the density, not the thinning)."""
         rng = ac.chances(rng)
-        k = _at(keep, self._local(), self.span_ms) if ac.is_curve(keep) else np.full(len(self), float(keep))
+        k = _at(keep, self._local(), self.span_ms, start_ms=self.start_ms) if ac.is_curve(keep) else np.full(len(self), float(keep))
         draw = rng.uniform(0, 1, len(self))
         return self._like([e for e, p, d in zip(self, k, draw) if d < p])
 
@@ -288,7 +367,8 @@ class Events(list):
         if not which:
             return self
         local = self._local()[which]
-        w = np.stack([np.clip(_at(weights[n], local, self.span_ms), 0.0, None) for n in names], axis=1)
+        w = np.stack([np.clip(_at(weights[n], local, self.span_ms, start_ms=self.start_ms), 0.0, None) for n in names],
+                     axis=1)
         total = w.sum(axis=1)
         draw = rng.uniform(0, 1, len(which))
         for k, row, t, d in zip(which, w, total, draw):
@@ -331,19 +411,47 @@ class Events(list):
         return Events([c for c in kids if c["at_ms"] < end], self.span_ms, self.start_ms)
 
 
+EDGE_CLEAR_MS = 40.0   # an event at an edge: the chance ones this close to it go (one attack, not two)
+
+
+def edge_times(edges) -> List[tuple]:
+    """[(ms, jump)] of the entrances asked for: a mask's lane (its rising edges), its edges() (the rising
+    ones), or times in ms (jump 1)."""
+    if edges is None:
+        return []
+    if hasattr(edges, "edges") and callable(edges.edges):
+        edges = edges.edges()
+    out = []
+    for e in edges:
+        if isinstance(e, dict):
+            if e.get("rise", True):
+                out.append((float(e["at_ms"]), round(float(e.get("to", 1.0)) - float(e.get("from", 0.0)), 3)))
+        else:
+            out.append((float(e), 1.0))
+    return sorted(out)
+
+
 def make_events(span_ms: float, start_ms: float = 0.0, density=4.0, regularity: float = 0.0, bursts=1,
-                burst_ms=(60.0, 150.0), times=None, rng=None) -> Events:
+                burst_ms=(60.0, 150.0), times=None, rng=None, edges=None) -> Events:
     """The events of a span: from onsets() (density, regularity, bursts), or at given times (ms from
-    the canvas's start, or another list's events)."""
+    the canvas's start, or another list's events). edges (edge_times: a mask's lane, its edges(), or ms):
+    an event exactly at each entrance, "edge" its jump (0..1), the chance events next to it gone."""
     rng = ac.chances(rng)
     if times is not None:
         got = sorted(float(e["at_ms"]) if isinstance(e, dict) else float(e) for e in times)
         items = [{"at_ms": round(t, 2)} for t in got if start_ms <= t < start_ms + span_ms]
     else:
-        made = onsets(span_ms, density, regularity, bursts, burst_ms, rng)
-        born = _at(density, np.array([m[0] for m in made]), span_ms) if made else []
+        # a mask's lane is in ms from the result's start: onsets reads it from this span's start
+        here = density.window(start_ms) if getattr(density, "absolute", False) else density
+        made = onsets(span_ms, here, regularity, bursts, burst_ms, rng)
+        born = _at(density, np.array([m[0] for m in made]), span_ms, start_ms=start_ms) if made else []
         items = [{"at_ms": round(start_ms + t, 2), "density": round(float(d), 3), **({"burst": i} if i else {})}
                  for (t, i), d in zip(made, born)]
+    marks = [(t, j) for t, j in edge_times(edges) if start_ms <= t < start_ms + span_ms]
+    if marks:
+        items = [e for e in items if all(abs(e["at_ms"] - t) >= EDGE_CLEAR_MS for t, _ in marks)]
+        items += [{"at_ms": round(t, 2), "edge": j} for t, j in marks]
+        items.sort(key=lambda e: e["at_ms"])
     return Events(items, span_ms, start_ms)
 
 
@@ -371,13 +479,27 @@ def make_events(span_ms: float, start_ms: float = 0.0, density=4.0, regularity: 
 # it is kept within VOICE_MEMORY_MB (least recently used out first): thousands of files are fine.
 
 
+VOICES_MEMORY_MB = 384.0   # every voice's kept arrays together, in one worker: past it, the largest voice gives up its
+                           # oldest (2026-12-08: 1 GB for each voice, several voices in a recipe, every worker)
+
+
 class _Kept:
-    """Arrays by key, at most so many bytes, the least recently used given up first."""
+    """Arrays by key, at most so many bytes, the least recently used given up first; and every _Kept together
+    within VOICES_MEMORY_MB."""
+    _every: "weakref.WeakSet" = None   # type: ignore[assignment]
 
     def __init__(self, mb: float) -> None:
+        import weakref
         from collections import OrderedDict
         self.items: "OrderedDict[Any, np.ndarray]" = OrderedDict()
-        self.budget, self.bytes = int(mb * 2 ** 20), 0
+        self.budget, self.bytes = int(min(float(mb), VOICES_MEMORY_MB) * 2 ** 20), 0
+        if _Kept._every is None:
+            _Kept._every = weakref.WeakSet()
+        _Kept._every.add(self)
+
+    @classmethod
+    def _total(cls) -> int:
+        return sum(k.bytes for k in cls._every) if cls._every is not None else 0
 
     def get(self, key, default=None):
         got = self.items.get(key)
@@ -398,6 +520,12 @@ class _Kept:
         while self.bytes > self.budget and len(self.items) > 1:
             _, gone = self.items.popitem(last=False)
             self.bytes -= gone.nbytes
+        while _Kept._total() > VOICES_MEMORY_MB * 2 ** 20:   # all voices together: the largest gives way
+            largest = max(_Kept._every, key=lambda k: k.bytes)
+            if len(largest.items) <= 1:
+                break
+            _, gone = largest.items.popitem(last=False)
+            largest.bytes -= gone.nbytes
 
     def __len__(self) -> int:
         return len(self.items)
@@ -427,23 +555,24 @@ class _Pool:
 # The fields an event may carry, besides the QUALITIES below: what Voice and play read of it (the
 # skill's sheet of the library lists them from here: a field added to what they read goes here too).
 EVENT_FIELDS = ("at_ms", "sound", "position", "with", "blend", "variant", "cents", "tone", "decay_ms", "length_ms",
-                "reverse", "gain_db", "pan", "depth", "send", "fx")
+                "reverse", "gain_db", "pan", "az", "el", "distance", "spread", "depth", "send", "fx")
 BLEND_STEPS = 8   # a morph's amount: one of so many steps between the two
 # An event's qualities: a value 0..1 is a place among the candidates (its source, or the whole pool),
 # by rank: bright 0.9 is brighter than nine in ten of them, whatever the pool. Each quality is a
 # descriptor of the database (a unit is not read to know it), or measured on a Sound's samples.
 QUALITIES = {
     "bright": ("centroid_mean", 1.0),     # the spectral centroid
-    "noisy": ("flatness_mean", 1.0),      # spectral flatness: noise, not tone
+    "noisy": ("periodicity_mean", -1.0),  # the less periodic, the noisier (the database's flatness tells nothing)
     "rough": ("roughness_mean", 1.0),
     "sharp": ("attack_ms", -1.0),         # the shorter the attack, the sharper
-    "tonal": ("harmonic_share", 1.0),     # how much of it is harmonic
+    "tonal": ("pitched", 1.0),            # how much of its sounding time has a pitch
     "long": ("duration_ms", 1.0),
     "loud": ("lufs", 1.0),
     "wide": ("width", 1.0),
     "busy": ("onset_density", 1.0),       # attacks a second inside it
     "high": ("pitch", 1.0),               # its pitch (unpitched sounds: the middle)
 }
+PERIODIC = 0.5   # measure(): a frame this periodic or more is pitched
 NEAREST = 8   # an event asking for qualities gets one of the nearest tenth of the candidates, 2 to so
               # many of them (not the same twice in a row)
 VARY_CENTS, VARY_TILT_DB, VARY_GAIN_DB = 60.0, 5.0, 1.5   # vary 1: so much speed, colour and level apart
@@ -475,6 +604,8 @@ class Voice:
         self.fades = (CLICK_IN_MS, CLICK_OUT_MS) if fade_ms is None else _range(fade_ms, "fade_ms")
         self.treat = treat
         self.fx = dict(fx or {})
+        self.fx_ops: Dict[str, List[Dict[str, Any]]] = {}
+        self.treat_ops: List[Dict[str, Any]] = []   # fx name -> what it did (ops and args), once run
         for name, fn in self.fx.items():
             if not callable(fn):
                 raise TypeError(f"voice: fx {name!r} is not a function of a Sound")
@@ -575,6 +706,8 @@ class Voice:
             return y
         import audio_compose
         made = self.treat(audio_compose.Sound(y, self.sr))
+        if getattr(made, "history", None):   # what treat does, for the maquette (the same for every sound)
+            self.treat_ops = list(made.history)
         made = made.samples if hasattr(made, "samples") else made
         return ac.channels(ac.as_frames(np.nan_to_num(made)), 2).astype(np.float32)
 
@@ -586,6 +719,8 @@ class Voice:
                 import audio_compose
                 for name in fx:
                     made = self.fx[name](audio_compose.Sound(got, self.sr))
+                    if getattr(made, "history", None):
+                        self.fx_ops[name] = list(made.history)
                     made = made.samples if hasattr(made, "samples") else made
                     got = ac.channels(ac.as_frames(np.nan_to_num(made)), 2).astype(np.float32)
                 self.kept[("f", key, fx)] = got
@@ -817,7 +952,8 @@ class Voice:
 
 def measure(y: np.ndarray, sr: float) -> Dict[str, float]:
     """The descriptors QUALITIES reads, measured on samples (named as the database's columns):
-    centroid, flatness, attack, duration, loudness, width (frames of 4096)."""
+    centroid, flatness, periodicity and pitched (an autocorrelation's, near the database's pitch model,
+    not equal to it), attack, duration, loudness, width (frames of 4096)."""
     y = ac.channels(ac.as_frames(np.asarray(y, dtype=np.float32)), 2).astype(np.float64)
     if not len(y) or not np.any(y):
         return {}
@@ -833,13 +969,25 @@ def measure(y: np.ndarray, sr: float) -> Dict[str, float]:
     freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
     centroid = float(((mag ** 2 * freqs).sum(axis=1) / power) @ w)
     flat = float((np.exp(np.log(mag).mean(axis=1)) / mag.mean(axis=1)) @ w)
+    # periodicity: each sounding frame's normalised autocorrelation peak between 40 Hz and 2 kHz (the
+    # window's own autocorrelation divided out); pitched: the share of them at PERIODIC or more
+    win = np.hanning(n_fft)
+    r = np.fft.irfft(mag ** 2, axis=1)
+    rw = np.fft.irfft(np.abs(np.fft.rfft(win)) ** 2)
+    lo_lag, hi_lag = int(sr / 2000.0), min(int(sr / 40.0), n_fft // 2)
+    norm = r[:, lo_lag:hi_lag] / np.maximum(r[:, :1], 1e-20) / np.maximum(rw[lo_lag:hi_lag] / rw[0], 1e-3)
+    per = np.clip(norm.max(axis=1), 0.0, 1.0) if hi_lag > lo_lag else np.zeros(len(power))
+    sounding = power >= power.max() * 1e-6   # 60 dB under the loudest frame
+    periodicity = float(per[sounding].mean()) if sounding.any() else 0.0
+    pitched = float((per[sounding] >= PERIODIC).mean()) if sounding.any() else 0.0
     env = np.abs(y).max(axis=1)
     step = max(1, int(sr / 1000))
     env_ms = env[:len(env) // step * step].reshape(-1, step).max(axis=1) if len(env) >= step else env
     attack = float(np.argmax(env_ms)) if len(env_ms) else 0.0
     mid, side = (y[:, 0] + y[:, 1]) / 2.0, (y[:, 0] - y[:, 1]) / 2.0
     e_mid, e_side = float((mid ** 2).sum()), float((side ** 2).sum())
-    return {"centroid_mean": centroid, "flatness_mean": flat, "attack_ms": attack,
+    return {"centroid_mean": centroid, "flatness_mean": flat, "periodicity_mean": periodicity, "pitched": pitched,
+            "attack_ms": attack,
             "duration_ms": len(y) * 1000.0 / sr, "lufs": ac.to_db(float(np.sqrt(np.mean(y ** 2)))),
             "width": e_side / max(e_mid + e_side, 1e-20)}
 
@@ -854,14 +1002,19 @@ def _far(y: np.ndarray, sr: float, d: float) -> np.ndarray:
 
 
 def play(events: Events, voice: Voice, sr: float, *, steady: float = 0.5, pan: float = 0.6, pan_center=0.0, depth=0.0,
-         send: float = 0.0, voices: Optional[int] = None, burst_db: float = -1.5, rng=None) -> tuple:
-    """(dry stereo samples from the canvas's start, what each event sends to a room (or None), the
+         send: float = 0.0, voices: Optional[int] = None, burst_db: float = -1.5, rng=None, channels: int = 2,
+         scene=None, scene_feed=None) -> tuple:
+    """(dry samples of so many channels from the canvas's start (pan across them in order), what each event sends to a room (or None), the
     events as played, the indexes of the voice's sounds used): see Canvas.play. Each event's
-    fields win over the arguments; an event's "send" (0..1) over the depth's."""
+    fields win over the arguments; an event's "send" (0..1) over the depth's.
+    More than 2 channels, or a scene (an audio_space.Room): each event a sound in the space, its pan -1..1
+    read as -180..180 degrees round (0 in front), its depth 0..1 as 2..16 m, or its own "az", "el" (degrees),
+    "distance" (m), "spread" (degrees); its reflections from where it is, what it gives the room's tail
+    added to scene_feed (a mono _Bus)."""
     rng = ac.chances(rng)
     voice.bind(sr, rng)
     if not events:
-        return np.zeros((0, 2), np.float32), None, Events([], events.span_ms, events.start_ms), []
+        return np.zeros((0, int(channels)), np.float32), None, Events([], events.span_ms, events.start_ms), []
     keys = voice.keys(events, rng)
     local = events._local()
     t = np.array([e["at_ms"] for e in events])
@@ -871,14 +1024,14 @@ def play(events: Events, voice: Voice, sr: float, *, steady: float = 0.5, pan: f
                      for e, x in zip(events, t)])
     heard = np.maximum(1.0, rate * max(voice.carrying_ms(), HEARING_MS) / 1000.0)
     steady_db = -10.0 * np.log10(heard) * float(np.clip(steady, 0.0, 1.0))
-    centre = _at(pan_center, local, events.span_ms)
-    spread = _at(pan, local, events.span_ms)   # a number or a curve: narrow first, wide later (2026-12-05: a curve crashed)
+    centre = _at(pan_center, local, events.span_ms, start_ms=events.start_ms)
+    spread = _at(pan, local, events.span_ms, start_ms=events.start_ms)   # a number or a curve: narrow first, wide later (2026-12-05: a curve crashed)
     deep = None if ac.is_curve(depth) else _range(depth, "depth")
-    deep_at = _at(depth, local, events.span_ms) if deep is None else None
+    deep_at = _at(depth, local, events.span_ms, start_ms=events.start_ms) if deep is None else None
     s_amount = float(np.clip(send, 0.0, 1.0))
 
     played: List[Dict[str, Any]] = []
-    parts: List[tuple] = []
+    dry, fed = _Bus(int(channels)), _Bus(int(channels))   # each event added where it starts, kept nowhere else
     ends: List[float] = []
     used = set()
     for k, (e, key) in enumerate(zip(events, keys)):
@@ -888,27 +1041,59 @@ def play(events: Events, voice: Voice, sr: float, *, steady: float = 0.5, pan: f
                 continue
         y, said = voice.render(e, key, rng)
         d = float(np.clip(e["depth"] if "depth" in e else (deep_at[k] if deep_at is not None else _draw(deep, rng)), 0, 1))
-        if d >= 0.05:
+        in_space = int(channels) > 2 or scene is not None   # a sound in the space: its distance does what depth did
+        if d >= 0.05 and not in_space:
             y = _far(y, sr, d)
         g = float(e.get("gain_db", 0.0)) + float(steady_db[k]) + float(e.get("burst", 0)) * float(burst_db) \
-            + FAR_DB * d + said.pop("spread_db")
+            + (0.0 if in_space else FAR_DB * d) + said.pop("spread_db")
         side = float(np.clip(e["pan"] if "pan" in e else centre[k] + float(rng.uniform(-1, 1)) * float(spread[k]), -1, 1))
-        y = at.pan(y * ac.db(g), side, sr=sr)
+        if in_space:   # by where it is (2026-12-08: no longer across the speakers in order)
+            import audio_space as sp
+            y, gave = sp._source(y * ac.db(g), sr, az=e["az"] if "az" in e else side * 180.0, el=e.get("el", 0.0),
+                                 distance=float(e["distance"]) if "distance" in e else sp.REFERENCE_M * (1.0 + 7.0 * d * d),
+                                 spread=float(e.get("spread", 0.0)), room=scene, n=int(channels), seed=k)
+            if gave is not None and scene_feed is not None:
+                scene_feed.add(ac.ms(sr, e["at_ms"]), gave[:, None])
+        else:
+            y = at.pan(y * ac.db(g), side, sr=sr, channels=channels)
         sent = float(np.clip(e["send"], 0, 1)) if "send" in e else (s_amount * (0.4 + 1.6 * d) if s_amount else 0.0)
-        parts.append((ac.ms(sr, e["at_ms"]), y, sent))
+        dry.add(ac.ms(sr, e["at_ms"]), y)
+        if sent:
+            fed.add(ac.ms(sr, e["at_ms"]), y * sent)
         n_ms = len(y) * 1000.0 / sr
         ends.append(e["at_ms"] + n_ms)
         used.update(voice.used(key))
         played.append({**e, "duration_ms": round(n_ms, 2), "gain_db": round(g, 2), "pan": round(side, 3),
                        "depth": round(d, 2), **({"send": round(sent, 3)} if sent else {}), **said})
-    total = max((a + len(y) for a, y, _ in parts), default=0)
-    dry = np.zeros((total, 2), np.float32)
-    fed = np.zeros((total, 2), np.float32) if any(s for _, _, s in parts) else None
-    for a, y, sent in parts:
-        dry[a:a + len(y)] += y
-        if fed is not None and sent:
-            fed[a:a + len(y)] += y * sent
-    return dry, fed, Events(played, events.span_ms, events.start_ms), sorted(used)
+    out = dry.samples()
+    sent_out = fed.samples(len(out)) if fed.used else None
+    return out, sent_out, Events(played, events.span_ms, events.start_ms), sorted(used)
+
+
+class _Bus:
+    """Samples added where they start, the buffer grown as needed (play's mix: one array, not every event kept
+    until the end; 2026-12-08: 250 events on 8 channels held 1.8 GB before they were summed)."""
+
+    def __init__(self, channels: int) -> None:
+        self.data = np.zeros((0, channels), np.float32)
+        self.end, self.used = 0, False
+
+    def add(self, at: int, y: np.ndarray) -> None:
+        need = at + len(y)
+        if need > len(self.data):
+            grown = np.zeros((max(need, int(len(self.data) * 1.5)), self.data.shape[1]), np.float32)
+            grown[:self.end] = self.data[:self.end]
+            self.data = grown
+        self.data[at:need] += y
+        self.end, self.used = max(self.end, need), True
+
+    def samples(self, length: Optional[int] = None) -> np.ndarray:
+        n = self.end if length is None else length
+        if n == len(self.data):
+            return self.data
+        if n < len(self.data):   # a copy: the grown buffer's spare end is given back
+            return self.data[:n].copy()
+        return np.pad(self.data, ((0, n - len(self.data)), (0, 0)))
 
 
 # ── Focus ──────────────────────────────────────────────────────────────── #

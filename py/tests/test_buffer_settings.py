@@ -56,9 +56,14 @@ def no_level_match(test):
 
 
 class SettingTests(unittest.TestCase):
-    def test_defaults_say_nothing(self):
+    def test_defaults_say_only_the_placed_limit(self):
         s = BufferSettings()
-        self.assertEqual(s.prompt_block(), "")
+        lines = s.prompt_block().split("\n")[1:]
+        self.assertEqual(lines[0], s.placed_row())   # then only the databases' measures (measures.sheet_rows)
+        self.assertTrue(all(l.startswith(("Measures of the databases", "  ")) for l in lines[1:]), lines[1:])
+        self.assertIn("at most 600 s", s.prompt_block())
+        s.set("placed_time_limit", ["0"])
+        self.assertEqual(s.prompt_block().count("placed_time_limit"), 0)
         self.assertEqual(s.refused_fx(), frozenset())
         self.assertIn("granulate", treatments())
 
@@ -149,6 +154,105 @@ class SettingTests(unittest.TestCase):
         self.assertEqual(os.listdir(root), [])                             # nothing on disk
         retire_settings(root, "amp")
         self.assertEqual(read_settings(root, "amp"), BufferSettings())
+
+
+class RubberBandModelTests(unittest.TestCase):
+    """rubber_band_model: r2 by default, r3 on request; the worker hands it to audio_treat, which every
+    stretch and pitch shift goes through."""
+
+    def test_default_set_refused_kept(self):
+        s = BufferSettings()
+        self.assertEqual(s.rubber_band, "r2")
+        self.assertEqual(s.scope()["rubber_band"], "r2")
+        self.assertIsNone(s.set("rubber_band_model", ["R3"]))
+        self.assertEqual(s.rubber_band, "r3")
+        self.assertIn("r2 or r3", s.set("rubber_band_model", ["r4"]))
+        self.assertEqual(s.rubber_band, "r3")   # a refusal changes nothing
+        self.assertEqual(BufferSettings.from_dict(s.as_dict()).rubber_band, "r3")
+        self.assertEqual(BufferSettings.from_dict({"rubber_band_model": "x"}).rubber_band, "r2")
+
+    def test_library_takes_the_engine(self):
+        import audio_treat as at
+        seen = []
+
+        def fake(x, sr, **options):
+            seen.append((options.get("high_quality"), options.get("use_long_fft_window")))
+            return x
+
+        x = np.random.default_rng(1).normal(0, 0.1, (48000, 2)).astype(np.float32)
+        try:
+            with mock.patch("pedalboard.time_stretch", fake):
+                for model in ("r2", "r3", "nonsense"):
+                    at.set_rubber_band(model)
+                    at.pitch(x, 48000.0, 300.0)
+                    at.glide(x, 48000.0, 0.0, 200.0)
+                    at.stretch(x, 48000.0, 1.5)
+        finally:
+            at.set_rubber_band("r2")
+        self.assertEqual(seen, [(False, True)] * 3 + [(True, None)] * 3 + [(False, True)] * 3)
+
+
+class PlacedTimeLimitTests(unittest.TestCase):
+    """placed_time_limit: 600 s by default, 0 none; the canvas refuses the place that would pass it; a sound
+    placed again counts again only when it is put in the space again; play counts its events."""
+
+    def setUp(self):
+        import audio_compose
+        self.ac = audio_compose
+        self.kept = (audio_compose.PLACED_LIMIT[0], audio_compose.CHANNELS[0])
+        audio_compose.start_run()
+
+    def tearDown(self):
+        self.ac.PLACED_LIMIT[0], self.ac.CHANNELS[0] = self.kept
+        self.ac.start_run()
+
+    def sound(self, seconds, channels=2):
+        return self.ac.Sound(np.full((int(1000 * seconds), channels), 0.01, np.float32), 1000.0)
+
+    def test_setting(self):
+        s = BufferSettings()
+        self.assertEqual((s.placed_limit, s.scope()["placed_limit"]), (600.0, 600.0))
+        self.assertIsNone(s.set("placed_time_limit", ["300"]))
+        self.assertIn("seconds", s.set("placed_time_limit", ["-1"]))
+        self.assertIn("seconds", s.set("placed_time_limit", ["a"]))
+        self.assertEqual(BufferSettings.from_dict(s.as_dict()).placed_limit, 300.0)
+        self.assertIn("at most 300 s", s.prompt_block())
+
+    def test_refused_past_it(self):
+        self.ac.PLACED_LIMIT[0] = 100.0
+        c = self.ac.Canvas(1000.0, channels=2)
+        for _ in range(3):
+            c.place(self.sound(30))
+        with self.assertRaisesRegex(ValueError, "placed_time_limit.*120.0 s.*100 s"):
+            c.layer("high").place(self.sound(30))
+        self.assertEqual(len(c.placed), 3)   # the refused one is not kept
+
+    def test_no_limit(self):
+        self.ac.PLACED_LIMIT[0] = 0.0
+        c = self.ac.Canvas(1000.0, channels=2)
+        for _ in range(5):
+            c.place(self.sound(300))
+
+    def test_placed_again_counts_only_when_it_costs(self):
+        self.ac.PLACED_LIMIT[0] = 50.0
+        flat = self.ac.Canvas(1000.0, channels=2)
+        s = self.sound(30)
+        flat.place(s)
+        flat.place(s, at_ms=5000)   # stereo on 2 channels, as it is: made once
+        with self.assertRaises(ValueError):
+            flat.place(self.sound(30))   # another sound costs
+        self.ac.start_run()
+        space = self.ac.Canvas(1000.0, channels=8)
+        m = self.sound(30, 1)
+        space.place(m, az=0)
+        with self.assertRaises(ValueError):
+            space.place(m, az=90)   # in the space again: rendered again
+
+    def test_a_new_run_starts_at_zero(self):
+        self.ac.PLACED_LIMIT[0] = 40.0
+        self.ac.Canvas(1000.0, channels=2).place(self.sound(30))
+        self.ac.start_run()
+        self.ac.Canvas(1000.0, channels=2).place(self.sound(30))
 
 
 class DatabaseSourceTests(unittest.TestCase):
@@ -307,6 +411,36 @@ class ListRunTests(RunnerTests):
         self.runner.set_setting("lists", "material_exclude", ["none"])
         with open(panel, encoding="utf-8") as f:
             self.assertNotIn("material_lists", json.load(f))                # empty: the key goes
+
+
+class ChannelsTests(unittest.TestCase):
+    """channels: every result has that many; a Canvas takes it, pan spreads across them."""
+
+    def test_setting(self):
+        s = BufferSettings()
+        self.assertEqual(s.channels, 2)
+        self.assertIsNone(s.set("channels", ["8"]))
+        self.assertIn("1 to 64", s.set("channels", ["0"]))
+        self.assertEqual(BufferSettings.from_dict(s.as_dict()).channels, 8)
+        self.assertEqual(s.scope()["channels"], 8)
+        self.assertIn("Every result has 8 channels", s.prompt_block())
+
+    def test_results_and_canvas_follow_it(self):
+        from bach_mcp.audio_processing import worker
+        import audio_compose
+        import audio_treat as at
+        try:
+            worker.set_scope({"scope": {"channels": 8}})
+            self.assertEqual(audio_compose.Canvas(48000).channels, 8)
+            y, _, said = worker.output(np.full((64, 2), 0.1, np.float32), 48000)
+            self.assertEqual(y.shape, (64, 8))
+            self.assertTrue(any("channels setting" in w for w in said))
+            panned = at.pan(np.ones((4, 2), np.float32), -1, channels=8)
+            self.assertGreater(panned[0, 0], 0.5)
+            self.assertTrue(np.allclose(panned[:, 1:], 0))
+        finally:
+            worker.set_scope({"scope": {"channels": 2}})
+            audio_compose.CHANNELS[0] = 2
 
 
 del RunnerTests  # run once, in its own module

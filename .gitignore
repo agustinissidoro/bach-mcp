@@ -235,3 +235,7 @@ sounds/freesound/
 
 packaging/dist/
 packaging/cache/
+
+# Maquettes and their code: kept local
+/playground/maquettes/
+/py/bach_mcp/maquette/

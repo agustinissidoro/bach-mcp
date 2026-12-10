@@ -61,18 +61,19 @@ import difflib
 import functools
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Protocol, Set, Union
+from typing import Any, Dict, List, Optional, Protocol, Set, Tuple, Union
 
 from mcp.server.fastmcp import FastMCP
 
 from ..utilities import scratch
 from ..audio_processing import recipe_spec
 from ..audio_processing.analysis import clap_scale
-from ..audio_processing.runner import OPTION_SECONDS, TIMEOUT_SECONDS, WORKER
+from ..audio_processing.runner import OPTION_SECONDS, TIMEOUT_SECONDS, WORKER, recipe_masks
 from ..audio_processing.settings import BufferSettings, read_settings
 from ..bridge.max import MaxBridge
 from ..bridge.protocol import line, words
@@ -87,7 +88,7 @@ BUFFER_PROCESS_TYPES = ("buffer",)
 # library does what they would), no random (audio_compose.rng(p) is the run's chances)
 ALLOWED = ("numpy", "math", "itertools", "functools", "collections", "statistics", "dataclasses", "typing",
            "audio_core", "audio_treat", "audio_engines", "audio_plugins", "audio_corpus", "audio_compose",
-           "audio_reference")
+           "audio_reference", "audio_space")
 IMPORT_INSTEAD = {
     "random": "every chance comes from rng = audio_compose.rng(p): the user gets the same sound back",
     "scipy": "the signal processing is the library's: the calls of a Sound",
@@ -115,9 +116,44 @@ _runner: Optional[Runner] = None
 # what the plans step passed, per instance: {"plans", "layers", "materials", "qualities"} as sent. The file's
 # send may leave any of them out: these are taken (the model need not send them twice, nor can it drift).
 _plans_passed: Dict[str, Dict[str, Any]] = {}
+# the looks of this prompt, per instance: {"goal", "specs": {role: its spec as last looked}, "count": {role: searches},
+# "materials": the last looked}. A role is searched twice at most per prompt (the first search and one refined).
+_looks: Dict[str, Dict[str, Any]] = {}
+LOOKS_PER_ROLE = 2
 # the last file this prompt sent and was refused, per instance: {"goal", "code", "params"}. A resend may carry only
 # the functions it changes: they are put into this file (its other functions, header and params kept).
 _last_file: Dict[str, Dict[str, Any]] = {}
+
+
+# The error each instance's last send was refused with, and its code: the same error again after the code changed
+# is most likely not the code's (2026-12-08: one failure of the worker's output level refused 4 rewrites of process).
+_last_error: Dict[str, Tuple[str, str]] = {}
+
+REPEATED = ("This is the same error as your last send, although you changed the code: it is most likely not in "
+            "your code, and another change will not fix it. Do not send again: tell the user this error, word for "
+            "word, and that the recipe could not be rendered.")
+
+
+def _error_shape(error: str) -> str:
+    """An error without its numbers (lines, options, counts, values): the same failure in another file."""
+    return re.sub(r"\d+(\.\d+)?", "#", error).strip()
+
+
+def repeated_error(name: str, error: str, code: str) -> bool:
+    """Whether this refusal repeats the last send's after a change of the code; remembers it for the next."""
+    shape = _error_shape(error)
+    last = _last_error.get(name)
+    _last_error[name] = (shape, code)
+    return bool(shape) and last is not None and last[0] == shape and last[1] != code
+
+
+def system_error_answer(heard: Dict[str, Any]) -> str:
+    """A failure of bach-mcp's own code around the recipe (the worker's), said as one the model cannot fix."""
+    where = f" ({heard['where']})" if heard.get("where") else ""
+    return (f"ERROR in bach-mcp itself, not in your recipe: {heard.get('error')}{where}. Nothing was loaded. "
+            "Your code is not the cause and no change to it fixes this: do not send the recipe again. Tell the user "
+            "this error, word for word, so it can be fixed in bach-mcp.")
+
 # the level refusals of this prompt, per instance: {"goal", "count"}. A recipe whose options are hardly heard is
 # refused (level_refusal) at most LEVEL_REFUSALS times per prompt; after that it is loaded with its notes, so a
 # model that cannot find the fix never loops on it
@@ -241,7 +277,7 @@ def library_names(module: str) -> frozenset:
     return frozenset(n for n in names if not n.startswith("_"))
 
 
-SHORT = {"audio_core": "ac", "audio_treat": "at", "audio_engines": "ae", "audio_plugins": "ap"}
+SHORT = {"audio_core": "ac", "audio_treat": "at", "audio_engines": "ae", "audio_plugins": "ap", "audio_space": "sp"}
 
 # what a recipe may no longer call of audio_treat: what does it instead, and why
 REPLACED = {
@@ -739,11 +775,110 @@ def negative_said(settings: Optional[BufferSettings]) -> str:
             + ". audio_compose.toward already leaves those ways out and holds back tries that come closer to it.")
 
 
+MEASURE_CALLS = {   # audio_compose's calls by measure: (argument, its place) holding measure names
+    "order_by": (("by", 1),), "scale_by": (("by", 1),), "pick_by": (("rank", 2), ("where", 3)),
+}
+UNIT_MAKERS = {"material", "find", "find_all", "route", "children", "order_by", "pick_by", "candidates", "unit"}
+MEASURE_SPECIAL = {"match"}
+
+
+def _measure_keys(node: ast.AST) -> List[str]:
+    """The measure names a by/rank/where argument names: "pitch", "-pitch", {"pitched": 1, ...}."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value.lstrip("-+")]
+    if isinstance(node, ast.Dict):
+        return [k.value for k in node.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+    return []
+
+
+def _unit_vars(tree: ast.AST) -> Set[str]:
+    """Names that only ever hold units: assigned from material(), find(), route() ... (or an item of one),
+    and the loop variables over them."""
+    said: Dict[str, List[bool]] = {}
+
+    def makes_units(v: ast.AST, known: Set[str]) -> bool:
+        if isinstance(v, ast.Call):
+            f = v.func
+            return (isinstance(f, ast.Attribute) and f.attr in UNIT_MAKERS) or (isinstance(f, ast.Name) and f.id in UNIT_MAKERS)
+        if isinstance(v, ast.Subscript):
+            return isinstance(v.value, ast.Name) and v.value.id in known and not (
+                isinstance(v.slice, ast.Constant) and isinstance(v.slice.value, str))
+        return isinstance(v, ast.Name) and v.id in known
+
+    found: Set[str] = set()
+    for _ in range(10):   # a name found lets its loop variables be found: a few rounds settle it
+        said.clear()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        said.setdefault(t.id, []).append(makes_units(node.value, found))
+            elif isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name):
+                said.setdefault(node.target.id, []).append(makes_units(node.iter, found))
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)) and isinstance(node.target, ast.Name):
+                said.setdefault(node.target.id, []).append(False)
+            elif isinstance(node, ast.arg):
+                said.setdefault(node.arg, []).append(False)
+        now = {name for name, all_said in said.items() if all(all_said)}
+        if now == found:
+            break
+        found = now
+    return found
+
+
+def _unknown_measures(tree: ast.AST, columns: Set[str], roles: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Every measure name no database of the instance has: in a role's where/rank, in order_by/scale_by/
+    pick_by, in unit["..."] / unit.get("..."). Nothing checked without columns (no database read)."""
+    if not columns:
+        return []
+    out: List[Dict[str, Any]] = []
+
+    def wrong(name: str, line: Optional[int], where: str) -> None:
+        if name in columns or name in MEASURE_SPECIAL:
+            return
+        near = difflib.get_close_matches(name, sorted(columns), n=2, cutoff=0.6)
+        out.append({"line": line, "error": f"{where}: no database of this instance has the measure {name!r}"
+                    + (f" (did you mean {' or '.join(near)}?)" if near else "")
+                    + "; the measures: the Measures line of the settings"})
+
+    for role, spec in (roles or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        for part in ("where", "rank", "along"):
+            if isinstance(spec.get(part), dict):
+                for k in spec[part]:
+                    wrong(str(k), None, f'material {role} "{part}"')
+    units = _unit_vars(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+            for arg, place in MEASURE_CALLS.get(name, ()):
+                given = next((k.value for k in node.keywords if k.arg == arg), None)
+                if given is None and len(node.args) > place:
+                    given = node.args[place]
+                for k in _measure_keys(given) if given is not None else []:
+                    wrong(k, node.lineno, f"{name}({arg}=)")
+            if (isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Name)
+                    and f.value.id in units and node.args and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)):
+                wrong(node.args[0].value, node.lineno, f'{f.value.id}.get("{node.args[0].value}")')
+        elif (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id in units
+              and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)):
+            wrong(node.slice.value, node.lineno, f'{node.value.id}["{node.slice.value}"]')
+    return out
+
+
 def static_check(code: str, declared: Set[str], settings: Optional[BufferSettings] = None,
-                 roles: Optional[Set[str]] = None, roles_of: Optional[Set[str]] = None) -> Dict[str, Any]:
+                 roles: Optional[Set[str]] = None, roles_of: Optional[Set[str]] = None,
+                 columns: Optional[Set[str]] = None, role_specs: Optional[Dict[str, Any]] = None,
+                 fixed_length: bool = False) -> Dict[str, Any]:
     """{"ok": True, "description": ...} or {"ok": False, "error": ..., "line": ...}.
-    settings: the instance's (settings.py); p["variation"] may always be read. roles: the material
-    roles of its .json (None: not checked); each material(p, "<role>") must name one."""
+    settings: the instance's (settings.py); p["variation"] may always be read, p["length_ms"] too when
+    fixed_length (the run gives it: the length_ms setting, or the instance's masks). roles: the material
+    roles of its .json (None: not checked); each material(p, "<role>") must name one. columns: the
+    descriptors of the instance's databases (settings.measure_columns): every measure the roles
+    (role_specs) and the code name must be one (none: not checked)."""
     try:
         tree = ast.parse(code)
     except SyntaxError as exc:
@@ -785,7 +920,8 @@ def static_check(code: str, declared: Set[str], settings: Optional[BufferSetting
             return {"ok": False, "error": f"{node.attr} is not allowed in a process file", "line": node.lineno}
     # every wrong name at once: one answer, one resend (the model fixes them together)
     found: List[Dict[str, Any]] = (_undefined_names(tree) + _unknown_library_calls(tree) + _replaced_calls(tree)
-                                   + _unknown_keywords(tree) + _unknown_members(tree))
+                                   + _unknown_keywords(tree) + _unknown_members(tree)
+                                   + _unknown_measures(tree, set(columns or ()), role_specs))
     if not found:
         dsp = dsp_refusal(tree)
         if dsp:
@@ -802,7 +938,8 @@ def static_check(code: str, declared: Set[str], settings: Optional[BufferSetting
               and isinstance(node.func.value, ast.Name) and node.func.value.id == p and node.args
               and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
             key = node.args[0].value
-        if key is not None and key not in declared and key not in ("variation", "plan") and key not in undeclared:
+        given = ("variation", "plan") + (("length_ms",) if fixed_length else ())
+        if key is not None and key not in declared and key not in given and key not in undeclared:
             undeclared.add(key)
             found.append({"line": node.lineno, "error": f"{p}[{key!r}] is read but not declared in params"})
     if found:
@@ -924,7 +1061,9 @@ _DOC = """ONLY for a buffer instance: a sound made or changed offline, as a Pyth
                            "moves": {"<a param>": [[0, <value>], [1, <value>]]}}}
         layers: {"<a layer>": {"text": "<what it sounds like alone>", "description": "<its part>"}}
         materials: when the code calls audio_compose.material(p, "<role>"): one search per role,
-          {"<role>": {"text": "<one sound, as a caption>", "level": "attack", "becomes": "<...>", ...}};
+          {"<role>": {"text": "<one sound, as a caption>", "level": "attack", "becomes": "<...>",
+                      "where": {"<measure>": [<min>, <max>]}, "rank": {"<measure>": <weight>, "match": <w>},
+                      "units": [<keys chosen from a look>], ...}};
           a role whose material differs by plan: "plans": {"<a plan>": {"text": ..., "becomes": ...}}
           (material(p, "<role>") gives the plan's own)
         plans: ONLY when the instance's settings ask for plans (its plans setting, 1 by default: no plans,
@@ -943,6 +1082,12 @@ _DOC = """ONLY for a buffer instance: a sound made or changed offline, as a Pyth
           {"<slider>": [<low>, <high>], "<menu>": ["<a way>", ...]}.
         What is not sent again is kept while it still fits (qualities while the params are the same,
         roles and layers the code still names).
+
+        Look first: call this with materials alone (code empty, no plans): each role's first candidates
+        come back with their measures, closeness to the words and closest-sounding neighbour, nothing is
+        loaded. Compose with them (what goes together, what does not), then give a role its "units" or one
+        refined search (each role is searched twice at most per prompt). The looked materials are kept for
+        the code's send.
 
         Plans first: when the settings ask for plans (plans 2 or more), call this with plans (and layers,
         materials, params, qualities when you have them) and code empty: the plans are checked alone,
@@ -1128,6 +1273,104 @@ def _problems_answer(problems: List[str], again: str) -> str:
             f"Nothing was loaded. {again}")
 
 
+def _number(v: Any) -> str:
+    if v is None:
+        return "-"
+    a = abs(float(v))
+    return f"{v:.0f}" if a >= 100 else f"{v:.1f}" if a >= 10 else f"{v:.2f}"
+
+
+def look_answer(heard: Dict[str, Any], refused: Dict[str, str], unchanged: List[str], last: Dict[str, int]) -> str:
+    """The look's answer, for the model to compose with: per role, its candidates numbered, each with its key,
+    what it is, its closeness to the words, its measures and the candidate it sounds closest to."""
+    out: List[str] = []
+    for line in heard.get("freesound") or []:
+        out.append(f"Freesound: {line}")
+    for role, got in (heard.get("roles") or {}).items():
+        left = LOOKS_PER_ROLE - last.get(role, 0)
+        tail = (f"one more search of it is allowed (refined: other words, where, rank)" if left > 0
+                else "its last search: choose from what the looks found")
+        if got.get("error"):
+            out.append(f"\n{role}: ERROR {got['error']} ({tail})")
+            continue
+        keys = got.get("measures") or []
+        out.append(f"\n{role}: {got.get('found', 0)} found, the first {len(got.get('units') or [])} shown ({tail}). "
+                   f"Columns: key, match (the words), {', '.join(keys)}, sounds closest to")
+        if got.get("unwanted"):   # the role's "unwanted": how many of what it found look like the negative
+            out.append(f"  Negative, by measures: {got['unwanted']} (found; those that do are last in the rank)")
+        if got.get("sanity"):
+            out.append(f"  Sanity: {got['sanity']} (clipped: flat tops; squashed: limited or saturated; "
+                       "the damaged are last in the rank, `\"sanity\": false` in the role when it wants them)")
+        for i, u in enumerate(got.get("units") or [], 1):
+            values = " ".join(_number(u["values"].get(k)) for k in keys)
+            near = f" ~#{u['near'][0]} {u['near'][1]:.2f}" if u.get("near") else ""
+            marked = f" [{'+'.join(u['flags'])}]" if u.get("flags") else ""
+            out.append(f"  #{i} {u['key']} m{_number(u.get('match'))} | {values} |{near}  {u.get('about', '')}{marked}")
+    for role, why in refused.items():
+        out.append(f"\n{role}: not searched again: {why}")
+    if unchanged:
+        out.append(f"\nNot searched again (unchanged since the last look): {', '.join(unchanged)}")
+    return "\n".join(out).strip()
+
+
+def _look_step(t: Any, bridge: Any, name: str, goal: str, settings: BufferSettings,
+               materials: Dict[str, Any]) -> str:
+    """send_buffer_process with the materials alone: each new or changed role's candidates, before any code.
+    A role is searched LOOKS_PER_ROLE times at most per prompt."""
+    again = "Fix the materials and look again (code empty, materials alone)."
+    try:
+        roles = recipe_spec.materials_of({"materials": materials})
+    except recipe_spec.SpecError as exc:
+        return _problems_answer([str(exc)], again)
+    try:
+        columns = settings.measure_columns(t.playground)
+    except Exception:  # noqa: BLE001 - a database that cannot be read: its names are not checked
+        columns = frozenset()
+    wrong = _unknown_measures(ast.parse(""), set(columns), roles)
+    if wrong:
+        return _problems_answer([e["error"] for e in wrong], again)
+    state = _looks.get(name)
+    if not state or state.get("goal") != goal:
+        state = _looks[name] = {"goal": goal, "specs": {}, "count": {}, "materials": {}}
+    asked, refused, unchanged = [], {}, []
+    for role, spec in roles.items():
+        if not isinstance(spec, dict) or spec.get("of") or spec.get("units"):
+            continue   # a copy of another role, or units chosen already: nothing to search
+        said = json.dumps(spec, sort_keys=True, default=str)
+        if state["specs"].get(role) == said:
+            unchanged.append(role)
+        elif state["count"].get(role, 0) >= LOOKS_PER_ROLE:
+            refused[role] = (f"searched {LOOKS_PER_ROLE} times already this prompt: choose its \"units\" from what "
+                             "the looks found, or send the code with the search as it is")
+        else:
+            asked.append(role)
+    state["materials"] = json.loads(json.dumps(materials, default=str))
+    if not asked:
+        return ("Nothing searched: " + "; ".join([f"{r}: {w}" for r, w in refused.items()]
+                                                 + ([f"unchanged: {', '.join(unchanged)}"] if unchanged else []))
+                + ". Send the code now (materials kept from the look).")
+    request = {"id": str(time.time_ns() % 1_000_000_000), "look": True, "materials": roles, "roles": asked,
+               "file": t.process_file}
+    heard = listen_in_max(bridge, name, scratch.folder(t.processes), request)
+    if not heard.get("ok"):
+        if heard.get("max"):
+            return f"ERROR: {heard['error']}. Nothing was searched: the look runs in Max."
+        return f"ERROR: the look failed: {heard.get('error')}. {again}"
+    for role in asked:
+        state["count"][role] = state["count"].get(role, 0) + 1
+        state["specs"][role] = json.dumps(roles[role], sort_keys=True, default=str)
+    return (look_answer(heard, refused, unchanged, state["count"]) + "\n\n" + LOOK_NEXT)
+
+
+LOOK_NEXT = ("Compose with these numbers before the code: which candidates go together (close in brightness, "
+             "pitches that make the harmony asked, attacks alike or set against each other, ~# the closest in sound) "
+             "and which do not, and why. Then either choose: a role's \"units\": [keys] (its whole pool, in your "
+             "order: give more than one where the options must differ), or let the search choose (no units). A role "
+             "whose candidates miss what the piece needs (no steady pitch, all noisy): one refined search (other "
+             "words, where, rank), only once. The materials are kept for the code's send: send them only to change "
+             "them.")
+
+
 def _plans_step(plans: List[Any], declared: Dict[str, Any], qualities: Optional[Dict[str, Any]],
                 materials: Optional[Dict[str, Any]], layers: Optional[Dict[str, Any]],
                 settings: BufferSettings, name: str = "") -> str:
@@ -1212,9 +1455,9 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
             return ("REFUSED: this prompt already has its recipe: it was sent, rendered and is in Max now. "
                     "One send per prompt: do not send again. Stop here and tell the user in a sentence or two what "
                     "they will hear; they will ask for changes.")
-        if not (code or "").strip() and plans in (None, "", []):
-            return ("ERROR: code is empty. Send the plans alone first (code empty, plans given), then the whole "
-                    "Python file. Nothing was loaded.")
+        if not (code or "").strip() and plans in (None, "", []) and materials in (None, "", {}):
+            return ("ERROR: code is empty. Send the materials alone to look at them (code empty), the plans alone "
+                    "(code empty, plans given), or the whole Python file. Nothing was loaded.")
         try:
             declared = _params(params)
             new_qualities, new_materials = _object(qualities, "qualities"), _object(materials, "materials")
@@ -1257,6 +1500,8 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
                     else:
                         new_spread = value
         params_sent = json.loads(json.dumps(declared, default=str))
+        if not (code or "").strip() and new_plans is None and new_materials:   # the look: candidates, no code
+            return _look_step(t, bridge, name, goal, settings, new_materials)
         if not (code or "").strip():   # the plans step: the plans checked before any file is written
             return _plans_step(new_plans or [], declared, new_qualities, new_materials, new_layers, settings, name)
         passed = _plans_passed.get(name) or {}
@@ -1269,6 +1514,9 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
             if not declared and passed.get("params"):
                 declared = json.loads(json.dumps(passed["params"]))
                 params_sent = json.loads(json.dumps(declared))
+        looked = _looks.get(name) or {}
+        if new_materials is None and looked.get("goal") == goal and looked.get("materials"):
+            new_materials = json.loads(json.dumps(looked["materials"]))   # what the look searched, for the code
         panel = os.path.splitext(t.process_file)[0] + ".json"
         left: List[str] = []
         kept = _kept(panel, declared, code or "", left)
@@ -1415,8 +1663,14 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
         _last_file[name] = {"goal": goal, "code": text, "params": params_sent, "plans": _plan_names(kept.get("plans")),
                             "materials": new_materials, "layers": new_layers, "qualities": new_qualities,
                             "spread": new_spread}
+        try:
+            columns = settings.measure_columns(t.playground)
+        except Exception:  # noqa: BLE001 - a database that cannot be read: its names are not checked
+            columns = frozenset()
         found = static_check(text, set(declared), settings, None if "materials" in failed else set(roles),
-                             {spec["of"] for spec in roles.values() if isinstance(spec, dict) and spec.get("of")})
+                             {spec["of"] for spec in roles.values() if isinstance(spec, dict) and spec.get("of")},
+                             columns=columns, role_specs=None if "materials" in failed else roles,
+                             fixed_length=settings.length_ms > 0 or bool(recipe_masks(name, t.playground)))
         again = ("Fix this and call send_buffer_process again with ONLY the functions you change, each whole under "
                  "its own name (and any new import or constant): they are put into this file, its other functions, "
                  "description and params kept (send params only to change them). The whole file only to start over."
@@ -1439,11 +1693,12 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
             kept["plan_cards"] = recipe_spec.plan_cards(plans_kept, qualities_kept, declared)
 
         folder = t.processes
-        draft = scratch.draft(t.process_file)
+        send_id = str(time.time_ns() % 1_000_000_000)
+        draft = scratch.draft(t.process_file, send_id)   # this send's own file: another send never touches it
         with open(draft, "w", encoding="utf-8") as f:
             f.write(text)
         seed = secrets.randbelow(999_999) + 1   # the recipe's own: another recipe never repeats this one's chances
-        request = {"id": str(time.time_ns() % 1_000_000_000), "file": draft, "spec": declared, "materials": roles,
+        request = {"id": send_id, "file": draft, "spec": declared, "materials": roles,
                    "qualities": recipe_spec.qualities_for(qualities_kept, plans_kept, declared,
                                                           (declared.get("plan") or {}).get("value")),
                    "layers": layers_kept, "spread": spread_kept,
@@ -1454,10 +1709,16 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
             scratch.drop(draft)
             if heard.get("max"):   # not the code's fault: Max's runner is not there, or gave up
                 return f"ERROR: {heard['error']}. Nothing was loaded: the recipe is checked and rendered in Max."
+            if heard.get("system"):   # the worker's own code failed, not the recipe: no resend can fix it
+                _last_error.pop(name, None)
+                return system_error_answer(heard)
             where = f"{name}.py" + (f" line {heard['line']}" if heard.get("line") else "")
             on = {"check": ", on the two-second test sound", "options": ", rendering the options on the real sound",
                   "listen": ", rendering option 1 on the real sound"}.get(heard.get("stage"), ", on the real sound")
+            if repeated_error(name, str(heard.get("error") or ""), text):
+                return (f"ERROR in {where}{on}: {heard.get('error')}. Nothing was loaded. " + REPEATED)
             return f"ERROR in {where}{on}: {heard.get('error')}. Nothing was loaded. {again}"
+        _last_error.pop(name, None)
         result = heard.get("checked") or {}
         levels = level_notes(heard)
         refused = level_refusal(name, goal, levels)
@@ -1559,8 +1820,10 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
         return (f"OK. Saved as recipes/{name}.py {status}.\n"
                 f'Shown above its panel: "{found["description"]}"\n'
                 f"Parameters (now a panel in Max): {names}\n{spaces}"
-                f"Checked: {runs} on a two-second stereo test sound at 48000 Hz (declared values and "
-                f"both ends of every slider).\n{notes}" + (f"{negative}\n" if negative else "")
+                + ("Checked: by the run's options themselves (it composes from the database: no test-sound "
+                   "runs).\n" if result.get("skipped") == "database" else
+                   f"Checked: {runs} on a two-second stereo test sound at 48000 Hz (declared values and "
+                   f"both ends of every slider).\n") + f"{notes}" + (f"{negative}\n" if negative else "")
                 + ("Not measured (the instance's listen is 0): every option was rendered once and none failed. "
                    + ("Tell the user what each plan is, from its description; they listen to the options."
                       if plans_kept else "Tell the user what the sound is and how its options differ (material, "
@@ -1634,8 +1897,9 @@ def listen_in_max(bridge: Any, name: str, folder: str, request: Dict[str, Any], 
                         else f"Max's runner for {name} did not answer (is the patch open, with its [bachmcp.python] "
                              "running?)"}
             time.sleep(LISTEN_POLL_SECONDS)
-    finally:
-        scratch.drop(asked, taken, answered)
+    finally:   # only this call's own files: a newer send's request and answers stay (2026-12-08: a call that
+        # gave up dropped the next one's acknowledgement, which then waited ACK_SECONDS for nothing)
+        scratch.drop(*[p for p in (asked, taken, answered) if has_id(p) is not None])
 
 
 __all__ = ["register_buffer_process_tools", "static_check", "run_check", "serve_runner", "BUFFER_PROCESS_TOOLS", "BUFFER_PROCESS_TYPES",

@@ -1,1 +1,3 @@
 max definesubstitution bachmcp.gui.params v8ui @filename bachmcp.gui.params.v8ui.js;
+max definesubstitution bachmcp.mask.1d v8ui @filename bachmcp.mask.1d.js;
+max definesubstitution bachmcp.mask.2d v8ui @filename bachmcp.mask.2d.js;

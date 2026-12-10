@@ -266,9 +266,10 @@ test("the panel is not a pattr client: presets are the runner's", () => {
   assert.equal(typeof m.ctx.setvalueof, "undefined");
 });
 
-// The parts (not the v8ui script) stay ECMAScript 5: no modern syntax or built-ins.
+// The parts (not the v8ui scripts: those that draw a box, mgraphics.init()) stay ECMAScript 5.
 const GUI_DIR = path.join(JS_DIR, "GUI_parameters");
-for (const file of fs.readdirSync(GUI_DIR).filter((f) => f.endsWith(".js") && !f.endsWith(".v8ui.js"))) {
+const isBox = (f) => /mgraphics\.init\(\)/.test(fs.readFileSync(path.join(GUI_DIR, f), "utf8"));
+for (const file of fs.readdirSync(GUI_DIR).filter((f) => f.endsWith(".js") && !isBox(f))) {
   test(`${file} is ECMAScript 5`, () => {
     const code = fs.readFileSync(path.join(GUI_DIR, file), "utf8")
       .replace(/\/\*[\s\S]*?\*\//g, "")

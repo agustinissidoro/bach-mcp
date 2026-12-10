@@ -9,7 +9,7 @@
             "modernui": 1
         },
         "classnamespace": "box",
-        "rect": [ 234.0, 92.0, 1194.0, 853.0 ],
+        "rect": [ 134.0, 95.0, 1194.0, 853.0 ],
         "boxes": [
             {
                 "box": {
@@ -66,7 +66,7 @@
                     "maxclass": "dict.view",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 82.0, 551.0, 334.0, 302.0 ]
+                    "patching_rect": [ 25.0, 530.0, 334.0, 302.0 ]
                 }
             },
             {
@@ -102,7 +102,7 @@
                     "maxclass": "newobj",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 584.0, 787.0, 47.0, 22.0 ],
+                    "patching_rect": [ 578.0, 787.0, 47.0, 22.0 ],
                     "text": "s to.roll"
                 }
             },
@@ -151,21 +151,11 @@
             },
             {
                 "box": {
-                    "id": "obj-5",
-                    "maxclass": "newobj",
-                    "numinlets": 1,
-                    "numoutlets": 0,
-                    "patching_rect": [ 25.0, 551.0, 47.0, 22.0 ],
-                    "text": "s to.roll"
-                }
-            },
-            {
-                "box": {
                     "id": "obj-4",
                     "maxclass": "newobj",
                     "numinlets": 1,
-                    "numoutlets": 3,
-                    "outlettype": [ "", "dictionary", "" ],
+                    "numoutlets": 2,
+                    "outlettype": [ "dictionary", "" ],
                     "patching_rect": [ 25.0, 486.0, 133.0, 22.0 ],
                     "text": "bachmcp.server claude"
                 }
@@ -244,12 +234,6 @@
             {
                 "patchline": {
                     "destination": [ "obj-18", 0 ],
-                    "source": [ "obj-4", 1 ]
-                }
-            },
-            {
-                "patchline": {
-                    "destination": [ "obj-5", 0 ],
                     "source": [ "obj-4", 0 ]
                 }
             },

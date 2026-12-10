@@ -66,6 +66,53 @@ def channels(x, n: int) -> np.ndarray:
     return x[:, [k % x.shape[1] for k in range(n)]]
 
 
+def all_round(on_speakers):
+    """A stereo effect that, on more than two channels, is done all round by on_speakers(**arguments)
+    (audio_space: a room of N channels, width from N decorrelated copies) instead of a pair at a time;
+    on_speakers gives None to leave it to the stereo one (by pairs). Put it above by_pairs."""
+    import functools
+    import inspect
+
+    def made(fn):
+        sig = inspect.signature(fn)
+
+        @functools.wraps(fn)
+        def call(x, sr, *args, **kwargs):
+            if as_frames(getattr(x, "samples", x)).shape[1] > 2:
+                bound = sig.bind(x, sr, *args, **kwargs)
+                bound.apply_defaults()
+                got = on_speakers(**bound.arguments)
+                if got is not None:
+                    return got
+            return fn(x, sr, *args, **kwargs)
+        return call
+    return made
+
+
+def by_pairs(fn):
+    """A stereo effect (fn(x, sr, ...) that gives two channels) made to keep any number of channels: more
+    than two go through it a pair at a time (1-2, 3-4 ...; an odd last one alone, its two outputs summed back
+    to one), each pair back on its own channels, so a sound spread over 8 channels keeps its 8 (2026-12-08:
+    rooms, echoes, widening gave 8 channels back as 2). One or two channels: fn as it is."""
+    import functools
+
+    @functools.wraps(fn)
+    def kept(x, sr, *args, **kwargs):
+        x = as_frames(x)
+        count = x.shape[1]
+        if count <= 2:
+            return fn(x, sr, *args, **kwargs)
+        made = []
+        for c in range(0, count, 2):
+            y = as_frames(fn(np.ascontiguousarray(x[:, c:c + 2]), sr, *args, **kwargs))
+            made.append(y if c + 1 < count else y.mean(axis=1, keepdims=True))
+        out = np.zeros((max(len(y) for y in made), count), dtype=np.result_type(*made, np.float32))
+        for k, y in enumerate(made):
+            out[:len(y), 2 * k:2 * k + y.shape[1]] = y
+        return out
+    return kept
+
+
 def db(decibels: float) -> float:
     return float(10.0 ** (float(decibels) / 20.0))
 
@@ -174,6 +221,15 @@ def rate(sr) -> float:
                     "(two-sound treatments take (a, b, sr, ...): at.cross(a, b, sr, amount))")
 
 
+STFT_BLOCK_SAMPLES = 1 << 22   # stft/istft: frames are windowed and transformed in blocks of about this many
+                               # samples (16 MB of float32), so a long sound never needs its every frame at once
+                               # (2026-12-08: a 62 s stereo sound at 8192/1024 took 1.4 GB, all frames together)
+
+
+def _block_frames(n_fft: int, chans: int) -> int:
+    return max(1, STFT_BLOCK_SAMPLES // max(1, n_fft * chans))
+
+
 def stft(x, sr: float, n_fft: int = N_FFT, hop: int = HOP) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Complex spectra of every channel, shape (channels, n_fft // 2 + 1, frames), with a Hann
     window; the frequency of each bin (Hz) and the time of each frame (ms)."""
@@ -182,9 +238,16 @@ def stft(x, sr: float, n_fft: int = N_FFT, hop: int = HOP) -> Tuple[np.ndarray, 
     window = np.hanning(n_fft).astype(np.float32)
     padded = np.pad(x, ((n_fft // 2, n_fft // 2 + hop), (0, 0)))
     count = max(1, 1 + (len(padded) - n_fft) // hop)
-    idx = np.arange(n_fft)[None, :] + hop * np.arange(count)[:, None]
-    frames = padded[idx] * window[None, :, None]               # (count, n_fft, channels)
-    spectra = np.fft.rfft(frames, axis=1).transpose(2, 1, 0)   # (channels, bins, count)
+    chans = padded.shape[1]
+    block = _block_frames(n_fft, chans)
+    spectra = None
+    for a in range(0, count, block):   # (block, n_fft, channels) windowed, then transformed: one block at a time
+        b = min(count, a + block)
+        idx = np.arange(n_fft)[None, :] + hop * np.arange(a, b)[:, None]
+        part = np.fft.rfft(padded[idx] * window[None, :, None], axis=1).transpose(2, 1, 0)
+        if spectra is None:
+            spectra = np.empty((chans, n_fft // 2 + 1, count), dtype=part.dtype)
+        spectra[:, :, a:b] = part
     freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
     times = np.arange(count) * hop * 1000.0 / sr
     return spectra, freqs, times
@@ -198,22 +261,26 @@ def istft(spectra: np.ndarray, sr: float, length: Optional[int] = None, n_fft: i
         spectra = spectra[None]
     chans, _, count = spectra.shape
     window = np.hanning(n_fft).astype(np.float32)
-    frames = np.fft.irfft(spectra.transpose(2, 1, 0), n=n_fft, axis=1) * window[None, :, None]
+    w2 = window.astype(np.float64) ** 2
     total = n_fft + hop * (count - 1)
     out = np.zeros((total, chans), dtype=np.float64)
     norm = np.zeros(total, dtype=np.float64)
-    if n_fft % hop == 0:   # overlap m: every m-th frame lies end to end, m adds in all
-        m = n_fft // hop
-        w2 = (window.astype(np.float64) ** 2)
-        for j in range(min(m, count)):
-            part = frames[j::m]
-            at = j * hop
-            out[at:at + len(part) * n_fft] += part.reshape(-1, chans)
-            norm[at:at + len(part) * n_fft] += np.tile(w2, len(part))
-    else:
-        for k in range(count):
-            out[k * hop:k * hop + n_fft] += frames[k]
-            norm[k * hop:k * hop + n_fft] += window ** 2
+    block = _block_frames(n_fft, chans)
+    for a in range(0, count, block):   # one block of frames back to samples at a time, added where they lie
+        b = min(count, a + block)
+        frames = np.fft.irfft(spectra[:, :, a:b].transpose(2, 1, 0), n=n_fft, axis=1) * window[None, :, None]
+        if n_fft % hop == 0:   # overlap m: every m-th frame lies end to end, m adds in all
+            m = n_fft // hop
+            for j in range(min(m, b - a)):
+                part = frames[j::m]
+                at = (a + j) * hop
+                out[at:at + len(part) * n_fft] += part.reshape(-1, chans)
+                norm[at:at + len(part) * n_fft] += np.tile(w2, len(part))
+        else:
+            for k in range(b - a):
+                at = (a + k) * hop
+                out[at:at + n_fft] += frames[k]
+                norm[at:at + n_fft] += w2
     out /= np.maximum(norm, 1e-8)[:, None]
     out = out[n_fft // 2:]
     if length is not None:
@@ -587,6 +654,13 @@ def partials(x, sr: float, count: int = 12, low_hz: float = 40.0, high_hz: Optio
         level.append(float(mag[i]))
     top = max(level) if level else 1.0
     return {"hz": hz, "levels": [round(v / top, 4) for v in level]}
+
+
+def mask(name: str):
+    """The user's mask of that name (audio_mask): a Lane (a curve in ms from the start of the result),
+    a Field (time and one more axis), a Choice (weights per name) or a Score (notes to follow)."""
+    import audio_mask
+    return audio_mask.mask(name)
 
 
 __all__ = ["ms", "as_frames", "mono", "channels", "db", "to_db", "normalize", "fade", "pad", "mix", "reverberation_ms",

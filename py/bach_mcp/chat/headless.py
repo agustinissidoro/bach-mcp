@@ -56,7 +56,7 @@ NO_SESSION = "No conversation found"
 # default dropped send_buffer_process at 300 s while Max's listen test ran (up to LISTEN_SECONDS when
 # Freesound is searched first). The tools also send progress every 20 s (registry.PROGRESS_SECONDS); this
 # is for a client that does not count it.
-TOOL_TIMEOUT_MS = 900_000
+TOOL_TIMEOUT_MS = 1_200_000   # 20 min (his call 2026-12-08); a limit on the whole call, not on silence: progress does not reset it
 
 
 def _workdir() -> str:

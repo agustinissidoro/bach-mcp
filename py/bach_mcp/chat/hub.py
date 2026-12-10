@@ -44,6 +44,11 @@ Into the hub:
     <name> prompt <text>                      to that instance's conversation
     <name> stop                               stop its answer (or its turn in the queue)
     <name> new                                a new conversation (the old one stays in prompts/)
+    <name> runner_settings <key> <value> ...  an algorithm runner's settings (bachmcp.runner.engine.js), told
+                                              after every change; the algorithm's file last ("algorithm <file>",
+                                              the rest of the line). Kept for the page's settings view
+                                              (settings_of); the hub asks with `<name> report_settings` (to
+                                              Max) when a generator, transformer or selector joins the map
     <name> remove                             forget everything the hub holds for it: its answer
                                               (stopped, not saved) and prompts waiting, its conversation,
                                               its own profile and skills. Its prompts/<name>.jsonl is set
@@ -158,9 +163,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
 from ..audio_processing.runner import ProcessRunner, sound_models
-from ..audio_processing.settings import read_memories, read_settings
+from ..audio_processing.settings import has_settings, read_memories, read_settings
 from ..bridge.protocol import Word, line, words
-from ..prompt.skill import with_built_in, with_verbosity
+from ..prompt.skill import settings_skill, with_built_in, with_verbosity
 from ..prompt.docs import DocLibrary
 from ..prompt.skills import DOCS, SkillError, build, estimate_tokens, remove_compiled
 from ..tools.playground import prepare
@@ -169,6 +174,7 @@ from ..tools.session import BUFFER_REFERENCE, READ_ONLY, RECEIVER, TYPES, NoTarg
 from .engine import Conversation
 
 INSTANCE_COMMANDS = ("prompt", "stop", "new", "remove", "set_profile", "set_skills", "get_skills")
+ALGORITHM_TYPES = ("generator", "transformer", "selector")  # run by bachmcp.runner.js: they tell runner_settings
 # First words that are not an instance: the hub's own commands, Max's requests (bridge/max.py),
 # the lines for the server object and the page's state line.
 MAP_CHANGES = ("set_playground", "clear_instance_names_map", "add_instance_names_map", "set_active_instance", "instances")
@@ -214,6 +220,7 @@ class Hub:
         # instance -> the last skill built: (text, files, tokens, the profile's doc folders or None: no profile)
         self._began_with: Dict[str, Selection] = {}  # what each conversation in memory began with
         self.instances: Dict[str, str] = {}
+        self.runner_settings: Dict[str, Dict[str, Any]] = {}  # an algorithm runner's settings, as it told them
         self.active = ""
         self._conversations: Dict[str, Conversation] = {}
         self._clients: List[Client] = []
@@ -330,6 +337,8 @@ class Hub:
             self._set_active(said[1] if len(said) > 1 else "", said[2] if len(said) > 2 else "", echo)
         elif head == "instances":
             self._replace_map(said[1:])
+        elif len(said) >= 2 and said[1] == "runner_settings":
+            self._keep_runner_settings(said[0], said[2:])
         elif len(said) >= 2 and said[1] in INSTANCE_COMMANDS:
             name, command = said[0], said[1]
             if command == "prompt":
@@ -410,6 +419,94 @@ class Hub:
             for name in list(self.own):
                 self._build_skill(name)
                 self._report_skills(name)
+
+    # ── Settings, for the page ─────────────────────────────────────────── #
+
+    def _keep_runner_settings(self, name: str, args: List[str]) -> None:
+        """<name> runner_settings <key> <value> ... (bachmcp.runner.engine.js): kept as they come,
+        numbers as numbers; "algorithm" takes the rest of the line (a file name may have spaces)."""
+        settings: Dict[str, Any] = {}
+        i = 0
+        while i < len(args):
+            key = args[i]
+            if key == "algorithm":
+                settings[key] = " ".join(args[i + 1:])
+                break
+            value: Any = args[i + 1] if i + 1 < len(args) else ""
+            try:
+                value = int(value)
+            except ValueError:
+                try:
+                    value = float(value)
+                except ValueError:
+                    pass
+            settings[key] = value
+            i += 2
+        with self._lock:
+            self.runner_settings[name] = settings
+
+    def _ask_runner_settings(self, joined: List[Tuple[str, str]]) -> None:
+        """The algorithm runners among the instances that joined the map: asked for their settings
+        (they tell them by themselves after every change, but the hub may have started after Max)."""
+        for name, instance_type in joined:
+            if instance_type in ALGORITHM_TYPES:
+                self.bridge.send(line(name, "report_settings"))
+
+    def settings_of(self, name: str) -> Dict[str, Any]:
+        """What the page's settings view shows for one instance: its type, the skill it reads
+        (its own choice or the shared one: profile, skills, files, tokens); for an algorithm
+        instance the settings its runner told (runner_settings, {} until it has); for a buffer
+        instance the settings its runner in Max publishes (shared memory) with the memories it
+        reads and writes, published false when no runner has published them yet."""
+        with self._lock:
+            instance_type = self.instances.get(name, "")
+            playground = self.playground
+            whose, profile, skills = self._selection(name)
+            _, files, tokens, _ = self._built.get(whose, ("", [], 0, None))
+        out: Dict[str, Any] = {"name": name, "type": instance_type, "playground": playground,
+                               "skill": {"whose": "own" if whose else "shared", "profile": profile,
+                                         "skills": list(skills), "files": list(files), "tokens": tokens}}
+        with self._lock:
+            told = dict(self.runner_settings.get(name, {}))
+        if instance_type in ALGORITHM_TYPES:
+            out["runner_settings"] = told   # {} until the runner has told them
+        if instance_type == "buffer" and playground:
+            out["published"] = has_settings(playground, name)
+            held = read_settings(playground, name)
+            out["buffer_settings"] = held.as_dict()
+            out["shown"] = {"database_mix": held.mix_shown()}   # read as it applies, not the raw shares
+            out["memories"] = read_memories(playground, name)
+        return out
+
+    def overview_of(self, name: str, option: int = 0) -> Dict[str, Any]:
+        """The page's overview of one rendered option (audio_processing/overview.py, made by the runner after
+        each batch into the scratch folder): the option's file, or {"options": [...]} (the ones made) when no
+        option is asked; {"pending": True, "options": []} while none is there. Nothing is computed here."""
+        from ..audio_processing import overview
+        from ..utilities import scratch
+        with self._lock:
+            playground = self.playground
+        if not playground:
+            return {"error": "no playground yet", "options": []}
+        there = os.path.join(scratch.folder(playground), "overview")
+        mine = []
+        try:
+            for f in os.listdir(there):
+                if f.startswith(name + ".") and f.endswith(".json"):
+                    middle = f[len(name) + 1:-5]
+                    if middle.isdigit():
+                        mine.append(int(middle))
+        except OSError:
+            pass
+        mine.sort()
+        now = overview.making_now(scratch.folder(playground), name)   # the runner at it: {"option", "left"}
+        said = {"options": mine, **({"making": now} if now else {})}
+        if not option:
+            return {"name": name, **said, "pending": not mine}
+        data = overview.read(overview.path_of(scratch.folder(playground), name, option))
+        if data is None:
+            return {"name": name, "option": option, **said, "pending": True}
+        return {**data, **said}
 
     # ── The skill (prompt/skills.py) ───────────────────────────────────── #
 
@@ -540,6 +637,7 @@ class Hub:
                 self.active = name
         self._send("add_instance_names_map", name, instance_type, to_max=echo)
         self._histories([name])
+        self._ask_runner_settings([(name, instance_type)])
         if first:
             self._send("set_active_instance", name, to_max=echo)
 
@@ -562,6 +660,7 @@ class Hub:
             if joins:
                 self._send("add_instance_names_map", name, instance_type, to_max=echo)
                 self._histories([name])
+                self._ask_runner_settings([(name, instance_type)])
         with self._lock:
             known = name in self.instances
             read_only = self.instances.get(name) in READ_ONLY
@@ -600,6 +699,7 @@ class Hub:
         for name, instance_type in fresh.items():
             self._send("add_instance_names_map", name, instance_type, to_max=False)
         self._histories(list(fresh))
+        self._ask_runner_settings(list(fresh.items()))
         if moved and active:
             self._send("set_active_instance", active, to_max=False)
         self._map_answered.set()
@@ -727,6 +827,7 @@ class Hub:
             self._began_with.pop(name, None)
             self.own.pop(name, None)
             self._built.pop(name, None)
+            self.runner_settings.pop(name, None)
             self._set_aside(name)
         self._send(name, "remove", to_max=echo)
         self._send(name, "history", "[]", web_only=True)
@@ -831,7 +932,7 @@ class Hub:
         self._send(name, "thinking", web_only=True)  # the page's busy sign; Max hears the stages
         self._stage(name, "starting")
         self._report(name, "skills_size", estimate_tokens(conversation.system_prompt()))  # what this type reads
-        events = conversation.send(self._with_sound(name, target, text))
+        events = conversation.send(self._with_sound(name, target, text, getattr(conversation, "skill", "")))
         try:
             for event in events:
                 if self._stopping.is_set():
@@ -894,8 +995,9 @@ class Hub:
 
     # ── Conversations, kept in the playground ──────────────────────────── #
 
-    def _with_sound(self, name: str, target: Target, text: str) -> str:
-        """A buffer instance's prompt, with its settings (as its runner in Max holds them) and its
+    def _with_sound(self, name: str, target: Target, text: str, skill: str = "") -> str:
+        """A buffer instance's prompt, with its settings (as its runner in Max holds them), the
+        skill's parts for the settings that are on (<!-- when plans --> ...: settings_skill) and its
         sound described after it (runner.prompt_analysis); the conversation's file keeps the prompt
         as typed."""
         if target.type != "buffer":
@@ -906,9 +1008,17 @@ class Hub:
             self.processes.set_source(name, memories["source"])
         if memories.get("target"):
             self.processes.set_target(name, memories["target"])
-        settings = read_settings(self.playground, name).prompt_block(text, self.playground)
+        held = read_settings(self.playground, name)
+        settings = held.prompt_block(text, self.playground)
         if settings:
             text = f"{text}\n\n{settings}"
+        masks = self.processes.prompt_masks(name)   # the instance's masks: none, no mask workflow at all
+        if masks:
+            text = f"{text}\n\n{masks}"
+        conditions = held.skill_conditions() | ({"masks"} if masks else set())
+        parts = settings_skill(skill, "buffer", conditions, "buffer") if skill else ""
+        if parts:
+            text = f"{text}\n\n[The skill, for these settings]\n{parts}"
         self._stage(name, "analysing")
         analysis = self.processes.prompt_analysis(name)
         references = self.processes.references(name, self._references())   # the buffer_reference instances

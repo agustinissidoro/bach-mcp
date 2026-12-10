@@ -417,10 +417,13 @@ def move(x, sr: float, pan=0.0, distance=0.3, doppler: float = 0.5, room_ms: flo
     coming from far away: distance [[0, 1], [1, 0.1]]. Distance: quieter, darker, narrower, more of
     the room; doppler 0..1: the pitch bent by its speed toward or away from you (1 as in air: a car
     passing at speed drops about a tone). The path is smoothed (no jumps in pitch at its
-    breakpoints). One room, not panned. Stereo, longer by the room's tail."""
+    breakpoints). One room, not panned. Stereo, longer by the room's tail; a sound of more channels
+    travels across all of them in order (-1 the first, 1 the last) and keeps them."""
     import audio_treat as at
     from scipy.ndimage import gaussian_filter1d
-    x = ac.channels(np.asarray(ac.as_frames(x), dtype=np.float32), 2)
+    x = np.asarray(ac.as_frames(x), dtype=np.float32)
+    count = max(2, x.shape[1])   # more than two channels: it travels across all of them, in order
+    x = ac.channels(x, count)
     n = len(x)
     if n < 4:
         return x.copy()
@@ -447,9 +450,12 @@ def move(x, sr: float, pan=0.0, distance=0.3, doppler: float = 0.5, room_ms: flo
                    rng=rng).astype(np.float64)
     near = direct * (1.0 - share) * loss
     near = at.filter(near, sr, "lowpass", 18000.0 * (2200.0 / 18000.0) ** d, q=0.5).astype(np.float64)
-    mid, side = (near[:, :1] + near[:, 1:]) / 2.0, (near[:, :1] - near[:, 1:]) / 2.0 * (1.0 - 0.8 * dd)
-    near = at.pan(np.concatenate([mid + side, mid - side], axis=1).astype(np.float32), p, sr=sr)
-    out = np.zeros((max(len(room), n), 2), dtype=np.float64)
+    if count > 2:   # the direct sound one point travelling over the channels (the room by pairs, all around)
+        near = at.pan(near.mean(axis=1, keepdims=True).astype(np.float32), p, sr=sr, channels=count)
+    else:
+        mid, side = (near[:, :1] + near[:, 1:]) / 2.0, (near[:, :1] - near[:, 1:]) / 2.0 * (1.0 - 0.8 * dd)
+        near = at.pan(np.concatenate([mid + side, mid - side], axis=1).astype(np.float32), p, sr=sr)
+    out = np.zeros((max(len(room), n), count), dtype=np.float64)
     out[:len(room)] += room
     out[:n] += near
     return at._peak_safe(out)

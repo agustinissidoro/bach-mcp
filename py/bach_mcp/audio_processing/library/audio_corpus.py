@@ -46,6 +46,10 @@ find() speaks the query language of bachmcp.database (query.cpp), with words add
              many units each: per_file=1 or 2 spreads a search over more files.
     fields   descriptors to bring along ("all": every one); a unit always has id, file, path, name,
              level, parent, start_ms, end_ms, duration_ms, and the keys the query names
+    rank     {key: weight} the found units ordered by these descriptors (rank_units): a weight > 0
+             wants more, < 0 less, {"near": value, "weight": w} close to a value in the key's own
+             unit; "match" is the closeness to the words (default RANK_MATCH when not named). Each
+             unit has `rank_score` (0..1). The words still decide what is found; rank, what comes first.
 
 Freesound: the sounds found there (the freesound tool's preview fetches them and analyses them, with the core of
 bachmcp.database.mxo, into <playground>/databases/freesound.db, which only Python writes) are one more database:
@@ -104,6 +108,7 @@ class Unit:
         self.similarity: Optional[float] = None
         self.distance: Optional[float] = None
         self.style: Optional[float] = None   # its closeness to the style reference (audio_style.Reference.rank)
+        self.rank_score: Optional[float] = None   # 0..1 by the search's or the role's rank (rank_units)
         self.role: Optional[str] = None   # the recipe's material role it was taken for (audio_compose.material)
         # set by audio_compose.material: how its sound is prepared (sound() gives it prepared, raw=True as
         # found), the steps once decided, what it is meant to become, and how well it did when tried
@@ -169,6 +174,11 @@ class Unit:
         if self.preparation is None:
             self.preparation = audio_compose.unit_preparation(self, s)
         return audio_compose.apply_preparation(s, self.preparation)
+
+    def sanity(self) -> Optional[Dict[str, Any]]:
+        """{"clip": share of the samples in flat tops, "crest": dB, "flags": ["clipped", "squashed"]} of the
+        unit as the file has it (sanity_of); None when it cannot be read or is a layer. Kept per unit."""
+        return unit_sanity(self)
 
     def become(self, sr: float = 48000):
         """What the unit was chosen to become (material's becomes: the recipe's treatment, or toward
@@ -457,7 +467,7 @@ def read_span(path: str, start_ms: float, end_ms: float, sr: float) -> np.ndarra
         import librosa
         y, rate = librosa.load(path, sr=None, mono=False, offset=start_ms / 1000.0, duration=max(0.0, end_ms - start_ms) / 1000.0)
         x = np.atleast_2d(y).T.astype(np.float32)
-    if int(rate) != int(sr) and len(x):
+    if sr and int(rate) != int(sr) and len(x):   # sr None: as the file has it
         import soxr
         x = soxr.resample(x, rate, sr, quality="HQ").astype(np.float32)
     return _stereo(x)
@@ -470,6 +480,107 @@ def _stereo(x) -> np.ndarray:
     if x.ndim == 2 and x.shape[1] > 2:
         x = np.stack([x[:, 0::2].mean(axis=1), x[:, 1::2].mean(axis=1)], axis=1)
     return np.ascontiguousarray(x, dtype=np.float32)
+
+
+# ── Shared between processes ── #
+# The workers of a batch search the same databases with the same words: what that needs (each text's CLAP
+# vector, each database's matrices) is made once, kept under SHARED_CACHE, and mapped read-only by every
+# process, so 4 workers hold one copy, not 4 (2026-12-08: CLAP loaded in every worker, twice, ~1.6 GB each).
+
+SHARED_CACHE = os.environ.get("BACH_MCP_SHARED_CACHE") or os.path.expanduser("~/Library/Caches/bach-mcp/shared")
+TEXT_WAIT_SECONDS = 4.0   # a process without the model waits so long for the one that has it
+
+
+@contextlib.contextmanager
+def _locked(path: str):
+    """An exclusive lock between processes on `path` (made when missing)."""
+    import fcntl
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _key(text: str) -> str:
+    import hashlib
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:20]
+
+
+def shared_text_vector(model: str, text: str, compute) -> np.ndarray:
+    """The CLAP vector of `text` (model's), computed by one process while the others wait, then read by
+    all: only that one process loads the model."""
+    import time
+    folder = os.path.join(SHARED_CACHE, "text", re.sub(r"[^\w.-]", "_", model))
+    path = os.path.join(folder, _key(text) + ".npy")
+    owner = os.path.join(folder, ".owner")
+    try:
+        return np.load(path).astype(np.float32)
+    except (OSError, ValueError):
+        pass
+    try:   # another process has the model and is likely making this very text (the same recipe): wait for it
+        with open(owner, encoding="utf-8") as f:
+            pid = int(f.read().strip() or 0)
+        if pid and pid != os.getpid():
+            os.kill(pid, 0)
+            until = time.monotonic() + TEXT_WAIT_SECONDS
+            while time.monotonic() < until:
+                if os.path.exists(path):
+                    return np.load(path).astype(np.float32)
+                time.sleep(0.05)
+    except (OSError, ValueError):
+        pass
+    try:
+        with _locked(os.path.join(folder, ".lock")):
+            if not os.path.exists(path):
+                v = np.asarray(compute(), dtype=np.float32)
+                np.save(path + ".tmp.npy", v)
+                os.replace(path + ".tmp.npy", path)
+                with open(owner + ".tmp", "w", encoding="utf-8") as f:   # this process has the model now
+                    f.write(str(os.getpid()))
+                os.replace(owner + ".tmp", owner)
+                return v
+        return np.load(path).astype(np.float32)
+    except (OSError, ValueError):
+        return np.asarray(compute(), dtype=np.float32)
+
+
+def shared_arrays(name: str, stamp: str, build) -> Dict[str, np.ndarray]:
+    """{key: array} made by build() once for every process (name: what they are; stamp: what they were made
+    from: a new stamp makes them again and drops the old ones), mapped read-only."""
+    import shutil
+    base = _key(name)
+    folder = os.path.join(SHARED_CACHE, "arrays", base + "-" + _key(stamp))
+    done = os.path.join(folder, "done")
+
+    def mapped() -> Dict[str, np.ndarray]:
+        with open(done, encoding="utf-8") as f:
+            keys = json.load(f)
+        return {k: np.load(os.path.join(folder, f"{i}.npy"), mmap_mode="r") for i, k in enumerate(keys)}
+    try:
+        return mapped()
+    except (OSError, ValueError):
+        pass
+    try:
+        with _locked(os.path.join(SHARED_CACHE, "arrays", base + ".lock")):
+            if not os.path.exists(done):
+                made = build()
+                parent = os.path.dirname(folder)
+                for old in os.listdir(parent):   # the same arrays from an earlier state of the database
+                    if old.startswith(base + "-") and os.path.join(parent, old) != folder:
+                        shutil.rmtree(os.path.join(parent, old), ignore_errors=True)
+                os.makedirs(folder, exist_ok=True)
+                keys = list(made)
+                for i, k in enumerate(keys):
+                    np.save(os.path.join(folder, f"{i}.npy"), np.ascontiguousarray(made[k]))
+                with open(done + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(keys, f)
+                os.replace(done + ".tmp", done)
+        return mapped()
+    except (OSError, ValueError):
+        return build()
 
 
 class Corpus:
@@ -568,6 +679,21 @@ class Corpus:
             return {}
         row = self.db.execute(f"SELECT {', '.join(_q(k) for k in keys)} FROM units WHERE id = ?", (unit_id,)).fetchone()
         return {} if row is None else {k: self._value(k, row[k]) for k in keys}
+
+    def _fill(self, units: Sequence["Unit"], keys: Iterable[str]) -> None:
+        """The descriptors keys read into each of these units of this database, in a few queries."""
+        keys = [k for k in keys if k in self.columns]
+        units = [u for u in units if u.corpus is self]
+        if not keys or not units:
+            return
+        by_id = {u.id: u for u in units}
+        ids = list(by_id)
+        for at in range(0, len(ids), 500):
+            chunk = ids[at:at + 500]
+            sql = (f"SELECT id, {', '.join(_q(k) for k in keys)} FROM units "
+                   f"WHERE id IN ({', '.join('?' * len(chunk))})")
+            for row in self.db.execute(sql, chunk):
+                by_id[row["id"]].values.update({k: self._value(k, row[k]) for k in keys})
 
     def unit(self, unit_id: int, fields: Union[str, Sequence[str], None] = None) -> Unit:
         found = self._units([int(unit_id)], self._fields(fields, []))
@@ -799,12 +925,13 @@ class Corpus:
             folder = AudioConfig().model_path(name)
             if not listen.available(folder):
                 raise CorpusError(f"the database's CLAP, {name}, is not downloaded (python py/main.py download {name})")
-            self._clap = listen.Clap(folder)
+            self._clap = listen.shared("clap", folder)
         return self._clap
 
     def text_embedding(self, text: str) -> np.ndarray:
         if text not in self._texts:
-            self._texts[text] = np.asarray(self.clap().embed_text(text), dtype=np.float32)
+            model = str(self.settings.get("clap", "none"))
+            self._texts[text] = shared_text_vector(model, text, lambda: self.clap().embed_text(text))
         return self._texts[text]
 
     def sound_embedding(self, sound, sr: Optional[float] = None) -> np.ndarray:
@@ -847,12 +974,25 @@ class Corpus:
                     rows.append(v)
             if not rows:
                 raise CorpusError("no file of this database has an embedding of its CLAP yet (reanalyse it)")
-            matrix = np.stack(rows).astype(np.float32)
-            mean = matrix.mean(axis=0)
-            centred = matrix - mean
-            centred /= np.maximum(np.linalg.norm(centred, axis=1, keepdims=True), 1e-12)
-            self._embeddings = (np.array(ids), centred, mean)
+            def build():
+                matrix = np.stack(rows).astype(np.float32)
+                mean = matrix.mean(axis=0)
+                centred = matrix - mean
+                centred /= np.maximum(np.linalg.norm(centred, axis=1, keepdims=True), 1e-12)
+                return {"ids": np.array(ids), "centred": centred, "mean": mean}
+            got = self._shared_arrays(f"files-{size}", build)
+            self._embeddings = (got["ids"], got["centred"], got["mean"])
         return self._embeddings
+
+    def _shared_arrays(self, what: str, build) -> Dict[str, np.ndarray]:
+        """Arrays made from this database once for every process: saved under the shared cache, then mapped
+        read-only, so the workers of a batch read the same memory instead of each holding a copy (2026-12-08)."""
+        try:
+            st = os.stat(self.path)
+            stamp = f"{st.st_mtime_ns}-{st.st_size}-{self.clap_files}"
+        except OSError:
+            return build()
+        return shared_arrays(f"{self.path}|{what}", stamp, build)
 
     def _embedding_size(self) -> int:
         """The size of the files' CLAP embeddings (the loaded CLAP's, else the first file's; 0: none)."""
@@ -892,6 +1032,17 @@ class Corpus:
         embeds sections and attacks too, before only layers); {} when none has. Centred per level: what all
         attacks share (being short, being struck) is taken out of each, as the files' mean is of files."""
         if self._own is None or self._own[0] != size:
+            shared = self._shared_arrays(f"units-{size}", lambda: self._unit_arrays(size))
+            levels: Dict[str, tuple] = {}
+            for level in sorted({k.split("/", 1)[0] for k in shared}):
+                levels[level] = (shared[f"{level}/ids"], shared[f"{level}/files"], shared[f"{level}/out"],
+                                 shared[f"{level}/mean"])
+            self._own, self._own_row = (size, levels), None
+        return self._own[1]
+
+    def _unit_arrays(self, size: int) -> Dict[str, np.ndarray]:
+        """_unit_space's arrays, made from the database: {"<level>/ids|files|out|mean": array}."""
+        if True:
             levels: Dict[str, tuple] = {}
             if "clap" in self.columns:
                 width = size * np.dtype(self.dtype).itemsize
@@ -915,8 +1066,8 @@ class Corpus:
                         c = raw[at:at + OWN_CHUNK].astype(np.float32) - mean
                         out[at:at + OWN_CHUNK] = c / np.maximum(np.linalg.norm(c, axis=1, keepdims=True), 1e-12)
                     levels[level] = (np.array(ids, dtype=np.int64), np.array(files, dtype=np.int64), out, mean)
-            self._own, self._own_row = (size, levels), None
-        return self._own[1]
+            return {f"{level}/{k}": v for level, got in levels.items()
+                    for k, v in zip(("ids", "files", "out", "mean"), got)}
 
     def own_vector(self, unit_id: int) -> Optional[np.ndarray]:
         """A unit's own CLAP embedding, centred on its level's mean and normalised (as the search compares
@@ -1219,12 +1370,21 @@ class Corpus:
              near: Optional[Dict[str, Any]] = None, order: Optional[str] = None, limit: int = 20,
              fields: Union[str, Sequence[str], None] = None, text_files: int = 200, rng=None,
              per_file: Optional[int] = None, like=None, sr: Optional[float] = None, avoid=None,
-             kind: Optional[str] = None) -> List[Unit]:
+             kind: Optional[str] = None, rank: Optional[Dict[str, Any]] = None) -> List[Unit]:
         """Units by words (text), by a sound (like), by descriptors (where, near, order). avoid: what not to
         find, terms ("delay, music" or a list), with the instance's negative prompt (set_scope): a
         search by words or by a sound ranks away from them (files_like); other searches ignore them.
         kind: "sound", "music" or "any" (kind_of: "sound" by default for hits searched by words).
+        rank: the found units reordered by descriptors (rank_units).
         Every search looks at every unit that matches (near, random: the whole database, not a part)."""
+        if rank:
+            rank_terms(rank, self.columns)
+        found = self._find(text, level, where, near, order, limit, fields, text_files, rng, per_file, like, sr,
+                           avoid, kind)
+        return rank_units(found, rank) if rank else found
+
+    def _find(self, text, level, where, near, order, limit, fields, text_files, rng, per_file, like, sr,
+              avoid, kind) -> List[Unit]:
         self.refresh()
         terms = negative() + _terms(avoid)
         limit, per_file = int(limit), (int(per_file) if per_file else None)
@@ -1628,6 +1788,77 @@ _levels: Dict[str, Any] = {"use": None}   # the instance's database_level: the l
 _primary: Dict[str, Any] = {}   # the path corpus() opens, found once per scope (_primary_path)
 _KEY = re.compile(r"^[^/:]+:\d+$")   # "freesound:12": a unit of another database
 _negative: List[str] = []   # the instance's negative prompt, its terms
+_sanity_on = [True]         # the instance's sanity_check (set_scope)
+
+# ── Sanity: sounds that are damaged before anything is done to them ── #
+# Measured 2026-12-09 on 120 units of freesound.db (mp3 previews): reading a unit and checking it takes 5 ms,
+# 3% of a random sample is clipped (flat tops over 0.1% of its samples), the worst at 0.4%.
+CLIP_SHARE = 0.001      # flat tops (two or more samples at 0.99 of the peak, in a row) over this share: clipped
+SQUASH_CREST = 7.0      # squashed: a crest (peak over rms, dB) under this ...
+SQUASH_NEAR = 0.15      # ... with more than this share of the samples within 3 dB of the peak ...
+SQUASH_PITCHED = 0.5    # ... and pitched under this (a pure tone has a crest of 3 dB: no damage)
+SANITY_QUIET = 0.05     # a peak under this (0.05 = -26 dBFS) clips nothing: no judgement
+_sanity: Dict[tuple, Optional[Dict[str, Any]]] = {}
+
+
+def sanity_of(x: np.ndarray, pitched: Optional[float] = None) -> Dict[str, Any]:
+    """The check on samples (frames, channels) as the file has them: "clip" the share of samples in flat tops
+    (a hard clip leaves runs at the ceiling; the worst channel), "crest" dB, "near" the share within 3 dB of
+    the peak; "flags": clipped (clip >= CLIP_SHARE) and squashed (limited or saturated hard without flat
+    tops: a low crest, much of the sound at the peak, and not a tone)."""
+    x = np.abs(np.asarray(x, dtype=np.float32))
+    if x.ndim == 1:
+        x = x[:, None]
+    clip, crest, near = 0.0, None, 0.0
+    for ch in range(x.shape[1]):
+        a = x[:, ch]
+        if len(a) < 64:
+            continue
+        peak = float(a.max())
+        if peak < SANITY_QUIET:
+            continue
+        hit = a >= 0.99 * peak
+        pair = hit[1:] & hit[:-1]
+        flat = np.zeros(len(a), dtype=bool)
+        flat[1:] |= pair
+        flat[:-1] |= pair
+        share = float(flat.sum()) / len(a)
+        if share >= clip:
+            rms = float(np.sqrt(np.mean(a.astype(np.float64) ** 2))) + 1e-12
+            clip, crest, near = share, 20.0 * float(np.log10(peak / rms)), float((a >= 0.7 * peak).mean())
+    flags = []
+    if clip >= CLIP_SHARE:
+        flags.append("clipped")
+    if (crest is not None and crest < SQUASH_CREST and near > SQUASH_NEAR
+            and not (isinstance(pitched, (int, float)) and pitched >= SQUASH_PITCHED)):
+        flags.append("squashed")
+    return {"clip": round(clip, 5), "crest": None if crest is None else round(crest, 1), "near": round(near, 3),
+            "flags": flags}
+
+
+def unit_sanity(u: "Unit") -> Optional[Dict[str, Any]]:
+    """sanity_of the unit, from its file as it is (no resampling, a few ms), kept for the process."""
+    if u.level == "layer":
+        return None
+    path = _originals.get(os.path.abspath(u.path), u.path)
+    key = (path, round(float(u.start_ms)), round(float(u.end_ms)))
+    if key not in _sanity:
+        try:
+            pitched = u.get("pitched")
+        except Exception:  # noqa: BLE001 - a database without it
+            pitched = None
+        try:
+            _sanity[key] = sanity_of(read_span(u.path, u.start_ms, u.end_ms, None), pitched)
+        except Exception:  # noqa: BLE001 - unreadable: not judged
+            _sanity[key] = None
+        if len(_sanity) > 20000:
+            _sanity.pop(next(iter(_sanity)))
+    return _sanity[key]
+
+
+def sanity_on() -> bool:
+    """The instance's sanity_check (set_scope)."""
+    return bool(_sanity_on[0])
 NEGATIVE_WEIGHT = 1.0       # score - this x the match to the nearest negative term (measured 2026-11-28: 0.5 too weak)
 NEGATIVE_TAG_WEIGHT = 0.5   # score - this x the tagger's score of a label a negative term names (Corpus.tag_penalty)
 TEXT_TAG_WEIGHT = 0.25      # score + this x the tagger's score of a label the search's words name (Corpus.tag_boost)
@@ -1647,6 +1878,113 @@ LABEL_ALIASES = {"delay": "Echo", "echoes": "Echo", "reverb": "Reverberation", "
                  "talking": "Speech", "talk": "Speech", "drums": "Drum kit", "song": "Music", "songs": "Music",
                  "singer": "Singing", "barking": "Bark", "traffic": "Traffic noise, roadway noise",
                  "crowd": "Crowd", "birds": "Bird", "birdsong": "Bird vocalization, bird call, song"}
+
+
+RANK_MATCH = 0.5   # rank: the weight of the closeness to the words when the rank does not name "match"
+RANK_SPECIAL = ("match",)
+
+
+def rank_terms(rank: Any, columns: Optional[Iterable[str]] = None) -> List[Tuple[str, float, Optional[float]]]:
+    """A rank ({key: weight or {"near": value, "weight": w}}) as [(key, weight, near or None)], checked:
+    every key a descriptor of `columns` (when given) or "match"; "match" added at RANK_MATCH when not
+    named. CorpusError says what is wrong."""
+    if rank is None:
+        return []
+    if not isinstance(rank, dict) or not rank:
+        raise CorpusError('rank is {"<descriptor>": weight, ...}: > 0 wants more, < 0 less, '
+                          '{"near": value, "weight": w} close to a value; "match": the words')
+    known = set(columns) if columns is not None else None
+    out: List[Tuple[str, float, Optional[float]]] = []
+    for key, said in rank.items():
+        key = str(key)
+        if known is not None and key not in RANK_SPECIAL and key not in known:
+            raise CorpusError(f"rank: no descriptor {key}")
+        if isinstance(said, dict):
+            if "near" not in said:
+                raise CorpusError(f'rank {key}: {{"near": value, "weight": w}}')
+            try:
+                out.append((key, float(said.get("weight", 1.0)), float(said["near"])))
+            except (TypeError, ValueError):
+                raise CorpusError(f"rank {key}: near and weight are numbers") from None
+            continue
+        if isinstance(said, bool) or not isinstance(said, (int, float)):
+            raise CorpusError(f"rank {key}: a weight (a number: > 0 more, < 0 less) or {{\"near\": value}}")
+        out.append((key, float(said), None))
+    if not any(k == "match" for k, _, _ in out):
+        out.append(("match", RANK_MATCH, None))
+    return out
+
+
+def _percentiles(values: Sequence[Optional[float]]) -> np.ndarray:
+    """Each value's place among the others, 0 (lowest) .. 1 (highest), ties alike; None: nan."""
+    v = np.array([np.nan if x is None else float(x) for x in values], dtype=np.float64)
+    out = np.full(len(v), np.nan)
+    ok = np.isfinite(v)
+    n = int(ok.sum())
+    if n == 1:
+        out[ok] = 1.0
+    elif n > 1:
+        from scipy.stats import rankdata
+        out[ok] = (rankdata(v[ok], method="average") - 1.0) / (n - 1.0)
+    return out
+
+
+def rank_scores(rows: Sequence[Any], rank: Any, value: Callable[[Any, str], Optional[float]],
+                group: Optional[Callable[[Any], Any]] = None) -> np.ndarray:
+    """0..1 for each row by the rank (rank_terms): each key's percentile among the rows (a weight < 0
+    flips it; near: by closeness to the value), weighed and summed over the weights' total. A value
+    the row lacks (the pitch of a noise) is its key's worst. value(row, key): the row's value ("match":
+    its closeness to the words). group(row): rows compared only within their group for "match" (each
+    database's similarities are its own scale)."""
+    terms = rank_terms(rank)
+    n = len(rows)
+    if not n or not terms:
+        return np.zeros(n)
+    total = sum(abs(w) for _, w, _ in terms) or 1.0
+    score = np.zeros(n)
+    for key, w, near in terms:
+        if w == 0:
+            continue
+        raw = [value(r, key) for r in rows]
+        raw = [None if x is None or isinstance(x, (str, bytes)) else float(x) for x in raw]
+        if near is not None:
+            raw = [None if x is None else -abs(x - near) for x in raw]
+        if key == "match" and group is not None:
+            pct = np.full(n, np.nan)
+            groups: Dict[Any, List[int]] = {}
+            for i, r in enumerate(rows):
+                groups.setdefault(group(r), []).append(i)
+            for idx in groups.values():
+                pct[idx] = _percentiles([raw[i] for i in idx])
+        else:
+            pct = _percentiles(raw)
+        if w < 0 and near is None:
+            pct = 1.0 - pct
+        score += abs(w) * np.nan_to_num(pct, nan=0.0)
+    return score / total
+
+
+def rank_units(units: Sequence[Unit], rank: Any) -> List[Unit]:
+    """The units best first by the rank (rank_scores; ties keep their order), each with `rank_score`;
+    the rank's descriptors read along. Unchanged without a rank."""
+    units = list(units)
+    if not rank or not units:
+        return units
+    keys = [k for k, _, _ in rank_terms(rank) if k not in RANK_SPECIAL]
+    for c in {id(u.corpus): u.corpus for u in units}.values():
+        rank_terms(rank, c.columns)   # a key this database lacks: said now
+        mine = [u for u in units if u.corpus is c]
+        missing = [k for k in keys if any(k not in u.values for u in mine)]
+        if missing:
+            c._fill(mine, missing)
+
+    def value(u: Unit, key: str) -> Optional[float]:
+        return u.similarity if key == "match" else u.values.get(key)
+    scores = rank_scores(units, rank, value, group=lambda u: getattr(u.corpus, "path", None))
+    for u, s in zip(units, scores):
+        u.rank_score = float(s)
+    order = sorted(range(len(units)), key=lambda i: -scores[i])
+    return [units[i] for i in order]
 
 
 def _terms(value) -> List[str]:
@@ -1699,6 +2037,7 @@ def set_scope(scope: Optional[Dict[str, Any]]) -> None:
     levels = [str(l).strip().lower() for l in (scope or {}).get("levels") or []]
     _levels["use"] = [l for l in dict.fromkeys(levels) if l in LEVELS] or None
     _negative[:] = _terms((scope or {}).get("negative"))
+    _sanity_on[0] = bool((scope or {}).get("sanity", True))
     reference = list((scope or {}).get("reference") or [])
     if reference or "audio_style" in sys.modules:
         import audio_style
@@ -2028,9 +2367,13 @@ def find_all(sources: Sequence[Corpus], **query: Any) -> List[Unit]:
     the databases share a CLAP; a database of another CLAP comes in by rank). By near, by distance; by
     an order, by that descriptor; random, taken by turns. A database that cannot answer (a descriptor
     it lacks) is left out, unless none can."""
+    query = dict(query)
+    ranking = query.pop("rank", None)
     lists, errors = [], []
     for c in sources:
         try:
+            if ranking:
+                rank_terms(ranking, c.columns)
             lists.append(c.find(**query))
         except CorpusError as exc:
             errors.append(exc)
@@ -2073,8 +2416,12 @@ def find_all(sources: Sequence[Corpus], **query: Any) -> List[Unit]:
         merged.sort(key=lambda u: (u.get(key) is None, flip * float(u.get(key) or 0.0)))
     elif compared:
         merged.sort(key=lambda u: np.inf if u.similarity is None else -u.similarity)
+    if ranking:
+        merged = rank_units(merged, ranking)
     limit = int(query.get("limit") or 20)
-    return _with_mix(merged, limit) if mix() else _with_freesound(merged, limit)
+    # no database_mix (-1 -1): the best ones, whatever database they are in (his rule 2026-12-09: every sound
+    # equally eligible; the Freesound minimum of 2026-12-04 is gone)
+    return _with_mix(merged, limit) if mix() else merged[:limit]
 
 
 def place() -> List[Any]:
@@ -2150,29 +2497,6 @@ def _with_mix(merged: List[Unit], limit: int) -> List[Unit]:
     return out
 
 
-FREESOUND_SHARE = 0.5   # of a search over several databases, Freesound's part at least (when it found that many)
-
-
-def _with_freesound(merged: List[Unit], limit: int) -> List[Unit]:
-    """The merged list cut to limit, in its order, except that Freesound's units are never fewer than
-    FREESOUND_SHARE of any beginning of it (while it has any left): with Freesound on, a role uses its
-    sounds too, however the databases' similarities compare."""
-    fs = [u for u in merged if os.path.basename(u.corpus.path) == FREESOUND_DB]
-    if not fs or len(fs) == len(merged):
-        return merged[:limit]
-    rest = [u for u in merged if os.path.basename(u.corpus.path) != FREESOUND_DB]
-    out: List[Unit] = []
-    taken = 0   # Freesound's so far
-    while len(out) < limit and (fs or rest):
-        due = taken < int((len(out) + 1) * FREESOUND_SHARE)
-        if fs and (not rest or due or merged.index(fs[0]) < merged.index(rest[0])):
-            out.append(fs.pop(0))
-            taken += 1
-        else:
-            out.append(rest.pop(0))
-    return out
-
-
 def _q(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
@@ -2189,4 +2513,4 @@ def apart(vectors: Sequence[np.ndarray]) -> float:
     return float((n * n - n - (sims.sum() - np.trace(sims))) / (n * n - n))
 
 
-__all__ = ["own_vectors", "negative", "NEGATIVE_WEIGHT", "NEGATIVE_TAG_WEIGHT", "LABEL_ALIASES", "corpus", "corpora", "unit", "find_all", "FREESOUND_SHARE", "mix", "source_of", "place", "files_in", "unit_vectors", "freesound", "freesound_info", "freesound_path", "FREESOUND_DB", "set_originals", "Corpus", "Unit", "CorpusError", "read_span", "database_path", "set_scope", "LEVELS", "apart", "split_layers", "layers_of", "LAYER_KINDS"]
+__all__ = ["own_vectors", "negative", "NEGATIVE_WEIGHT", "NEGATIVE_TAG_WEIGHT", "LABEL_ALIASES", "corpus", "corpora", "unit", "find_all", "mix", "source_of", "place", "files_in", "unit_vectors", "freesound", "freesound_info", "freesound_path", "FREESOUND_DB", "set_originals", "Corpus", "Unit", "CorpusError", "read_span", "database_path", "set_scope", "LEVELS", "apart", "split_layers", "layers_of", "LAYER_KINDS"]

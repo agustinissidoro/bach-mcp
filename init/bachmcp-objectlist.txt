@@ -19,4 +19,7 @@ max oblist "bachmcp" bachmcp.pshmbuffer~;
 max oblist "bachmcp" bachmcp.database.render~;
 max oblist "bachmcp" bachmcp.soundref~;
 max oblist "bachmcp" bachmcp.soundrender~;
+max oblist "bachmcp" bachmcp.renderer~;
 max oblist "bachmcp" bachmcp.value;
+max oblist "bachmcp" bachmcp.mask.1d;
+max oblist "bachmcp" bachmcp.mask.2d;

@@ -27,6 +27,12 @@ a mode, the whole file is used. The markers themselves never reach the model.
 The line <!-- library api --> (in the buffer skill) becomes the recipe library's exact calls and
 arguments, made from its code each time (with_library_api).
 
+A part may also wait for a setting of the instance (a buffer's plans, listen ...):
+    <!-- when plans --> ... <!-- /when -->
+is never in the system prompt; the hub adds it after the settings, with each prompt, only while
+that setting is on (BufferSettings.skill_conditions, settings_skill). The rules for a mode that
+is off are then never read.
+
 A second pair says how much the model says after it sends an algorithm,
 chosen by [algo] verbose in bachmcp.toml (with_verbosity, applied first):
     <!-- verbose -->   what follows is kept when verbose = true
@@ -93,10 +99,28 @@ def _readers(marker: str) -> Set[str]:
     return out
 
 
+_WHEN = re.compile(r"^<!--\s*when\s+([\w ]+?)\s*-->[ \t]*\n?(.*?)^<!--\s*/when\s*-->[ \t]*\n?", re.M | re.S)
+
+
+def settings_skill(text: str, mode: Optional[str], conditions: Set[str], instance_type: Optional[str] = None) -> str:
+    """The parts of a skill text (for this mode and type) that wait for a setting, <!-- when <its
+    name> -->, of those in `conditions` ("" when none): what the hub adds after the settings."""
+    if not conditions or "<!--" not in text:
+        return ""
+    whole = _parts(text, mode, True, instance_type)
+    kept = [m.group(2).strip() for m in _WHEN.finditer(whole) if set(m.group(1).split()) & set(conditions)]
+    return with_library_api("\n\n".join(kept) + "\n") if kept else ""
+
+
 def skill_for(text: str, mode: Optional[str] = None, verbose: bool = True, instance_type: Optional[str] = None) -> str:
     """The parts of a skill text for this mode and type of instance (None: every type of the
     mode; no mode: all of it), markers removed. Verbosity markers still in it are resolved with
-    `verbose` (Config.skill_source resolves them first with [algo] verbose, so then there are none left)."""
+    `verbose` (Config.skill_source resolves them first with [algo] verbose, so then there are none left).
+    The parts that wait for a setting (<!-- when ... -->) are left out: settings_skill gives them."""
+    return with_library_api(re.sub(r"\n{3,}", "\n\n", _WHEN.sub("", _parts(text, mode, verbose, instance_type))).strip() + "\n")
+
+
+def _parts(text: str, mode: Optional[str], verbose: bool, instance_type: Optional[str]) -> str:
     text = with_verbosity(text, verbose)
     wanted = {instance_type} if instance_type else set(MODE_TYPES[mode]) if mode else set(_TYPES)
     out: List[str] = []
@@ -116,7 +140,7 @@ def skill_for(text: str, mode: Optional[str] = None, verbose: bool = True, insta
         pos = m.end()
     if (opened[-1] if opened else set(_TYPES)) & wanted:
         out.append(text[pos:])
-    return with_library_api(re.sub(r"\n{3,}", "\n\n", "".join(out)).strip() + "\n")
+    return "".join(out)
 
 
 LIBRARY_API_MARKER = "<!-- library api -->"
@@ -125,7 +149,8 @@ LIBRARY_API_MARKER = "<!-- library api -->"
 def with_library_api(text: str) -> str:
     """The text with the line <!-- library api --> replaced by the recipe library's exact calls, made
     from its code (tools/library_api.py): the buffer skill's sheet of names and arguments."""
-    if LIBRARY_API_MARKER not in text:
+    if LIBRARY_API_MARKER not in text and "<!-- library api space -->" not in text \
+            and "<!-- library api masks -->" not in text:
         return text
     from ..tools.library_api import expand
     return expand(text)
@@ -182,4 +207,4 @@ def load_skill(mode: Optional[str] = None, raw: bool = False, path: str = SKILL_
 
 
 __all__ = ["SKILL_PATH", "GEN_SKILL_PATH", "BUFFER_SKILL_PATH", "QUANTIZER_SKILL_PATH", "MODE_TYPES", "read_skill", "with_verbosity",
-           "skill_for", "with_library_api", "closed", "with_gen", "with_buffer", "with_built_in", "load_skill"]
+           "skill_for", "settings_skill", "with_library_api", "closed", "with_gen", "with_buffer", "with_built_in", "load_skill"]

@@ -1,0 +1,229 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<?xml-stylesheet href="./_c74_ref.xsl" type="text/xsl"?>
+
+<c74object name="bachmcp.mask.2d" module="bachmcp" category="bachmcp">
+	<digest>Masks painted over time and up an axis, one lane each</digest>
+	<description>Masks over time and up an axis (pitch, azimuth, elevation, frequency, distance, amount, or your own), stacked as lanes: each a field of weights from 0 to 1, painted. The same box as <o>bachmcp.mask.1d</o>, with a second dimension. <m>mask &lt;name&gt; [&lt;axis&gt;]</m> makes one (pitch by default); <m>&lt;name&gt; &lt;verb&gt;</m> tells that mask only (<m>space gradient</m>), <m>&lt;verb&gt;</m> alone tells every mask (<m>clear</m>). On the lane under the mouse the brush is a disc: drag adds, option-drag subtracts, shift-drag blurs; the wheel sizes it, shift-wheel sharpens or softens its edge, cmd-wheel sets its strength (0.10 by default, so the weight comes in layers). The axis is written on each lane's left edge. After every change it sends <m>dictionary &lt;name&gt;</m>, nothing else: one Max dictionary with a dictionary inside it for each mask (kind field: rows low to high, a column every resolution ms). Through <m>prepend call buffer_mask</m> to <o>bachmcp.python</o> running the buffer runner, they are the instance's masks; a recipe reads one as <i>ac.mask("&lt;name&gt;")</i>. Saved with the patch; nothing is sent on reopening.</description>
+	<metadatalist>
+		<metadata name="author">Agustín Issidoro</metadata>
+		<metadata name="tag">bachmcp</metadata>
+		<metadata name="tag">mask</metadata>
+		<metadata name="tag">paint</metadata>
+	</metadatalist>
+	<inletlist>
+		<inlet id="0" type="">
+			<digest>Attributes and messages</digest>
+		</inlet>
+	</inletlist>
+	<outletlist>
+		<outlet id="0" type="">
+			<digest>dictionary &lt;name&gt;: every mask, a dictionary each (to prepend call buffer_mask, then bachmcp.python)</digest>
+		</outlet>
+	</outletlist>
+	<objarglist>
+		<objarg name="names" optional="1" type="list">
+			<digest>Mask names</digest>
+			<description>A mask for each name, the name a recipe reads it by (letters, digits, _ - .; not a message of the box). None: the box starts empty.</description>
+		</objarg>
+	</objarglist>
+	<methodlist>
+		<method name="mask">
+			<digest>New masks</digest>
+			<description>mask &lt;name&gt; [&lt;axis&gt;] ...: a new mask, a lane, for each name; an axis preset after a name sets its axis (pitch otherwise).</description>
+		</method>
+		<method name="anything">
+			<digest>To one mask</digest>
+			<description>&lt;name&gt; &lt;verb&gt; &lt;args...&gt;: the verb to that mask only (e.g. melody clear, space gradient). Without a name, a verb goes to every mask.</description>
+		</method>
+		<method name="remove">
+			<digest>Masks go</digest>
+			<description>&lt;name&gt; remove: that mask; remove: every mask.</description>
+		</method>
+		<method name="bang">
+			<digest>The dictionary again, every mask (the runner does not save masks: send it after the runner starts).</digest>
+			<description>The dictionary again, every mask (the runner does not save masks: send it after the runner starts).</description>
+		</method>
+		<method name="target">
+			<digest>target &lt;word&gt; | none</digest>
+			<description>target &lt;word&gt; | none: what it is bound to (e.g. density, pan); none: free.</description>
+		</method>
+		<method name="axis">
+			<digest>The axis</digest>
+			<description>axis &lt;pitch|azimuth|elevation|frequency|distance|amount&gt;: a preset, the rows resampled to its own; axis &lt;name&gt; &lt;unit&gt; &lt;low&gt; &lt;high&gt; [log]: your own (units mc, deg, hz, db, m, ms, none), the rows kept.</description>
+		</method>
+		<method name="follow">
+			<digest>follow &lt;0..1&gt;</digest>
+			<description>follow &lt;0..1&gt;: how closely the recipe must follow it.</description>
+		</method>
+		<method name="about">
+			<digest>about &lt;words...&gt;</digest>
+			<description>about &lt;words...&gt;: what it is for, for the model.</description>
+		</method>
+		<method name="name">
+			<digest>name &lt;word&gt;</digest>
+			<description>&lt;mask&gt; name &lt;word&gt;: renames that mask.</description>
+		</method>
+		<method name="clear">
+			<digest>Every cell 0.</digest>
+			<description>Every cell 0.</description>
+		</method>
+		<method name="fill">
+			<digest>fill &lt;0..1&gt;</digest>
+			<description>fill &lt;0..1&gt;: every cell.</description>
+		</method>
+		<method name="invert">
+			<digest>Every cell becomes 1 minus itself.</digest>
+			<description>Every cell becomes 1 minus itself.</description>
+		</method>
+		<method name="gradient">
+			<digest>gradient &lt;from&gt; &lt;to&gt; [&lt;start_ms&gt; &lt;end_ms&gt;]</digest>
+			<description>gradient &lt;from&gt; &lt;to&gt; [&lt;start_ms&gt; &lt;end_ms&gt;]: a ramp over that part; the rest kept.</description>
+		</method>
+		<method name="noise">
+			<digest>noise &lt;amount&gt; [&lt;seed&gt;]</digest>
+			<description>noise &lt;amount&gt; [&lt;seed&gt;]: every cell moved by chance; the same seed, the same noise.</description>
+		</method>
+		<method name="feather">
+			<digest>feather &lt;cells&gt;</digest>
+			<description>feather &lt;cells&gt;: softened all along.</description>
+		</method>
+		<method name="playhead">
+			<digest>playhead &lt;ms&gt;</digest>
+			<description>playhead &lt;ms&gt;: a line there (-1 hides it).</description>
+		</method>
+		<method name="key">
+			<digest>key &lt;ascii&gt; (from [key])</digest>
+			<description>key &lt;ascii&gt; (from [key]): [ ] smaller / bigger brush, { } softer / sharper, while the pointer is over the box.</description>
+		</method>
+		<method name="mouse">
+			<digest>drag adds, option-drag subtracts, shift-drag blurs; wheel</digest>
+			<description>drag adds, option-drag subtracts, shift-drag blurs; wheel: size, shift-wheel: edge (up sharpens), cmd-wheel: strength.</description>
+		</method>
+	</methodlist>
+	<attributelist>
+		<attribute name="length" get="1" set="1" type="float" size="1">
+			<digest>Length (ms)</digest>
+			<description>Its duration in ms. A new length keeps the painted times: cut at the end, or 0 after.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="30000." />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Length (ms)" />
+			</attributelist>
+		</attribute>
+		<attribute name="resolution" get="1" set="1" type="float" size="1">
+			<digest>Resolution (ms a cell)</digest>
+			<description>How long one cell is, in ms; the cells are resampled. At most 20000 cells.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="50." />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Resolution (ms a cell)" />
+			</attributelist>
+		</attribute>
+		<attribute name="radius" get="1" set="1" type="float" size="1">
+			<digest>Brush size (px)</digest>
+			<description>The brush's half width in pixels. Also the wheel, or the keys [ and ].</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="24." />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Brush size (px)" />
+			</attributelist>
+		</attribute>
+		<attribute name="strength" get="1" set="1" type="float" size="1">
+			<digest>Brush strength</digest>
+			<description>How much one pass of the brush gives (0..1). Also cmd-wheel.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="0.1" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Brush strength" />
+			</attributelist>
+		</attribute>
+		<attribute name="hardness" get="1" set="1" type="float" size="1">
+			<digest>Brush hardness</digest>
+			<description>The brush's edge: 0 falls softly from its centre, 1 is full to its rim. Also shift-wheel, or the keys { and }.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="0.5" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Brush hardness" />
+			</attributelist>
+		</attribute>
+		<attribute name="show_grid" get="1" set="1" type="int" size="1">
+			<digest>Show grid and times</digest>
+			<description>A line every grid_unit ms, with its time as often as there is room. Off by default.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Show grid and times" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="grid_unit" get="1" set="1" type="float" size="1">
+			<digest>Grid unit (ms)</digest>
+			<description>The time between grid lines.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="1000." />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Grid unit (ms)" />
+			</attributelist>
+		</attribute>
+		<attribute name="grid_color" get="1" set="1" type="float" size="4">
+			<digest>Grid color</digest>
+			<description>The grid lines.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="1. 1. 1. 0.12" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Grid color" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="rgba" />
+			</attributelist>
+		</attribute>
+		<attribute name="bgcolor" get="1" set="1" type="float" size="4">
+			<digest>Background (frame) color</digest>
+			<description>The frame around the lane.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="0. 0. 0. 1." />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Background (frame) color" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="rgba" />
+			</attributelist>
+		</attribute>
+		<attribute name="lanecolor" get="1" set="1" type="float" size="4">
+			<digest>Empty color</digest>
+			<description>The lane where the weight is 0.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="0.13 0.13 0.14 1." />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Empty color" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="rgba" />
+			</attributelist>
+		</attribute>
+		<attribute name="color" get="1" set="1" type="float" size="4">
+			<digest>Painted color</digest>
+			<description>The lane where the weight is 1; between, the weight.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="1. 1. 1. 1." />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Painted color" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="rgba" />
+			</attributelist>
+		</attribute>
+		<attribute name="textcolor" get="1" set="1" type="float" size="4">
+			<digest>Brush and playhead color</digest>
+			<description>The brush and the playhead. The name is dark or light by what is under it.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="1. 1. 1. 0.55" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Brush and playhead color" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="rgba" />
+			</attributelist>
+		</attribute>
+		<attribute name="show_name" get="1" set="1" type="int" size="1">
+			<digest>Show name</digest>
+			<description>The names inside the lanes.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="1" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Show name" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="frame" get="1" set="1" type="float" size="1">
+			<digest>Frame (px)</digest>
+			<description>The frame's width.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="3." />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Frame (px)" />
+			</attributelist>
+		</attribute>
+	</attributelist>
+	<seealsolist>
+		<seealso name="bachmcp.mask.1d" />
+		<seealso name="bachmcp.python" />
+		<seealso name="bachmcp.soundrender~" />
+	</seealsolist>
+</c74object>

@@ -50,7 +50,10 @@ name comes first, as the hub takes them:
                                                        (settings.py); buffer_settings database <database> ...
                                                        is call database below, buffer_settings target <name>
                                                        is call buffer_process_target
-    call buffer_process_stop [<name>]                  end the run in progress
+    (masks: no message. [bachmcp.mask.1d] / [bachmcp.mask.2d] -> [bachmcp.shmdict <name>]: every run
+     reads that memory when it starts, ac.mask("<mask>"). They travel with the recipe ("masks" in
+     recipes/<name>.json): masks sent replace the recipe's; none sent (a patch reopened), the recipe's)
+    call buffer_process_stop [<name>]                end the run in progress
     call buffer_panel [<name>] <verb> <words> ...      the panel's own verbs (runner.py): open, run,
                                                        candidate <n>|all, candidates <role> [<unit>],
                                                        pin <role> <unit> ..., unpin <role>,
@@ -426,6 +429,10 @@ def buffer_process_param(*args):
 @on
 def buffer_settings(*args):
     who, rest = _who("buffer_settings", args, 1)
+    if not rest:   # a value with no setting before the name is set ("buffer_settings 2"): said, nothing set
+        print(f"buffer_settings {' '.join(map(str, args))}: a setting and its value, e.g. buffer_settings channels 2",
+              file=sys.stderr, flush=True)
+        return
     key = str(rest[0]).lower()
     if key == "database":   # the same as call database, for this instance
         _set_database(who, _words(rest[1:]))

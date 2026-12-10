@@ -42,6 +42,9 @@ A request:  {"load": {"file": ...}}     the file executed (its imports, what it 
             with its line. It drops a listen's result not yet committed, unless "keep_listen": true
             (commit's own load). {"forget": {}} drops it too (a commit refused in the runner)
 
+A request:  {"masks": {"scope": <the instance's, with its masks>}}   the [Masks] block of a prompt:
+An answer:  {"ok": true, "text": <each mask described, its shape, the length>}   ("" with no masks)
+
 A request:  {"describe": {"shm": <shm>, "title": ..., "goal": <the prompt>, "models": {"tagger": <path>, "clap": <path>}}}
 An answer:  {"ok": true, "text": <analysis.describe, with the labels and CLAP lines>, "features": {...},
              "similarity": <CLAP, sound to goal, or null>}       (no such memory: "text" says so)
@@ -99,6 +102,7 @@ import numpy as np  # noqa: E402
 from bach_mcp.utilities.shmbuffer import NoShmBuffer, PShmBuffer, ShmBuffer, is_plain  # noqa: E402
 
 MAX_CHANNELS = 64
+CHANNELS = [2]   # every result's channels: the instance's channels setting (set_scope)
 TEST_SR = 48000.0
 TEST_MS = 2000
 
@@ -215,16 +219,23 @@ def uses_corpus(path: str) -> bool:
 _result: Dict[str, Any] = {}   # the last run's Canvas or Sound, as process returned it
 
 
-def output(result: Any, sr: float) -> Tuple[np.ndarray, float, List[str]]:
-    """What process returned as (frames, channels) float32 and its rate, with warnings.
+def output(result: Any, sr: float, length_ms: Optional[float] = None) -> Tuple[np.ndarray, float, List[str]]:
+    """What process returned as (frames, channels) float32 and its rate, with warnings. length_ms (the run's
+    length, RUN_LENGTH): a Canvas is rendered that long, other samples cut (faded) or filled with silence to it.
     Raises ProcessError when it is not samples."""
     _made.clear()
     _result.clear()
+    warnings = []
     if type(result).__name__ in ("Canvas", "Sound") and type(result).__module__ == "audio_compose":
         _result["made"] = result   # the listen test measures a Canvas's layers
         import audio_compose
         if isinstance(result, audio_compose.Canvas):
             result.auto_finish = True   # a recipe's mix ends with ae.finish, once, unless a master made it
+            if length_ms is not None and result.length_ms != length_ms:
+                if result.length_ms is not None:
+                    warnings.append(f"the canvas was made {result.length_ms:g} ms long; the run lasts {length_ms:g} ms "
+                                    f"({_length_why()}): rendered that long")
+                result.length_ms = float(length_ms)
         samples = result.render() if isinstance(result, audio_compose.Canvas) else result.samples
         engines = sys.modules.get("audio_engines")
         if not isinstance(result, audio_compose.Canvas) and engines is not None and engines.FINISHED[0] == _finish_mark[0]:
@@ -256,7 +267,15 @@ def output(result: Any, sr: float) -> Tuple[np.ndarray, float, List[str]]:
         raise ProcessError("process returned no frames")
     if not np.all(np.isfinite(y)):
         raise ProcessError("process returned NaN or infinite samples")
-    warnings = []
+    if length_ms is not None:
+        y = _fit_length(y, sr, length_ms)
+    if y.shape[1] != CHANNELS[0]:   # the channels setting: always that many
+        if y.shape[1] > 1:
+            warnings.append(f"process returned {y.shape[1]} channels, made {CHANNELS[0]} (the channels setting: "
+                            + ("summed" if CHANNELS[0] == 1 else "the last dropped" if y.shape[1] > CHANNELS[0]
+                               else "cycled") + ")")
+        y = (np.mean(y, axis=1, keepdims=True) if CHANNELS[0] == 1
+             else y[:, [k % y.shape[1] for k in range(CHANNELS[0])]]).astype(np.float32)
     peak = float(np.max(np.abs(y)))
     if peak == 0:
         warnings.append("the result is silent")
@@ -265,6 +284,25 @@ def output(result: Any, sr: float) -> Tuple[np.ndarray, float, List[str]]:
     if peak > 0:
         warnings += level_falls(y, sr) + level_buried(y, sr)
     return y, sr, warnings
+
+
+def _length_why() -> str:
+    return "the length_ms setting" if RUN_LENGTH_SAID[0] else "the masks' length"
+
+
+RUN_LENGTH_SAID = [False]   # the run's length came from the length_ms setting (else from the masks)
+
+
+def _fit_length(y: np.ndarray, sr: float, length_ms: float) -> np.ndarray:
+    """y exactly length_ms long: cut with a fade out (a tenth of it, at most 1 s), or silence after it."""
+    total = max(1, int(round(float(length_ms) * sr / 1000.0)))
+    if len(y) > total:
+        y = y[:total].copy()
+        n = max(1, min(int(total * 0.1), int(sr)))
+        y[-n:] *= np.linspace(1.0, 0.0, n, dtype=np.float32)[:, None]
+    elif len(y) < total:
+        y = np.pad(y, ((0, total - len(y)), (0, 0)))
+    return y
 
 
 BURIED_DB = 24.0      # this far under the loudest second ...
@@ -379,11 +417,16 @@ def _resident_bytes() -> int:
 
 
 _proc: Dict[str, Any] = {}
-_memory = {"running": False, "over": 0}   # a recipe running; the memory it reached when stopped (0: not stopped)
+# a recipe running; the memory it reached when stopped (0: not stopped); the most resident memory since the
+# last request began (what the runner budgets its workers by); the limit the runner gave (0: memory_limit's own)
+_memory = {"running": False, "over": 0, "peak": 0, "limit": 0, "stopped": False}
 
 
 def memory_limit() -> int:
-    """The memory a worker may use while a recipe runs: BACHMCP_WORKER_MEMORY_GB, else 40% of the computer's."""
+    """The memory a worker may use while a recipe runs: the runner's share for it (request "memory_limit_gb":
+    all workers together within one budget), else BACHMCP_WORKER_MEMORY_GB, else 40% of the computer's."""
+    if _memory["limit"] > 0:
+        return int(_memory["limit"])
     try:
         return int(float(os.environ["BACHMCP_WORKER_MEMORY_GB"]) * 2 ** 30)
     except (KeyError, ValueError):
@@ -394,6 +437,29 @@ def memory_limit() -> int:
         return 0
 
 
+def give_back_memory() -> None:
+    """Freed memory returned to the system. The allocator keeps what numpy and the plugins free for itself, so
+    a worker used to stay at its highest point for good (2026-12-08: 1.6 GB resident after one 62 s STFT was
+    freed, 0.07 GB after this; several workers each holding their peak made ~90 GB)."""
+    import gc
+    gc.collect()
+    _relieve()
+
+
+def _relieve() -> None:
+    """The allocator's free pages returned to the system (safe from any thread)."""
+    try:
+        import ctypes
+        if sys.platform == "darwin":
+            if "system" not in _proc:
+                _proc["system"] = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            _proc["system"].malloc_zone_pressure_relief(None, ctypes.c_size_t(0))
+        elif sys.platform.startswith("linux"):
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:  # noqa: BLE001 — nothing to give back with: the memory stays with the worker
+        pass
+
+
 def _watch_memory(limit: int, every: float = 0.2) -> None:
     """While a recipe runs, its memory: past limit, the recipe is stopped where it is (KeyboardInterrupt in the
     main thread, which call turns into an error naming its line) instead of growing until the system kills the
@@ -401,10 +467,16 @@ def _watch_memory(limit: int, every: float = 0.2) -> None:
     import _thread
     while True:
         time.sleep(every)
+        used = _resident_bytes()
+        _memory["peak"] = max(_memory["peak"], used)
         if _memory["running"] and not _memory["over"]:
-            used = _resident_bytes()
+            limit = memory_limit()
+            if used > limit:   # what is only freed, not in use, first
+                _relieve()
+                used = _resident_bytes()
             if used > limit:
                 _memory["over"] = used
+                _memory["stopped"] = True   # this request: a failure it answers is the memory's (the runner may retry)
                 _thread.interrupt_main()
 
 
@@ -413,6 +485,16 @@ def start_memory_watch() -> None:
     if limit > 0 and _resident_bytes() > 0:
         import threading
         threading.Thread(target=_watch_memory, args=(limit,), name="bach-memory", daemon=True).start()
+
+
+def _take_memory_limit(request: Any) -> None:
+    """The runner's share of the memory budget for this worker, when the request carries one."""
+    try:
+        gb = float((request or {}).get("memory_limit_gb") or 0)
+    except (TypeError, ValueError, AttributeError):
+        gb = 0.0
+    if gb > 0:
+        _memory["limit"] = int(gb * 2 ** 30)
 
 
 def _too_much_memory(exc: BaseException, path: str) -> ProcessError:
@@ -435,6 +517,7 @@ def call(fn: Callable[..., Any], path: str, x: np.ndarray, sr: float, p: Dict[st
         raise _too_much_memory(exc, path) from None
     finally:
         _memory["running"] = False
+        give_back_memory()   # what the recipe freed, back before the next option or measure
 
 
 def _call(fn: Callable[..., Any], path: str, x: np.ndarray, sr: float, p: Dict[str, Any]) -> Any:
@@ -532,11 +615,57 @@ def set_scope(request: Dict[str, Any]) -> None:
     if "scope" in request:
         import audio_corpus
         audio_corpus.set_scope(request["scope"])
+        try:
+            CHANNELS[0] = min(MAX_CHANNELS, max(1, int((request["scope"] or {}).get("channels") or 2)))
+        except (TypeError, ValueError):
+            CHANNELS[0] = 2
+        if "audio_compose" in sys.modules or CHANNELS[0] != 2:   # a Canvas made with no count takes it
+            import audio_compose
+            audio_compose.CHANNELS[0] = CHANNELS[0]
+        try:
+            limit = float((request["scope"] or {}).get("placed_limit", 600.0))
+        except (TypeError, ValueError):
+            limit = 600.0
+        if "audio_compose" in sys.modules or limit != 600.0:   # placed_time_limit: seconds placed per option
+            import audio_compose
+            audio_compose.PLACED_LIMIT[0] = max(0.0, limit)
+        if "audio_space" in sys.modules:   # a layout a recipe set is its own run's
+            sys.modules["audio_space"].set_layout(None)
         if "audio_compose" in sys.modules or (request["scope"] or {}).get("become") is False:
             import audio_compose
             audio_compose.set_become((request["scope"] or {}).get("become", True))
         import audio_plugins   # the user's own plugins: only with allow_vst 1
         audio_plugins.configure(bool((request["scope"] or {}).get("allow_vst")), audio_corpus._playground_folder())
+        import audio_treat   # every stretch and pitch shift: the instance's rubber_band_model
+        audio_treat.set_rubber_band((request["scope"] or {}).get("rubber_band"))
+        masks = (request["scope"] or {}).get("masks")
+        if masks or "audio_mask" in sys.modules:   # the user's masks: ac.mask("<name>")
+            import audio_mask
+            try:
+                audio_mask.set_masks(masks)
+            except audio_mask.MaskError as exc:   # a wrong mask stops the run: it is the user's contract
+                audio_mask.set_masks(None)
+                raise ProcessError(f"{exc} (the instance's masks: [bachmcp.shmdict], or its recipe's .json)") from None
+        RUN_LENGTH[0] = run_length(request["scope"] or {})
+
+
+RUN_LENGTH: List[Optional[float]] = [None]   # this run's length in ms (run_length), None: the recipe's
+
+
+def run_length(scope: Dict[str, Any]) -> Optional[float]:
+    """How long every result of the run lasts, in ms: the length_ms setting when set (above 0), else the
+    longest of the instance's masks, else None (the recipe decides)."""
+    try:
+        said = float(scope.get("length_ms") or 0.0)
+    except (TypeError, ValueError):
+        said = 0.0
+    RUN_LENGTH_SAID[0] = said > 0
+    if said > 0:
+        return said
+    if scope.get("masks") and "audio_mask" in sys.modules:
+        span = sys.modules["audio_mask"].length_ms()
+        return span if span and span > 0 else None
+    return None
 
 
 def _output_lufs() -> Optional[float]:
@@ -696,11 +825,14 @@ def _process(request: Dict[str, Any], x: np.ndarray, sr: float,
     option = int(request.get("option") or 1)
     if option > 1 and not request.get("no_spread"):   # options differ by more than material: plan, qualities, spread
         p.update(option_values(request, path, p, option))
+    if RUN_LENGTH[0] is not None:   # a fixed length (length_ms setting, or the masks'): the code reads it here
+        p["length_ms"] = RUN_LENGTH[0]
     _last_values.clear()   # what this run runs with, also when it fails (a failing plan is named by it)
     _last_values.update(p)
-    y, out_sr, warnings = output(call(fn, path, x, sr, p), sr)
+    y, out_sr, warnings = output(call(fn, path, x, sr, p), sr, RUN_LENGTH[0])
     if "audio_compose" in sys.modules:   # the instance's use: what it could not place
         warnings += sys.modules["audio_compose"].placed_notes()
+        warnings += sys.modules["audio_compose"].measure_notes()   # order_by, tune_to ...: units without the value
     y, leveled = master_level(y, out_sr)   # every result at one loudness, the limiter once: options alike
     if leveled is not None and _made:
         _made["output_level"] = leveled
@@ -1142,6 +1274,63 @@ def candidates(request: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "role": role, "parent": about, "show": show, "units": recipe_spec.placed(units, show)}
 
 
+LOOK_SHOWN = 12   # a look shows each role's first so many candidates
+LOOK_MEASURES = ("pitched", "pitch", "pitch_std", "centroid_mean", "attack_ms", "sustain_ms", "lufs",
+                 "roughness_mean", "onset_density")   # every candidate's, with what the role's where/rank name
+
+
+def look(request: Dict[str, Any]) -> Dict[str, Any]:
+    """The model's look before it composes (send_buffer_process with the materials alone): each role's first
+    LOOK_SHOWN candidates as the run would find them (Freesound searched before, by the runner), with their
+    measures, their closeness to the words and which other candidate each sounds closest to (CLAP's sound
+    space), so the model chooses what goes together. {"file", "materials", "roles": [names], "scope"}."""
+    import audio_compose
+    import audio_corpus
+    if "scope" in request:
+        audio_corpus.set_scope(request["scope"])
+    set_materials({"file": request.get("file") or "", "materials": request.get("materials") or {}, "layers": {}})
+    out: Dict[str, Any] = {}
+    for role in request.get("roles") or list((request.get("materials") or {}).keys()):
+        try:
+            spec = audio_compose._role(role)
+            columns = {k for c in audio_corpus.corpora(spec.get("from")) for k in c.columns}
+            keys = [k for k in dict.fromkeys(list(LOOK_MEASURES) + audio_compose.role_measures(spec)) if k in columns]
+            found = audio_compose.candidates(role, fields=keys)
+        except (audio_corpus.CorpusError, KeyError, ValueError) as exc:
+            out[role] = {"error": str(exc.args[0] if exc.args else exc)}
+            continue
+        shown = found[:LOOK_SHOWN]
+        near: List[Optional[tuple]] = [None] * len(shown)
+        try:
+            vectors = audio_corpus.own_vectors(shown)
+            have = [i for i, u in enumerate(shown) if vectors.get(u.key) is not None]
+            if len(have) > 1:
+                m = np.stack([np.asarray(vectors[shown[i].key], dtype=np.float64) for i in have])
+                m /= np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-12)
+                cos = m @ m.T
+                np.fill_diagonal(cos, -2.0)
+                for row, i in enumerate(have):
+                    j = int(np.argmax(cos[row]))
+                    near[i] = (have[j] + 1, round(float(cos[row, j]), 2))
+        except Exception:  # noqa: BLE001 - no embedding: without the neighbours
+            pass
+        units = []
+        for i, u in enumerate(shown):
+            values = {k: (round(float(u.values[k]), 3) if isinstance(u.values.get(k), (int, float)) else None)
+                      for k in keys}
+            units.append({"key": u.key, "about": audio_compose.describe_unit(u),
+                          "match": None if u.similarity is None else round(float(u.similarity), 3),
+                          "values": values, "near": near[i], "flags": audio_compose.flagged(u)})
+        out[role] = {"found": len(found), "units": units, "measures": keys}
+        said = audio_compose.unwanted_count(found, spec)
+        if said:
+            out[role]["unwanted"] = said
+        damaged = audio_compose.sanity_count(found, spec)
+        if damaged:
+            out[role]["sanity"] = damaged
+    return {"ok": True, "roles": out}
+
+
 def solo(request: Dict[str, Any]) -> Dict[str, Any]:
     """One layer of an option alone, as it is processed (its chain, its level, what it sends, the
     canvas's own chain), for the panel to play: the option's run again (its request, its units
@@ -1168,6 +1357,32 @@ def solo(request: Dict[str, Any]) -> Dict[str, Any]:
             y = y * np.float32(10.0 ** (LEVEL_PEAK_DB / 20.0) / peak)
     _write(request["solo_target"], [(y, float(made.sr))])
     return {"ok": True, "ms": round(len(y) * 1000.0 / made.sr)}
+
+
+def overview(request: Dict[str, Any]) -> Dict[str, Any]:
+    """The chat page's quick look at an option (overview.py): the option's run again (its request, its units
+    pinned), the mix as heard and each layer alone as processed, analysed and written as JSON to
+    request["out_path"]. A result that is not a canvas has its mix only. {"ok", "ms"}."""
+    import audio_compose
+    from bach_mcp.audio_processing import overview as ov
+    t0 = time.perf_counter()
+    x, sr = _source(request["source"], request["target"])
+    heard, heard_sr, _, _ = _process(request, x, sr)
+    made = _result.get("made")
+    layers: Dict[str, np.ndarray] = {}
+    canvas = None
+    if isinstance(made, audio_compose.Canvas):
+        canvas = made
+        paths = [lay.path for lay in made.all_layers()]
+        for layer in paths:
+            mute = [p for p in paths if p != layer and not layer.startswith(p + "/") and not p.startswith(layer + "/")]
+            y = _as_mixed(made.render(mute=mute))
+            if not _silent(y):
+                layers[layer] = y
+    data = ov.build(np.asarray(heard), layers, float(heard_sr), canvas=canvas, in_use=in_use(dict(_made)),
+                    option=int(request.get("option") or request.get("member") or 1), name=str(request.get("name") or ""))
+    ov.write(str(request["out_path"]), data)
+    return {"ok": True, "ms": round((time.perf_counter() - t0) * 1000.0)}
 
 
 def _as_mixed(y: np.ndarray) -> np.ndarray:
@@ -1363,7 +1578,14 @@ def listen(request: Dict[str, Any]) -> Dict[str, Any]:
     full = bool(request.get("full_listen"))
     timings: Dict[str, float] = {}
     checked = None
-    if request.get("check"):   # the test sound first, here: the instance's databases, no second process
+    # A recipe that composes from the database renders its whole length whatever the source: on the test sound
+    # its check was 3 full renders one after another (declared values, every slider low, every slider high)
+    # before option 1 rendered the declared values again (2026-12-08: about 15 min a send, three sends timed
+    # out). His call: no check renders for it; the run's options are its check (they run the code at points
+    # spread over the sliders and every failure comes back together).
+    if request.get("check") and uses_corpus(request["file"]):
+        checked = {"ok": True, "runs": 0, "skipped": "database", "warnings": []}
+    elif request.get("check"):   # the test sound first, here: the instance's databases, no second process
         set_scope(request)
         try:
             # every plan on the test sound too, unless the runner's helpers render each plan on the real sound
@@ -1815,7 +2037,7 @@ def _model(kind: str, path: str, name: str = "") -> Any:
         return f"{name or kind} not downloaded ({DOWNLOAD_HINT.format(name=name or '<name>')})"
     if path not in _models:
         try:
-            _models[path] = {"tagger": models.Tagger, "clap": models.Clap, "pitch": models.Pitch, "fx": models.Fx}[kind](path)
+            _models[path] = models.shared(kind, path)
         except Exception as exc:  # noqa: BLE001 — said in the description, never fatal
             _models[path] = f"could not load ({type(exc).__name__}: {str(exc).splitlines()[0][:160]})"
     return _models[path]
@@ -2038,6 +2260,24 @@ def references(request: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "text": audio_reference.summaries(request.get("names"))}
 
 
+def masks(request: Dict[str, Any]) -> Dict[str, Any]:
+    """The [Masks] block of a prompt: the instance's masks (its scope's) described, not their values, and
+    the length they give the result; a wrong one said, so the model can tell the user. "" with none."""
+    if not (request.get("scope") or {}).get("masks"):
+        return {"ok": True, "text": ""}
+    try:
+        set_scope(request)
+    except ProcessError as exc:
+        return {"ok": True, "text": f"[The user's masks]\nA mask cannot be read: {exc}. Runs stop until the user "
+                                    "fixes it in Max: tell them."}
+    import audio_mask
+    length = RUN_LENGTH[0]
+    said = (f"The result lasts {length:g} ms (" + ("the length_ms setting" if RUN_LENGTH_SAID[0] else
+                                                  "the longest mask") + "): p[\"length_ms\"] is that.") if length else ""
+    return {"ok": True, "text": "[The user's masks, painted in Max: values 0..1 over time; the user did not write "
+                                "this]\n" + (said + "\n" if said else "") + audio_mask.describe()}
+
+
 def test_sound(sr: float = TEST_SR, millis: int = TEST_MS) -> np.ndarray:
     """Two channels: a decaying harmonic tone, a noise burst and silence, like a short recording."""
     n = int(sr * millis / 1000)
@@ -2098,6 +2338,10 @@ def check(path: str, spec: Dict[str, Any], materials: Optional[Dict[str, Any]] =
 
 
 def _answer(out, payload: Dict[str, Any]) -> None:
+    if isinstance(payload, dict) and _memory["peak"]:   # how much this request took at most: the runner budgets by it
+        payload = {**payload, "memory_gb": round(_memory["peak"] / 2 ** 30, 2)}
+    if isinstance(payload, dict) and _memory["stopped"] and not payload.get("ok", True):
+        payload = {**payload, "memory": True}   # stopped at its share of the memory budget
     out.write(json.dumps(payload) + "\n")
     out.flush()
 
@@ -2122,7 +2366,12 @@ def _failure(exc: BaseException) -> Dict[str, Any]:
         exc = _too_much_memory(exc, "")
     if isinstance(exc, ProcessError):
         return {"ok": False, "error": str(exc), "line": exc.line}
-    return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    # anything else came from this worker's own code, after or around the recipe (every error of the recipe and
+    # of the library it calls comes as a ProcessError from call): no change to the recipe can fix it, and the model
+    # is told so (2026-12-08: the output level failed on 8 channels; the model rewrote process 4 times)
+    frames = traceback.extract_tb(exc.__traceback__)
+    where = f"{os.path.basename(frames[-1].filename)} {frames[-1].name} line {frames[-1].lineno}" if frames else ""
+    return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "system": True, **({"where": where} if where else {})}
 
 
 def main(argv: List[str]) -> int:
@@ -2151,15 +2400,18 @@ def main(argv: List[str]) -> int:
         try:
             request = json.loads(text)
             kind = next(iter(request))
+            _take_memory_limit(request[kind])
+            _memory["peak"], _memory["stopped"] = _resident_bytes(), False
             _answer(out, {"run": run, "load": load_file, "describe": describe, "listen": listen, "commit": commit,
-                         "candidates": candidates, "forget": forget, "references": references,
-                         "solo": solo, "export": export, "explore": explore, "place": place, "pool_clear": pool_clear,
+                         "candidates": candidates, "look": look, "forget": forget, "references": references, "masks": masks,
+                         "solo": solo, "overview": overview, "export": export, "explore": explore, "place": place, "pool_clear": pool_clear,
                          "member_fingerprint": member_fingerprint, "share_out": share_out}[kind](request[kind]))
         except BaseException as exc:  # noqa: BLE001 — answer, keep serving
             if isinstance(exc, KeyboardInterrupt) and not _memory["over"]:
                 raise
             _memory["running"] = False
             _answer(out, _failure(exc))
+        give_back_memory()   # between requests a worker holds only what it keeps (models, caches, pools)
     return 0
 
 

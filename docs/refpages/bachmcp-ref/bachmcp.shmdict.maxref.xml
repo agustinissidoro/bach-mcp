@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<?xml-stylesheet href="./_c74_ref.xsl" type="text/xsl"?>
+
+<c74object name="bachmcp.shmdict" module="bachmcp" category="bachmcp">
+	<digest>A dictionary in shared memory, for Python to read and write</digest>
+	<description>Holds a dictionary, as JSON text, in a POSIX shared memory object, <i>/bachmcp.d.&lt;name&gt;</i>, so that another program, notably Python (<i>ShmDict</i> in <i>py/bach_mcp/utilities/shmdict.py</i>), works on the very same dictionary: nothing goes through a socket or a file, so a large, nested dictionary is as easy to share as a small one. <m>dictionary</m> (what a <o>dict</o> sends) or <at>source</at> copies a Max dictionary into the memory; <m>bang</m> puts the memory into a Max dictionary (<at>target</at>, or one the object makes) and sends <m>dictionary &lt;name&gt;</m> out of the left outlet. When Python writes the dictionary, the object hears it, and with <at>notify</at> 1 outputs it by itself. Whenever Max changes the memory, Python can hear it too (<i>wait()</i>).</description>
+	<metadatalist>
+		<metadata name="author">Agustín Issidoro</metadata>
+		<metadata name="tag">bachmcp</metadata>
+		<metadata name="tag">dictionary</metadata>
+		<metadata name="tag">shared memory</metadata>
+		<metadata name="tag">python</metadata>
+	</metadatalist>
+	<inletlist>
+		<inlet id="0" type="">
+			<digest>dictionary &lt;name&gt;: into the memory; bang: the memory out; source, target, clear, set_name, info</digest>
+		</inlet>
+	</inletlist>
+	<outletlist>
+		<outlet id="0" type="">
+			<digest>dictionary &lt;name&gt;: the dictionary just written</digest>
+		</outlet>
+		<outlet id="1" type="">
+			<digest>bang when done; info</digest>
+		</outlet>
+	</outletlist>
+	<objarglist>
+		<objarg name="name" optional="1" type="symbol">
+			<digest>Memory name</digest>
+			<description>The memory is <i>/bachmcp.d.&lt;name&gt;</i>: at most 20 characters (macOS allows 31 with the prefix), no slash. The object joins the memory if a program already made it, or makes an empty dictionary. With no name the object takes one from its own address; <m>get_name</m> tells it.</description>
+		</objarg>
+	</objarglist>
+	<methodlist>
+		<method name="bang">
+			<arglist />
+			<digest>Write the memory into a dictionary</digest>
+			<description>Writes the memory into <at>target</at> (made if no dictionary has that name) or, with no target, into a dictionary the object makes on first need, with a unique name. Then a <m>bang</m> out of the right outlet and <m>dictionary &lt;name&gt;</m> out of the left one.</description>
+		</method>
+		<method name="dictionary">
+			<arglist><arg name="name" optional="0" type="symbol" /></arglist>
+			<digest>A Max dictionary into the memory</digest>
+			<description>Copies the named dictionary into the memory, as JSON, and tells the other program (in Python: <i>wait()</i> returns). What a <o>dict</o> object sends. A dictionary larger than the memory makes a new, larger memory under the same name, which Python follows by itself.</description>
+		</method>
+		<method name="source">
+			<arglist><arg name="dict" optional="1" type="symbol" /></arglist>
+			<digest>Copy a Max dictionary into the memory, now</digest>
+			<description>The same as <at>source</at>, and it copies it at once.</description>
+		</method>
+		<method name="target">
+			<arglist><arg name="dict" optional="1" type="symbol" /></arglist>
+			<digest>Write the memory into a dictionary, now</digest>
+			<description>The same as <at>target</at>, and it writes at once. Alone: no target; <m>bang</m> writes the object's own dictionary again.</description>
+		</method>
+		<method name="clear">
+			<arglist />
+			<digest>Empty dictionary</digest>
+			<description>The memory holds <i>{}</i>.</description>
+		</method>
+		<method name="set_name">
+			<arglist><arg name="name" optional="0" type="symbol" /></arglist>
+			<digest>Go to another memory</digest>
+			<description>The object goes to this name. A memory already there: it joins it. None: the dictionary comes along to the new name, and the old memory is removed if this object made it. <m>name</m> is the same.</description>
+		</method>
+		<method name="name">
+			<arglist><arg name="name" optional="0" type="symbol" /></arglist>
+			<digest>Go to another memory</digest>
+			<description>The same as <m>set_name</m>.</description>
+		</method>
+		<method name="get_name">
+			<arglist />
+			<digest>Report the name</digest>
+			<description>Sends <m>name &lt;name&gt;</m> out of the right outlet.</description>
+		</method>
+		<method name="info">
+			<arglist />
+			<digest>Report the memory</digest>
+			<description>Out of the right outlet, one message each: <m>name</m>, <m>shm</m> (the name for <i>shm_open</i>), <m>bytes</m> (of JSON), <m>capacity</m> (bytes the memory can hold before it is remade), <m>serial</m> (raised by whoever writes).</description>
+		</method>
+	</methodlist>
+	<attributelist>
+		<attribute name="source" get="1" set="1" type="symbol" size="1">
+			<digest>The dictionary the memory is filled from</digest>
+			<description>A named Max dictionary. Given as an argument, it is read once the patcher is loaded, so its <o>dict</o> may come later in the patch.</description>
+			<attributelist>
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Source Dictionary" />
+			</attributelist>
+		</attribute>
+		<attribute name="target" get="1" set="1" type="symbol" size="1">
+			<digest>The dictionary the memory goes to</digest>
+			<description>The named Max dictionary <m>bang</m> writes into (cleared first; made if there is none). None: a dictionary of the object's own.</description>
+			<attributelist>
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Target Dictionary" />
+			</attributelist>
+		</attribute>
+		<attribute name="notify" get="1" set="1" type="int" size="1">
+			<digest>Output when Python says it wrote the dictionary</digest>
+			<description><m>1</m>: when the other program announces a change (in Python: <i>write()</i>, <i>d[key] = value</i>, <i>update()</i> or <i>touch()</i>, which post the Darwin notification <i>bachmcp.shmdict.&lt;name&gt;</i>), do as for <m>bang</m>. Nothing is polled: a change nobody announces is not seen.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Notify of Changes" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+		<attribute name="verbose" get="1" set="1" type="int" size="1">
+			<digest>Post messages in the console</digest>
+			<description><m>1</m>: the Max console says <i>python written &lt;name&gt;</i> when Python wrote the dictionary. <m>0</m> (default): nothing.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="int" size="1" value="0" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Post Messages in the Console" />
+				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
+			</attributelist>
+		</attribute>
+	</attributelist>
+	<discussion>
+		The memory is a 64-byte header, then the dictionary as UTF-8 JSON (layout in <i>sources/bachmcp.shmdict/source/bachmcp.shmdict.h</i>). The top level is always an object: a Max dictionary, a Python dict. In Python: <i>d = ShmDict("name")</i>; <i>d.read()</i> is a copy as a dict; <i>d.write(data)</i> replaces it; <i>d["key"]</i>, <i>d["key"] = value</i>, <i>d.update(...)</i>; <i>d.wait()</i> sleeps until Max changes the memory. A reader never gets a half-written dictionary: the header's serial is odd while someone writes, and readers wait for it. One writer at a time. The memory is removed when the object that made it is freed; a retyped box or a reopened patch keeps it. Messages run in the main thread. <i>examples/python/shmdicts.py</i>, run by <o>bachmcp.python</o>, shows the Python side.
+	</discussion>
+	<seealsolist>
+		<seealso name="bachmcp.shmbuffer~" />
+		<seealso name="bachmcp.python" />
+		<seealso name="dict" />
+		<seealso name="dict.view" />
+	</seealsolist>
+</c74object>

@@ -268,6 +268,28 @@
 				<attribute name="style" get="1" set="1" type="symbol" size="1" value="onoff" />
 			</attributelist>
 		</attribute>
+		<attribute name="rubber_band_model" get="1" set="1" type="symbol" size="1">
+			<digest>Pitch-shift and time-stretch engine</digest>
+			<description>The Rubber Band engine every pitch shift and time stretch of a recipe goes through. <m>r2</m> (default): the faster engine, with its long window (a 4096-sample FFT at 48 kHz); about 4 times faster on a fixed shift, about 2 times on a glide. <m>r3</m>: the finer engine, slower.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="symbol" size="1" value="r2" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Rubber Band Model" />
+				<attribute name="enumvals" get="1" set="1" type="atom" size="2">
+					<enumlist>
+						<enum name="r2"><digest>Faster engine, long window</digest></enum>
+						<enum name="r3"><digest>Finer engine, slower</digest></enum>
+					</enumlist>
+				</attribute>
+			</attributelist>
+		</attribute>
+		<attribute name="placed_time_limit" get="1" set="1" type="float" size="1">
+			<digest>Most seconds of sound one option may place</digest>
+			<description>A hard limit on how much sound one option places: the lengths of every sound a recipe places and every event it plays, added, in seconds. A sound placed again counts again only when it costs again (put in the space again, on more than 2 channels or in a scene). The placement that would go past it is refused and the run fails there, naming the line; the model is told the limit with every prompt and keeps its sliders' ranges inside it. <m>600</m> (default): 10 minutes, e.g. 10 sounds of 60 s. <m>0</m>: no limit.</description>
+			<attributelist>
+				<attribute name="default" get="1" set="1" type="float" size="1" value="600" />
+				<attribute name="label" get="1" set="1" type="symbol" size="1" value="Placed Time Limit" />
+			</attributelist>
+		</attribute>
 	</attributelist>
 	<seealsolist>
 		<seealso name="bachmcp.pshmbuffer~" />

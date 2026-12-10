@@ -37,9 +37,11 @@ import math
 from typing import Any, Dict, List, Optional
 
 CHANNELS = ("x", "y", "z", "size", "colour", "shape")
-FIND_KEYS = ("text", "level", "where", "near", "order", "limit", "per_file", "fields", "text_files", "kind")  # = audio_compose's
+FIND_KEYS = ("text", "level", "where", "near", "order", "limit", "per_file", "fields", "text_files", "kind", "rank")  # = audio_compose's
 ROLE_KEYS = FIND_KEYS + ("description", "show", "from", "not", "style", "layer",
-                         "becomes", "hold", "prepare", "audition", "plan", "of")   # what audio_compose.material reads besides
+                         "becomes", "hold", "prepare", "audition", "plan", "of", "units", "unwanted", "sanity",
+                         "follow", "along")   # what audio_compose.material reads besides
+MASK_ROLE_KEYS = ("follow", "along")   # a role that follows a mask: never named to a model with no masks
 ROLE_PLAN_KEYS = tuple(k for k in ROLE_KEYS if k not in ("plan", "of", "layer"))   # what a plan's entry of a role may say
 LAYER_KEYS = ("text", "description")
 QUALITY_KEYS = ("ends", "description", "show", "value", "moves")
@@ -150,13 +152,45 @@ def materials_of(about: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             raise SpecError(f"material {role}: a search, {{\"text\": ..., \"level\": ...}}")
         unknown = [k for k in spec if k not in ROLE_KEYS]
         if unknown:
-            raise SpecError(f"material {role}: no key {', '.join(unknown)} ({' '.join(ROLE_KEYS)})")
+            said = [k for k in ROLE_KEYS if k not in MASK_ROLE_KEYS]
+            raise SpecError(f"material {role}: no key {', '.join(unknown)} ({' '.join(said)})")
+        along = spec.get("along")
+        if along is not None and (not isinstance(along, dict) or not along or any(
+                not isinstance(v, (list, tuple)) or len(v) != 2 or any(isinstance(x, bool) or not isinstance(x, (int, float))
+                                                                     for x in v) for v in along.values())):
+            raise SpecError(f'material {role}: "along" is {{"<measure>": [<at mask 0>, <at mask 1>], ...}}')
+        if along is not None and not spec.get("follow"):
+            raise SpecError(f'material {role}: "along" goes with "follow": "<a mask>"')
         show = spec.get("show") or {}
         if not isinstance(show, dict) or any(k not in CHANNELS for k in show):
             raise SpecError(f"material {role}: show is {{channel: descriptor}}, channels {' '.join(CHANNELS)}")
+        units = spec.get("units")
+        if units is not None and (not isinstance(units, list) or not units
+                                  or any(isinstance(k, bool) or not isinstance(k, (int, str)) for k in units)):
+            raise SpecError(f'material {role}: "units" is the units you chose from a look, by key: [12, "freesound:40"]')
+        rank_error = check_rank(spec.get("rank"))
+        if rank_error:
+            raise SpecError(f"material {role}: {rank_error}")
         if "plan" in spec and not role_plans(spec):
             raise SpecError(f'material {role}: "plan" is the name of the plan it belongs to, or a list of them')
     return dict(found)
+
+
+def check_rank(rank: Any) -> Optional[str]:
+    """What is wrong with a role's "rank" ({descriptor: weight} or {descriptor: {"near": v, "weight": w}},
+    "match" the words), None when nothing is (its descriptors are checked against the database at the run)."""
+    if rank is None:
+        return None
+    if not isinstance(rank, dict) or not rank:
+        return ('"rank" is {"<descriptor>": weight, ...}: > 0 wants more, < 0 less, '
+                '{"near": value, "weight": w} close to a value; "match": closeness to the words')
+    for key, said in rank.items():
+        if isinstance(said, dict):
+            if not _number(said.get("near")) or ("weight" in said and not _number(said["weight"])):
+                return f'rank {key}: {{"near": <number>, "weight": <number>}}'
+        elif not _number(said):
+            return f"rank {key}: a weight, a number (> 0 more, < 0 less)"
+    return None
 
 
 def plan_function(name: str) -> str:
@@ -190,7 +224,8 @@ def expand_plan_roles(materials: Any, plan_names: List[str]) -> Dict[str, Any]:
         for plan, keys in own.items():
             extra = [k for k in keys if k not in ROLE_PLAN_KEYS]
             if extra:
-                raise SpecError(f"material {role}, plan {plan}: no key {', '.join(extra)} ({' '.join(ROLE_PLAN_KEYS)})")
+                raise SpecError(f"material {role}, plan {plan}: no key {', '.join(extra)} "
+                              f"({' '.join(k for k in ROLE_PLAN_KEYS if k not in MASK_ROLE_KEYS)})")
             name = f"{role}_{plan_function(plan)[5:]}"
             if name in materials:
                 raise SpecError(f"material {role}: plan {plan}'s role would be {name}, which the materials already have")

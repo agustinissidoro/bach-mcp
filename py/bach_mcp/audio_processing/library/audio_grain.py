@@ -154,6 +154,111 @@ def _compiled():
     return _READ["fn"]
 
 
+def _grains_loop(x, g_on, g_len, g_start, g_ratio, g_rev, g_shape, g_gain, g_pan, g_cos, g_sin, kind, spans, parity,
+                 win, out, psum):
+    """Every grain of the spans of this parity (0 even, 1 odd) into out and psum: the grain read as _read reads
+    it (windowed sinc, the same numbers), backwards when g_rev, under window(), its gain, its pan; spans of one
+    parity never overlap, so they are added in parallel without two writing one sample."""
+    taps = win.shape[0]
+    first = -taps // 2 + 1
+    n_in, chans = x.shape
+    half = (spans.shape[0] - 1 - parity + 1) // 2
+    for h in _prange(half):
+        s = 2 * h + parity
+        kern = np.empty(taps)
+        vals = np.empty(chans)
+        for g in range(spans[s], spans[s + 1]):
+            n, ratio, start, i0 = g_len[g], g_ratio[g], g_start[g], g_on[g]
+            cut = min(1.0, 1.0 / max(abs(ratio), 1e-9))
+            plain = ratio == 1.0 and start == np.floor(start)
+            step = np.pi * cut
+            cos_step, sin_step = np.cos(step), np.sin(step)
+            sv = g_shape[g]
+            sv = 0.0 if sv < 0.0 else (1.0 if sv > 1.0 else sv)
+            sigma = 0.09 + 0.16 * sv
+            edge = np.exp(-0.5 * (0.5 / sigma) ** 2)
+            a = max(sv, 0.02)
+            for j in range(n):
+                r = n - 1 - j if g_rev[g] else j
+                for c in range(chans):
+                    vals[c] = 0.0
+                if plain:
+                    b = int(start) + r
+                    if 0 <= b < n_in:
+                        for c in range(chans):
+                            vals[c] = x[b, c]
+                else:
+                    pos = start + r * ratio
+                    base = np.floor(pos)
+                    frac = pos - base
+                    b = int(base)
+                    total = 0.0
+                    angle = np.pi * cut * (first - frac)
+                    sn, cs = np.sin(angle), np.cos(angle)
+                    for t in range(taps):
+                        z = cut * ((first + t) - frac)
+                        sinc = 1.0 if abs(z) < 1e-12 else sn / (np.pi * z)
+                        kern[t] = cut * sinc * win[t]
+                        total += kern[t]
+                        sn, cs = sn * cos_step + cs * sin_step, cs * cos_step - sn * sin_step
+                    if total < 1e-9:
+                        total = 1e-9
+                    for t in range(taps):
+                        jj = b + first + t
+                        if jj < 0 or jj >= n_in:
+                            continue
+                        k = kern[t] / total
+                        for c in range(chans):
+                            vals[c] += k * x[jj, c]
+                # window(n, kind, shape) at j
+                q = j if kind != 4 else n - 1 - j
+                t_ = (q + 0.5) / n
+                if kind == 0:
+                    w = np.exp(-0.5 * ((t_ - 0.5) / sigma) ** 2)
+                    w = (w - edge) / (1.0 - edge)
+                    w = 0.0 if w < 0.0 else (1.0 if w > 1.0 else w)
+                elif kind == 1:
+                    w = 0.5 - 0.5 * np.cos(2 * np.pi * t_)
+                elif kind == 2:
+                    w = 1.0
+                    if t_ < a / 2:
+                        w = 0.5 * (1 - np.cos(2 * np.pi * t_ / a))
+                    if t_ > 1 - a / 2:
+                        w = 0.5 * (1 - np.cos(2 * np.pi * (1 - t_) / a))
+                else:
+                    if t_ < 0.03:
+                        w = 0.5 - 0.5 * np.cos(np.pi * t_ / 0.03)
+                    else:
+                        w = np.exp(-(t_ - 0.03) / (1 - 0.03) * 5.0)
+                    w = w * min(1.0, (1 - t_) / 0.03)
+                for c in range(chans):
+                    vals[c] = vals[c] * w * g_gain[g]
+                if g_pan[g]:
+                    m = (vals[0] + vals[1]) / 2.0
+                    out[i0 + j, 0] += m * g_cos[g] * np.sqrt(2.0)
+                    out[i0 + j, 1] += m * g_sin[g] * np.sqrt(2.0)
+                else:
+                    for c in range(chans):
+                        out[i0 + j, c] += vals[c]
+                psum[i0 + j] += w * w
+
+
+_GRAINS = {}
+
+
+def _grains_compiled():
+    """_grains_loop compiled (numba), or None: the grains are made one by one in numpy."""
+    if "fn" not in _GRAINS:
+        try:
+            import numba
+            global _prange
+            _prange = numba.prange
+            _GRAINS["fn"] = numba.njit(cache=True, nogil=True, parallel=True)(_grains_loop)
+        except Exception:  # noqa: BLE001 — no numba
+            _GRAINS["fn"] = None
+    return _GRAINS["fn"]
+
+
 def _read(x: np.ndarray, start: float, count: int, ratio: float) -> np.ndarray:
     """count samples of x from `start` (fractional samples), `ratio` per sample, windowed-sinc
     interpolated with its cut at min(1, 1/ratio) (read faster: filtered first). Outside x: silence."""
@@ -315,7 +420,13 @@ def grains(x, sr: float, millis: float, *, mode: str = "cloud", heads: int = 6,
     longest = max(n for _, n, _ in onsets)
     out = np.zeros((total + longest + 8, chans))
     psum = np.zeros(len(out))
-    for on, n, walk in onsets:
+    # every grain's numbers first, drawn in the order they always were (a seed gives the same cloud) ...
+    count = len(onsets)
+    g_on, g_len = np.empty(count, np.int64), np.empty(count, np.int64)
+    g_start, g_ratio, g_shape = np.empty(count), np.empty(count), np.empty(count)
+    g_gain, g_cos, g_sin = np.ones(count), np.zeros(count), np.zeros(count)
+    g_rev, g_pan = np.zeros(count, np.bool_), np.zeros(count, np.bool_)
+    for k, (on, n, walk) in enumerate(onsets):
         i = int(on)
         cents = at("pitch", pitch, on) + at("pitch_jitter", pitch_jitter, on) * rng.uniform(-1, 1)
         if pitches:
@@ -326,20 +437,39 @@ def grains(x, sr: float, millis: float, *, mode: str = "cloud", heads: int = 6,
         src = _snap(_edge(centre[min(i, total - 1)] + offset, xlen, edge), places, hop)
         reach = n * ratio
         src = float(np.clip(src - reach / 2.0, 0.0, max(0.0, xlen - reach - 1)))   # the place is the grain's middle
-        g = _read(x, src + (on - i) * ratio, n, ratio)                     # sub-sample onset
-        if rng.random() < at("reverse", reverse, on):
-            g = g[::-1]
-        w = window(n, window_kind, at("shape", shape, on))
-        g = g * w[:, None]
+        g_on[k], g_len[k], g_ratio[k] = i, n, ratio
+        g_start[k] = src + (on - i) * ratio                                # sub-sample onset
+        g_rev[k] = rng.random() < at("reverse", reverse, on)
+        g_shape[k] = at("shape", shape, on)
         jit = at("gain_jitter_db", gain_jitter_db, on)
         if jit:
-            g = g * ac.db(-abs(jit) * rng.random())
+            g_gain[k] = ac.db(-abs(jit) * rng.random())
         p = at("pan", pan, on)
         if chans == 2 and p > 0:
             angle = (0.5 + rng.uniform(-0.5, 0.5) * p) * np.pi / 2
-            g = g.mean(axis=1, keepdims=True) * np.array([[np.cos(angle), np.sin(angle)]]) * np.sqrt(2.0)
-        out[i:i + n] += g
-        psum[i:i + n] += w ** 2
+            g_pan[k], g_cos[k], g_sin[k] = True, np.cos(angle), np.sin(angle)
+    # ... then all of them at once: one compiled pass (2026-12-08: a call per grain was 3.4 s for 60 s of a dense cloud)
+    fast = _grains_compiled()
+    if fast is not None and count:
+        stride = max(longest + 1, -(-total // 64))      # spans this long: grains of span k and k + 2 never meet
+        spans = np.searchsorted(g_on, np.arange(0, total + stride, stride)).astype(np.int64)
+        for parity in (0, 1):
+            fast(np.ascontiguousarray(x), g_on, g_len, g_start, g_ratio, g_rev, g_shape, g_gain, g_pan, g_cos, g_sin,
+                 WINDOWS.index(window_kind), spans, parity, _TAP_WINDOW, out, psum)
+    else:
+        for k in range(count):
+            i, n = int(g_on[k]), int(g_len[k])
+            g = _read(x, g_start[k], n, g_ratio[k])
+            if g_rev[k]:
+                g = g[::-1]
+            w = window(n, window_kind, g_shape[k])
+            g = g * w[:, None]
+            if g_gain[k] != 1.0:
+                g = g * g_gain[k]
+            if g_pan[k]:
+                g = g.mean(axis=1, keepdims=True) * np.array([[g_cos[k], g_sin[k]]]) * np.sqrt(2.0)
+            out[i:i + n] += g
+            psum[i:i + n] += w ** 2
 
     out = out[:total]
     if level:   # grains from different places add in power: keep the cloud about as loud as x

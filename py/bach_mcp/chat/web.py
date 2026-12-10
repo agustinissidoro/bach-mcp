@@ -8,6 +8,10 @@ web.py
     /api/events     every line the hub sends, as a stream of server-sent events; a page
                     first gets what it needs to show the present (Hub.snapshot)
     /api/state      Bach's state (status.py): no_model, loading, ready ... (the page's heartbeat)
+    /api/overview   ?name=<instance>&option=<n>: the quick look at a rendered option (waveform, spectrograms,
+                    layers, events, fx; audio_processing/overview.py), computed by the runner, only read here
+    /api/settings   ?name=<instance>: its type, the skill it reads and, for a buffer instance,
+                    the settings its runner publishes (Hub.settings_of): the page's settings view
 
 run() starts the bridge to Max, the hub and the model server (model/backends.py),
 serves the page, opens it in the browser once the model is ready, and stops
@@ -72,6 +76,20 @@ def create_app(hub: Hub, status: Status, mcp: Optional[Any] = None, headless: Se
             return JSONResponse({"error": f"unknown command: {text[:80]}"}, status_code=400)
         return JSONResponse({"ok": True})
 
+    async def get_settings(request: Request) -> JSONResponse:
+        name = request.query_params.get("name", "").strip()
+        if not name:
+            return JSONResponse({"error": "name the instance: /api/settings?name=<instance>"}, status_code=400)
+        return JSONResponse(await asyncio.to_thread(hub.settings_of, name), headers={"Cache-Control": "no-store"})
+
+    async def get_overview(request: Request) -> JSONResponse:
+        name = request.query_params.get("name", "").strip()
+        if not name:
+            return JSONResponse({"error": "name the instance: /api/overview?name=<instance>&option=<n>"}, status_code=400)
+        option = request.query_params.get("option", "0")
+        option = int(option) if option.isdigit() else 0
+        return JSONResponse(await asyncio.to_thread(hub.overview_of, name, option), headers={"Cache-Control": "no-store"})
+
     async def events(request: Request) -> Response:
         loop = asyncio.get_running_loop()
         lines: "asyncio.Queue[str]" = asyncio.Queue()
@@ -100,7 +118,7 @@ def create_app(hub: Hub, status: Status, mcp: Optional[Any] = None, headless: Se
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     routes = [Route("/", page), Route("/api/state", get_state), Route("/api/events", events),
-              Route("/api/line", post_line, methods=["POST"])]
+              Route("/api/settings", get_settings), Route("/api/overview", get_overview), Route("/api/line", post_line, methods=["POST"])]
     if mcp is None:
         return Starlette(routes=routes)
     app = mcp.streamable_http_app()  # /mcp, and the lifespan its sessions need

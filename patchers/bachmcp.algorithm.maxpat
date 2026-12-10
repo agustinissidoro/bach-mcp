@@ -4065,11 +4065,43 @@
                 "box": {
                     "id": "obj-25",
                     "maxclass": "newobj",
-                    "numinlets": 5,
-                    "numoutlets": 5,
-                    "outlettype": [ "", "", "", "", "" ],
+                    "numinlets": 6,
+                    "numoutlets": 6,
+                    "outlettype": [ "", "", "", "", "", "" ],
                     "patching_rect": [ 261.0, 508.0, 637.0, 22.0 ],
-                    "text": "route load_algo prompt write_buffer bang"
+                    "text": "route load_algo prompt write_buffer bang report_settings"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-102",
+                    "maxclass": "message",
+                    "numinlets": 2,
+                    "numoutlets": 1,
+                    "outlettype": [ "" ],
+                    "patching_rect": [ 911.0, 545.0, 101.0, 22.0 ],
+                    "text": "report_settings"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-103",
+                    "maxclass": "newobj",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 911.0, 578.0, 92.0, 22.0 ],
+                    "text": "s #0to_runner"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-104",
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 1015.0, 545.0, 230.0, 33.0 ],
+                    "text": "the hub asks for the runner's settings (the chat page's settings view)",
+                    "linecount": 2
                 }
             },
             {
@@ -4861,6 +4893,18 @@
             }
         ],
         "lines": [
+            {
+                "patchline": {
+                    "destination": [ "obj-102", 0 ],
+                    "source": [ "obj-25", 4 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-103", 0 ],
+                    "source": [ "obj-102", 0 ]
+                }
+            },
             {
                 "patchline": {
                     "destination": [ "obj-26", 0 ],
