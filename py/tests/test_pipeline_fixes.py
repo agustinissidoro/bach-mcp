@@ -59,6 +59,9 @@ class FakeWorkerTests(unittest.TestCase):
             self.log.append((kind, None, None, None))
             time.sleep(0.05)
             return {"ok": True}
+        if kind == "overview":   # the page's overview after a batch: a run of an option, not a render
+            self.log.append(("overview", None, None, body.get("option")))
+            return {"ok": True}
         time.sleep(RENDER)
         self.log.append((threading.current_thread().name, body.get("option"), body.get("variation"),
                          body.get("values", {}).get("gain")))
@@ -109,6 +112,7 @@ class FakeWorkerTests(unittest.TestCase):
         loaded = self.log.index(("load", None, None, None))
         self.idle()
         self.assertEqual([e for e in self.log[loaded:] if e[1] is not None], [], self.log)
+        self.assertEqual([e for e in self.log[loaded:] if e[0] == "overview"], [], self.log)   # nor its overview
         self.assertEqual(self.runner._get("x").rendered, {})   # nothing of the old batch kept
 
     def test_a_failed_option_still_says_what_was_rendered(self):

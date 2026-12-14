@@ -9,8 +9,148 @@
             "modernui": 1
         },
         "classnamespace": "box",
-        "rect": [ 34.0, 92.0, 1852.0, 954.0 ],
+        "rect": [ 34.0, 95.0, 1444.0, 853.0 ],
         "boxes": [
+            {
+                "box": {
+                    "id": "obj-28",
+                    "maxclass": "message",
+                    "numinlets": 2,
+                    "numoutlets": 1,
+                    "outlettype": [ "" ],
+                    "patching_rect": [ 543.0, 377.0, 35.0, 22.0 ],
+                    "text": "open"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-20",
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 2043.0, 863.0, 150.0, 20.0 ],
+                    "text": "example by Luki Becker"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-19",
+                    "maxclass": "preset",
+                    "numinlets": 1,
+                    "numoutlets": 5,
+                    "outlettype": [ "preset", "int", "preset", "int", "" ],
+                    "patching_rect": [ 1953.0, 16.0, 100.0, 40.0 ],
+                    "preset_data": [
+                        {
+                            "number": 1,
+                            "data": [ 5, "obj-3", "bachmcp.prompt", "set", "An experimental arrangement of Dubstep bass sounds, mixed with screaming voices. A dark atmospheric vibe, distorted and metallic sounds are mixed in too.", 5, "obj-3", "bachmcp.prompt", "set_negative", "" ]
+                        }
+                    ]
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-13",
+                    "lastchannelcount": 2,
+                    "maxclass": "mc.live.gain~",
+                    "numinlets": 1,
+                    "numoutlets": 4,
+                    "outlettype": [ "multichannelsignal", "", "float", "list" ],
+                    "parameter_enable": 1,
+                    "patching_rect": [ 1953.0, 867.0, 96.0, 136.0 ],
+                    "saved_attribute_attributes": {
+                        "valueof": {
+                            "parameter_longname": "mc.live.gain~[4]",
+                            "parameter_mmax": 6.0,
+                            "parameter_mmin": -70.0,
+                            "parameter_modmode": 3,
+                            "parameter_shortname": "output",
+                            "parameter_type": 0,
+                            "parameter_unitstyle": 4
+                        }
+                    },
+                    "varname": "mc.live.gain~[4]"
+                }
+            },
+            {
+                "box": {
+                    "color": [ 1.0, 1.0, 1.0, 1.0 ],
+                    "fontface": 0,
+                    "fontname": "Arial",
+                    "id": "obj-3",
+                    "maxclass": "bachmcp.prompt",
+                    "negative": 1,
+                    "numinlets": 1,
+                    "numoutlets": 1,
+                    "outlettype": [ "" ],
+                    "parameter_enable": 0,
+                    "patching_rect": [ 1953.0, 80.0, 303.0, 270.0 ],
+                    "prompt_sent": 0,
+                    "prompt_text": "An experimental arrangement of Dubstep bass sounds, mixed with screaming voices. A dark atmospheric vibe, distorted and metallic sounds are mixed in too."
+                }
+            },
+            {
+                "box": {
+                    "args": [ "lukis", 2, "plans", 2, "candidates", 4, "database", "mydatabase", "freesound", 1, "freesound_write_with_preview", 1, "freesound_candidates", 300 ],
+                    "bgmode": 0,
+                    "border": 0,
+                    "clickthrough": 0,
+                    "enablehscroll": 0,
+                    "enablevscroll": 0,
+                    "id": "obj-12",
+                    "lockeddragscroll": 0,
+                    "lockedsize": 0,
+                    "maxclass": "bpatcher",
+                    "name": "bachmcp.bpatcher.soundrender~.maxpat",
+                    "numinlets": 1,
+                    "numoutlets": 2,
+                    "offset": [ 0.0, 0.0 ],
+                    "outlettype": [ "multichannelsignal", "signal" ],
+                    "patching_rect": [ 1953.0, 391.0, 309.0, 454.0 ],
+                    "viewvisibility": 1
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-10",
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 1687.0, 863.0, 150.0, 20.0 ],
+                    "text": "soundscape design"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-9",
+                    "linecount": 2,
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 1367.5, 863.0, 150.0, 33.0 ],
+                    "text": "spatial tape composition example"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-7",
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 1036.0, 863.0, 150.0, 20.0 ],
+                    "text": "tape composition example"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-5",
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 713.0, 863.0, 150.0, 20.0 ],
+                    "text": "sound-design example"
+                }
+            },
             {
                 "box": {
                     "id": "obj-74",
@@ -392,9 +532,9 @@
                     "maxclass": "bpatcher",
                     "name": "bachmcp.bpatcher.soundrender~.maxpat",
                     "numinlets": 1,
-                    "numoutlets": 1,
+                    "numoutlets": 2,
                     "offset": [ 0.0, 0.0 ],
-                    "outlettype": [ "multichannelsignal" ],
+                    "outlettype": [ "multichannelsignal", "signal" ],
                     "patching_rect": [ 945.0, 391.0, 305.0, 454.0 ],
                     "viewvisibility": 1
                 }
@@ -413,9 +553,9 @@
                     "maxclass": "bpatcher",
                     "name": "bachmcp.bpatcher.soundrender~.maxpat",
                     "numinlets": 1,
-                    "numoutlets": 1,
+                    "numoutlets": 2,
                     "offset": [ 0.0, 0.0 ],
-                    "outlettype": [ "multichannelsignal" ],
+                    "outlettype": [ "multichannelsignal", "signal" ],
                     "patching_rect": [ 1595.0, 391.0, 310.0, 454.0 ],
                     "viewvisibility": 1
                 }
@@ -434,10 +574,10 @@
                     "maxclass": "bpatcher",
                     "name": "bachmcp.bpatcher.soundrender~.maxpat",
                     "numinlets": 1,
-                    "numoutlets": 1,
+                    "numoutlets": 2,
                     "offset": [ 0.0, 0.0 ],
-                    "outlettype": [ "multichannelsignal" ],
-                    "patching_rect": [ 1269.5, 391.0, 301.5, 454.0 ],
+                    "outlettype": [ "multichannelsignal", "signal" ],
+                    "patching_rect": [ 1269.5, 393.0, 305.0, 452.0 ],
                     "viewvisibility": 1
                 }
             },
@@ -455,9 +595,9 @@
                     "maxclass": "bpatcher",
                     "name": "bachmcp.bpatcher.soundrender~.maxpat",
                     "numinlets": 1,
-                    "numoutlets": 1,
+                    "numoutlets": 2,
                     "offset": [ 0.0, 0.0 ],
-                    "outlettype": [ "multichannelsignal" ],
+                    "outlettype": [ "multichannelsignal", "signal" ],
                     "patching_rect": [ 605.0, 391.0, 309.0, 454.0 ],
                     "viewvisibility": 1
                 }
@@ -478,6 +618,19 @@
             },
             {
                 "patchline": {
+                    "destination": [ "obj-13", 0 ],
+                    "source": [ "obj-12", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-14", 0 ],
+                    "midpoints": [ 1962.5, 1071.9140625, 614.5, 1071.9140625 ],
+                    "source": [ "obj-13", 0 ]
+                }
+            },
+            {
+                "patchline": {
                     "destination": [ "obj-37", 0 ],
                     "source": [ "obj-16", 0 ]
                 }
@@ -490,8 +643,26 @@
             },
             {
                 "patchline": {
+                    "destination": [ "obj-3", 0 ],
+                    "source": [ "obj-19", 0 ]
+                }
+            },
+            {
+                "patchline": {
                     "destination": [ "obj-14", 0 ],
                     "source": [ "obj-25", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-6", 0 ],
+                    "source": [ "obj-28", 0 ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [ "obj-12", 0 ],
+                    "source": [ "obj-3", 0 ]
                 }
             },
             {
@@ -503,7 +674,7 @@
             {
                 "patchline": {
                     "destination": [ "obj-14", 0 ],
-                    "midpoints": [ 954.5, 1054.33984375, 614.5, 1054.33984375 ],
+                    "midpoints": [ 954.5, 1071.0390625, 614.5, 1071.0390625 ],
                     "source": [ "obj-32", 0 ]
                 }
             },
@@ -546,7 +717,7 @@
             {
                 "patchline": {
                     "destination": [ "obj-14", 0 ],
-                    "midpoints": [ 1279.0, 1054.90234375, 614.5, 1054.90234375 ],
+                    "midpoints": [ 1279.0, 1070.6796875, 614.5, 1070.6796875 ],
                     "source": [ "obj-42", 0 ]
                 }
             },
@@ -577,7 +748,7 @@
             {
                 "patchline": {
                     "destination": [ "obj-14", 0 ],
-                    "midpoints": [ 1604.5, 1071.59375, 614.5, 1071.59375 ],
+                    "midpoints": [ 1604.5, 1071.12109375, 614.5, 1071.12109375 ],
                     "source": [ "obj-74", 0 ]
                 }
             },
@@ -589,6 +760,7 @@
             }
         ],
         "parameters": {
+            "obj-13": [ "mc.live.gain~[4]", "output", 0 ],
             "obj-25": [ "mc.live.gain~", "output", 0 ],
             "obj-32": [ "mc.live.gain~[1]", "output", 0 ],
             "obj-37": [ "mc.live.gain~[2]", "output", 0 ],

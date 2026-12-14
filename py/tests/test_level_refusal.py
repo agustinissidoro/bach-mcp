@@ -1,7 +1,9 @@
 """A recipe whose options are hardly heard is refused before it is loaded (send_buffer_process level_refusal),
 at most LEVEL_REFUSALS times per prompt; and the Sound measures it can fix it with (loud_until, level_at)."""
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 import numpy as np
@@ -49,6 +51,68 @@ class LevelRefusalTest(unittest.TestCase):
 
     def test_the_marker_is_the_workers(self):
         self.assertEqual(B.LEVEL_NOTE, worker.LEVEL_NOTE)
+
+
+class HeldRenderTest(unittest.TestCase):
+    """A render refused for its level is kept: when the rounds of tools run out before the fix, it is loaded."""
+
+    class Runner:
+        def __init__(self, goal, sent=False):
+            self._goal, self.sent = goal, sent
+
+        def goal(self, name):
+            return self._goal
+
+        def already_sent(self, name):
+            return self.sent
+
+    def setUp(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        self.folder = os.path.join(root, "scratch")   # scratch.drop removes its folder once empty
+        self.addCleanup(B.serve_runner, None)
+        B.serve_runner(self.Runner("birds"))
+        self.calls = []
+
+    def draft(self, name="d.py"):
+        os.makedirs(self.folder, exist_ok=True)
+        path = os.path.join(self.folder, name)
+        with open(path, "w") as f:
+            f.write("x")
+        return path
+
+    def finish(self, spent=False):
+        self.calls.append(spent)
+        return "OK. Saved as recipes/x.py"
+
+    def test_loaded_as_it_is_once(self):
+        draft = self.draft()
+        B._hold_render("x", "birds", draft, self.finish)
+        self.assertEqual(B.load_held_render("x"), "OK. Saved as recipes/x.py")
+        self.assertEqual(self.calls, [True])
+        self.assertFalse(os.path.exists(draft), "its draft is gone")
+        self.assertEqual(B.load_held_render("x"), "", "loaded once")
+
+    def test_not_for_another_prompt_or_after_a_load(self):
+        B._hold_render("x", "rain", self.draft(), self.finish)
+        self.assertEqual(B.load_held_render("x"), "")
+        B.serve_runner(self.Runner("birds", sent=True))
+        B._hold_render("x", "birds", self.draft(), self.finish)
+        self.assertEqual(B.load_held_render("x"), "")
+        self.assertEqual(self.calls, [])
+
+    def test_a_newer_render_replaces_it(self):
+        old = self.draft("old.py")
+        B._hold_render("x", "birds", old, lambda spent=False: "old")
+        B._hold_render("x", "birds", self.draft("new.py"), lambda spent=False: "new")
+        self.assertFalse(os.path.exists(old))
+        self.assertEqual(B.load_held_render("x"), "new")
+
+    def test_a_failing_load_says_nothing(self):
+        def broken(spent=False):
+            raise OSError("disk")
+        B._hold_render("x", "birds", self.draft(), broken)
+        self.assertEqual(B.load_held_render("x"), "")
 
 
 class SoundLevelTest(unittest.TestCase):

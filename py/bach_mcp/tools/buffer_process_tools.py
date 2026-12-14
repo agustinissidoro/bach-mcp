@@ -66,7 +66,7 @@ import secrets
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Protocol, Set, Tuple, Union
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Set, Tuple, Union
 
 from mcp.server.fastmcp import FastMCP
 
@@ -120,6 +120,13 @@ _plans_passed: Dict[str, Dict[str, Any]] = {}
 # "materials": the last looked}. A role is searched twice at most per prompt (the first search and one refined).
 _looks: Dict[str, Dict[str, Any]] = {}
 LOOKS_PER_ROLE = 2
+# what this prompt's sends said, per instance: {"goal", "plans", "layers", "materials", "params", "qualities",
+# "spread"}, the newest of each, refused sends too. A send leaves out what it does not change: a plans step sent
+# alone after a refused one keeps that one's layers and materials, a look of two roles changes those two
+# (materials merge by role; a role sent as null is dropped), layers sent alone are kept for the file (2026-12-13:
+# each of these was lost once in one run, three refusals).
+_drafts: Dict[str, Dict[str, Any]] = {}
+DRAFT_FIELDS = ("plans", "layers", "materials", "params", "qualities", "spread")
 # the last file this prompt sent and was refused, per instance: {"goal", "code", "params"}. A resend may carry only
 # the functions it changes: they are put into this file (its other functions, header and params kept).
 _last_file: Dict[str, Dict[str, Any]] = {}
@@ -188,12 +195,50 @@ def level_refusal(name: str, goal: str, notes: List[str]) -> Optional[str]:
                if left else "The next send is loaded even with these notes."))
 
 
+# the last render of this prompt refused only for its level, per instance: {"goal", "draft", "finish"}. When the
+# rounds of tools run out before the fix is sent, the hub loads it as it is (load_held_render), as a third send
+# would have been after LEVEL_REFUSALS: a prompt never ends with nothing loaded when a render exists
+_held_renders: Dict[str, Dict[str, Any]] = {}
+
+
+def _hold_render(name: str, goal: str, draft: str, finish: Any) -> None:
+    _drop_held(name)
+    _held_renders[name] = {"goal": goal, "draft": draft, "finish": finish}
+
+
+def _drop_held(name: str) -> None:
+    held = _held_renders.pop(name, None)
+    if held:
+        scratch.drop(held["draft"])
+
+
+def load_held_render(name: str) -> str:
+    """The rounds of tools of the answer to a prompt ran out: its last render refused only for its level is
+    saved and loaded as it is. The tool's answer (as an OK send's), "" when there is none for this prompt
+    or the prompt already loaded a recipe."""
+    held = _held_renders.pop(name, None)
+    if not held:
+        return ""
+    try:
+        goal = _runner.goal(name) if _runner is not None else ""
+        if held["goal"] != goal or (_runner is not None and getattr(_runner, "already_sent", lambda n: False)(name)):
+            return ""
+        return held["finish"](spent=True)
+    except Exception as exc:  # noqa: BLE001 - nothing more is loaded; the answer says what was done
+        print(f"load_held_render: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return ""
+    finally:
+        scratch.drop(held["draft"])
+
+
 def serve_runner(runner: Optional[Runner]) -> None:
     """The hub's runner (it knows the prompt being answered: goal); None: no hub."""
     global _runner
     _runner = runner
     _last_file.clear()   # another runner: no prompt of its own sent anything yet
     _level_refusals.clear()
+    for name in list(_held_renders):
+        _drop_held(name)
 
 
 # ── Checks ───────────────────────────────────────────────────────────── #
@@ -834,20 +879,34 @@ def _unknown_measures(tree: ast.AST, columns: Set[str], roles: Optional[Dict[str
     out: List[Dict[str, Any]] = []
 
     def wrong(name: str, line: Optional[int], where: str) -> None:
-        if name in columns or name in MEASURE_SPECIAL:
+        if name in columns or name in MEASURE_SPECIAL or ("*class_" in columns and name.startswith("class_")):
+            return
+        if name in ("near", "weight") and where.endswith('"rank"'):   # 2026-12-13: {"near": 7300} written bare, 12 times in one send
+            out.append({"line": line, "error": f'{where}: "{name}" goes under the measure it is about: '
+                        '{"pitch": {"near": 7300, "weight": 1}} (closest to 7300 mc first)'})
             return
         near = difflib.get_close_matches(name, sorted(columns), n=2, cutoff=0.6)
         out.append({"line": line, "error": f"{where}: no database of this instance has the measure {name!r}"
                     + (f" (did you mean {' or '.join(near)}?)" if near else "")
                     + "; the measures: the Measures line of the settings"})
 
+    made: Set[str] = set()   # the measures the roles' "classes" make: theirs, and the code's on any unit
+    for spec in (roles or {}).values():
+        if isinstance(spec, dict) and isinstance(spec.get("classes"), dict):
+            from ..audio_processing.recipe_spec import audio_classes
+            made |= set(audio_classes().keys(spec["classes"]))
+            if spec["classes"].get("use"):   # a saved set's classes: read at the run (its playground's)
+                made.add("*class_")
+    columns = set(columns) | made
     for role, spec in (roles or {}).items():
         if not isinstance(spec, dict):
             continue
         for part in ("where", "rank", "along"):
             if isinstance(spec.get(part), dict):
                 for k in spec[part]:
-                    wrong(str(k), None, f'material {role} "{part}"')
+                    wrong(str(k), None, f'material {role} "{part}"'
+                          + (' (a class measure: give the role "classes" that makes it)'
+                             if re.match(r"^(class|class_\w+|formant_f[12])$", str(k)) else ""))
     units = _unit_vars(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -867,6 +926,57 @@ def _unknown_measures(tree: ast.AST, columns: Set[str], roles: Optional[Dict[str
               and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)):
             wrong(node.slice.value, node.lineno, f'{node.value.id}["{node.slice.value}"]')
     return out
+
+
+def _offered_extensions() -> Set[str]:
+    """The names of the user's extensions a recipe may call (s.<name>()), as the last scan found them."""
+    try:
+        from ..audio_processing import extensions
+        made = extensions.latest()
+        return {str(e["name"]) for e in made.offered()} if made else set()
+    except Exception:  # noqa: BLE001 - no scan: nothing to hold the plans to
+        return set()
+
+
+def extension_in_every_plan(tree: ast.AST, entries: List[ast.FunctionDef], names: Set[str]) -> Optional[Dict[str, Any]]:
+    """A user's extension the recipe calls (s.<name>()) is called by every plan: the user asked for it, so no
+    option is made without it (his rule 2026-12-14: extensions1 used the vowelizer in its second plan only).
+    A plan calls it in its own function or in any function it reaches (called, or handed to a call). None when
+    every plan does; else {"error", "line"}."""
+    if not names:
+        return None
+    functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+
+    def reached(fn: ast.FunctionDef) -> Set[str]:
+        seen, todo = {fn.name}, [fn]
+        while todo:
+            for node in ast.walk(todo.pop()):
+                if isinstance(node, ast.Name) and node.id in functions and node.id not in seen \
+                        and not node.id.startswith("plan_"):
+                    seen.add(node.id)
+                    todo.append(functions[node.id])
+        return seen
+
+    def calls(fn: ast.FunctionDef) -> Set[str]:
+        out = set()
+        for name in reached(fn):
+            for node in ast.walk(functions[name]):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in names:
+                    out.add(node.func.attr)
+        return out
+
+    used = {e.name: calls(e) for e in entries}
+    every = set().union(*used.values())
+    short = [(e, sorted(every - used[e.name])) for e in entries if every - used[e.name]]
+    if not short:
+        return None
+    entry, gone = short[0]
+    plans = "; ".join(f"{e.name} does not call {', '.join('s.' + g + '()' for g in miss)}" for e, miss in short)
+    return {"line": entry.lineno,
+            "error": (f"the user's extension{'s' if len(every) > 1 else ''} {', '.join(sorted(every))} must be used in "
+                      f"EVERY plan, not only in some: {plans}. Each plan reaches it its own way (its own call, its "
+                      "own settings, its own place in the chain); plans differ by what they compose, never by "
+                      "leaving the extension out")}
 
 
 def static_check(code: str, declared: Set[str], settings: Optional[BufferSettings] = None,
@@ -898,6 +1008,10 @@ def static_check(code: str, declared: Set[str], settings: Optional[BufferSetting
         args = entry.args.posonlyargs + entry.args.args
         if len(args) < 3:
             return {"ok": False, "error": f"{entry.name} takes three arguments: (x, sr, p)", "line": entry.lineno}
+    if len(entries) > 1 and (settings is None or settings.extensions):
+        missing = extension_in_every_plan(tree, entries, _offered_extensions())
+        if missing:
+            return {"ok": False, "line": missing["line"], "error": missing["error"]}
 
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -1034,6 +1148,16 @@ def _params(params: Union[Dict[str, Any], str, None]) -> Dict[str, Any]:
     if not isinstance(params, dict) or not all(isinstance(v, dict) and "value" in v for v in params.values()):
         raise ValueError('params must be an object of declarations with a "value": '
                          '{"mix": {"type": "slider", "range": [0, 1], "value": 0.3}}')
+    # the panel's own rule (bachmcp.runner.paramspec.js rangeOf), here so that the send is refused, not the
+    # panel when Max loads it (2026-12-14: length_ms "range": [7200, 7200] rendered, then the panel refused it)
+    bad = [name for name, spec in params.items() if "range" in spec and not (
+        isinstance(spec["range"], list) and len(spec["range"]) == 2
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in spec["range"])
+        and spec["range"][0] < spec["range"][1])]
+    if bad:
+        raise ValueError("; ".join(f'params.{name}: "range" must be [low, high] with low < high, e.g. [0, 100]'
+                                   for name in bad)
+                         + ". A number that should not move is no parameter: write it in the code")
     return params
 
 
@@ -1061,7 +1185,8 @@ _DOC = """ONLY for a buffer instance: a sound made or changed offline, as a Pyth
                            "moves": {"<a param>": [[0, <value>], [1, <value>]]}}}
         layers: {"<a layer>": {"text": "<what it sounds like alone>", "description": "<its part>"}}
         materials: when the code calls audio_compose.material(p, "<role>"): one search per role,
-          {"<role>": {"text": "<one sound, as a caption>", "level": "attack", "becomes": "<...>",
+          {"<role>": {"text": "<one sound, as a caption>", "level": "attack",
+                      "becomes": "<another sound it is made into, only with becomes=<code> in material()>",
                       "where": {"<measure>": [<min>, <max>]}, "rank": {"<measure>": <weight>, "match": <w>},
                       "units": [<keys chosen from a look>], ...}};
           a role whose material differs by plan: "plans": {"<a plan>": {"text": ..., "becomes": ...}}
@@ -1276,6 +1401,8 @@ def _problems_answer(problems: List[str], again: str) -> str:
 def _number(v: Any) -> str:
     if v is None:
         return "-"
+    if isinstance(v, str):   # a class's name
+        return v
     a = abs(float(v))
     return f"{v:.0f}" if a >= 100 else f"{v:.1f}" if a >= 10 else f"{v:.2f}"
 
@@ -1286,6 +1413,8 @@ def look_answer(heard: Dict[str, Any], refused: Dict[str, str], unchanged: List[
     out: List[str] = []
     for line in heard.get("freesound") or []:
         out.append(f"Freesound: {line}")
+    if heard.get("use"):
+        out.append(f"Note: {heard['use']}")
     for role, got in (heard.get("roles") or {}).items():
         left = LOOKS_PER_ROLE - last.get(role, 0)
         tail = (f"one more search of it is allowed (refined: other words, where, rank)" if left > 0
@@ -1294,13 +1423,26 @@ def look_answer(heard: Dict[str, Any], refused: Dict[str, str], unchanged: List[
             out.append(f"\n{role}: ERROR {got['error']} ({tail})")
             continue
         keys = got.get("measures") or []
-        out.append(f"\n{role}: {got.get('found', 0)} found, the first {len(got.get('units') or [])} shown ({tail}). "
+        files = f" in {got['files']} different files" if got.get("files") else ""
+        out.append(f"\n{role}: {got.get('found', 0)} found{files}, the first {len(got.get('units') or [])} shown ({tail}). "
                    f"Columns: key, match (the words), {', '.join(keys)}, sounds closest to")
         if got.get("unwanted"):   # the role's "unwanted": how many of what it found look like the negative
             out.append(f"  Negative, by measures: {got['unwanted']} (found; those that do are last in the rank)")
+        if got.get("heard"):
+            out.append(f"  Heard: {got['heard']}")
         if got.get("sanity"):
             out.append(f"  Sanity: {got['sanity']} (clipped: flat tops; squashed: limited or saturated; "
                        "the damaged are last in the rank, `\"sanity\": false` in the role when it wants them)")
+        if got.get("classes"):   # each class's examples: what its centre is made of (wrong ones: give unit keys)
+            c = got["classes"]
+            if c.get("error"):
+                out.append(f"  Classes: ERROR {c['error']}")
+            for cls, ex in (c.get("examples") or {}).items():
+                out.append(f"  Class {cls} from: {'; '.join(ex[:8])}")
+            if c.get("check"):
+                out.append(f"  Classes check (each example classified by the others): {c['check']}")
+            if c.get("kept") is not None:
+                out.append(f"  Classes: {c['kept']} of {c.get('found', 0)} found kept by the role's where on them")
         for i, u in enumerate(got.get("units") or [], 1):
             values = " ".join(_number(u["values"].get(k)) for k in keys)
             near = f" ~#{u['near'][0]} {u['near'][1]:.2f}" if u.get("near") else ""
@@ -1313,13 +1455,33 @@ def look_answer(heard: Dict[str, Any], refused: Dict[str, str], unchanged: List[
     return "\n".join(out).strip()
 
 
+def _draft(name: str, goal: str) -> Dict[str, Any]:
+    """This prompt's draft for the instance (a new prompt starts an empty one). goal: the prompt's key."""
+    found = _drafts.get(name)
+    if not found or found.get("goal") != goal:
+        found = _drafts[name] = {"goal": goal}
+    return found
+
+
+def merge_materials(before: Optional[Dict[str, Any]], sent: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """The materials after a send: the sent roles over the ones before when the send names any of them (a change
+    of some roles), else the sent ones alone (another set); a role sent as null dropped. Returns them and the
+    roles kept from before without being sent."""
+    before = before if isinstance(before, dict) else {}
+    if not any(r in before for r in sent):
+        return {r: v for r, v in sent.items() if v is not None}, []
+    merged = {**before, **sent}
+    return ({r: v for r, v in merged.items() if v is not None},
+            [r for r in before if r not in sent])
+
+
 def _look_step(t: Any, bridge: Any, name: str, goal: str, settings: BufferSettings,
-               materials: Dict[str, Any]) -> str:
+               materials: Dict[str, Any], plan_names: Optional[List[str]] = None, kept: Sequence[str] = ()) -> str:
     """send_buffer_process with the materials alone: each new or changed role's candidates, before any code.
     A role is searched LOOKS_PER_ROLE times at most per prompt."""
     again = "Fix the materials and look again (code empty, materials alone)."
-    try:
-        roles = recipe_spec.materials_of({"materials": materials})
+    try:   # a role's "plans" entries: each plan's own role, as the plans step and the file make them
+        roles = recipe_spec.materials_of({"materials": recipe_spec.expand_plan_roles(materials, plan_names or [])})
     except recipe_spec.SpecError as exc:
         return _problems_answer([str(exc)], again)
     try:
@@ -1349,6 +1511,8 @@ def _look_step(t: Any, bridge: Any, name: str, goal: str, settings: BufferSettin
         return ("Nothing searched: " + "; ".join([f"{r}: {w}" for r, w in refused.items()]
                                                  + ([f"unchanged: {', '.join(unchanged)}"] if unchanged else []))
                 + ". Send the code now (materials kept from the look).")
+    kept_note = (f"\n\nKept from the earlier sends, not sent now: {', '.join(kept)} (the materials are all of them; "
+                 "a role sent as null is dropped)." if kept else "")
     request = {"id": str(time.time_ns() % 1_000_000_000), "look": True, "materials": roles, "roles": asked,
                "file": t.process_file}
     heard = listen_in_max(bridge, name, scratch.folder(t.processes), request)
@@ -1359,7 +1523,7 @@ def _look_step(t: Any, bridge: Any, name: str, goal: str, settings: BufferSettin
     for role in asked:
         state["count"][role] = state["count"].get(role, 0) + 1
         state["specs"][role] = json.dumps(roles[role], sort_keys=True, default=str)
-    return (look_answer(heard, refused, unchanged, state["count"]) + "\n\n" + LOOK_NEXT)
+    return (look_answer(heard, refused, unchanged, state["count"]) + kept_note + "\n\n" + LOOK_NEXT)
 
 
 LOOK_NEXT = ("Compose with these numbers before the code: which candidates go together (close in brightness, "
@@ -1455,9 +1619,6 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
             return ("REFUSED: this prompt already has its recipe: it was sent, rendered and is in Max now. "
                     "One send per prompt: do not send again. Stop here and tell the user in a sentence or two what "
                     "they will hear; they will ask for changes.")
-        if not (code or "").strip() and plans in (None, "", []) and materials in (None, "", {}):
-            return ("ERROR: code is empty. Send the materials alone to look at them (code empty), the plans alone "
-                    "(code empty, plans given), or the whole Python file. Nothing was loaded.")
         try:
             declared = _params(params)
             new_qualities, new_materials = _object(qualities, "qualities"), _object(materials, "materials")
@@ -1470,6 +1631,48 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
         settings = instance_settings(name, t.playground)
         spliced: List[str] = []
         goal = _runner.goal(name) if _runner is not None else ""
+        # this prompt's draft: what this send says goes in (materials by role), what it leaves out comes from it
+        draft = _draft(name, _runner.prompt_key(name) if hasattr(_runner, "prompt_key") else goal)
+        no_code = not (code or "").strip()
+        sent_fields = [f for f, v in (("plans", new_plans), ("layers", new_layers), ("materials", new_materials),
+                                      ("params", declared or None), ("qualities", new_qualities),
+                                      ("spread", new_spread)) if v is not None]
+        if no_code and not sent_fields:
+            return ("ERROR: code is empty. Send the materials alone to look at them (code empty), the plans alone "
+                    "(code empty, plans given), or the whole Python file. Nothing was loaded.")
+        kept_roles: List[str] = []
+        if new_materials is not None:
+            new_materials, kept_roles = merge_materials(draft.get("materials"), new_materials)
+        for field, value in (("plans", new_plans), ("layers", new_layers), ("materials", new_materials),
+                             ("params", json.loads(json.dumps(declared, default=str)) if declared else None),
+                             ("qualities", new_qualities), ("spread", new_spread)):
+            if value is not None:
+                draft[field] = json.loads(json.dumps(value, default=str))
+        if no_code and new_plans is None and new_materials is None:   # layers, params, qualities alone: kept
+            if name in _plans_passed:
+                _plans_passed[name].update({f: draft[f] for f in sent_fields if f in ("layers", "params", "qualities")})
+            return (f"KEPT: {', '.join(sent_fields)}, for the file. Nothing was loaded. Send what is still to come "
+                    "(the plans alone, the materials alone to look, or the file): what was sent before is kept, "
+                    "send a part again only to change it.")
+        if kept_roles and not no_code:
+            spliced.append(f"kept the roles sent before: {', '.join(kept_roles)} (a role sent as null is dropped)")
+        said_layers = {str(l) for q in (new_plans or []) if isinstance(q, dict) and isinstance(q.get("layers"), dict)
+                       for l in q["layers"]}
+        for field in ("layers", "materials", "qualities", "spread"):   # left out: the draft's, the newest sent
+            if field == "layers" and said_layers and not said_layers <= set(draft.get("layers") or {}):
+                continue   # plans sent now name other layers: the draft's are another version's
+            if field not in sent_fields and draft.get(field) is not None:
+                value = json.loads(json.dumps(draft[field]))
+                if field == "layers":
+                    new_layers = value
+                elif field == "materials":
+                    new_materials = value
+                elif field == "qualities":
+                    new_qualities = value
+                else:
+                    new_spread = value
+        if not declared and draft.get("params"):
+            declared = json.loads(json.dumps(draft["params"]))
         last = _last_file.get(name)
         if last and (last.get("goal") != goal or (plans not in (None, "", []) and new_plans is not None
                                                    and _plan_names(new_plans) != last.get("plans"))):
@@ -1479,7 +1682,8 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
         if last and (code or "").strip():
             made = _splice(last["code"], code)
             if made is not None:
-                code, spliced = made
+                code, more = made
+                spliced = list(more) + spliced
             # a resend, whole or in part, keeps what it does not send: the last attempt's, even a refused one
             if not declared and last.get("params"):
                 declared = json.loads(json.dumps(last["params"]))
@@ -1500,9 +1704,11 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
                     else:
                         new_spread = value
         params_sent = json.loads(json.dumps(declared, default=str))
-        if not (code or "").strip() and new_plans is None and new_materials:   # the look: candidates, no code
-            return _look_step(t, bridge, name, goal, settings, new_materials)
-        if not (code or "").strip():   # the plans step: the plans checked before any file is written
+        if no_code and "plans" not in sent_fields and "materials" in sent_fields:   # the look: candidates, no code
+            return _look_step(t, bridge, name, goal, settings, new_materials,
+                              _plan_names(draft.get("plans") or (_plans_passed.get(name) or {}).get("plans")),
+                              kept_roles)
+        if no_code:   # the plans step: the plans checked before any file is written
             return _plans_step(new_plans or [], declared, new_qualities, new_materials, new_layers, settings, name)
         passed = _plans_passed.get(name) or {}
         if passed and (new_plans is None or _plan_names(new_plans) == _plan_names(passed.get("plans"))):
@@ -1572,6 +1778,9 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
             kept.pop("plans", None)
             kept.pop("plan_cards", None)
             new_plans = None
+        if kept.get("materials"):   # every recipe with material: the panel's repetition / consecutivity dials
+            for dial, decl in recipe_spec.library_module("audio_sources").dial_params().items():
+                declared.setdefault(dial, decl)
         own_plan = declared.pop("plan", None)   # the plan menu is the plans' own: made from them below
         if isinstance(kept.get("plans"), list):
             named_plans = [q for q in kept["plans"] if isinstance(q, dict) and str(q.get("name") or "").strip()]
@@ -1722,115 +1931,135 @@ def register_buffer_process_tools(mcp: FastMCP, bridge: MaxBridge, python: str =
         result = heard.get("checked") or {}
         levels = level_notes(heard)
         refused = level_refusal(name, goal, levels)
-        if refused:   # every option rendered and measured: one that is hardly heard is fixed before the user hears it
+
+        def finish(spent: bool = False) -> str:
+            """Save the recipe, load it and say so. spent: loaded as it is by load_held_render, the rounds of
+            tools having run out after its level refusal."""
+            nonlocal left
+            final = t.process_file
+            with open(final + ".tmp", "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(final + ".tmp", final)
             scratch.drop(draft)
+            # what the runner wrote into the .json while the listen test ran (the user's lists, negative prompt,
+            # style reference ...) is read again: only what this call decides comes from before the test
+            ours = ("qualities", "materials", "layers", "spread", "plans", "plan_cards")
+            now = {k: v for k, v in _kept(panel, declared, text).items() if k not in ours + ("quick_variations",)}
+            about = {"description": found["description"], "params": declared, **now,
+                     **{k: kept[k] for k in ours if k in kept}, "seed": seed}
+            with open(panel + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(about, f, indent=1)
+            os.replace(panel + ".tmp", panel)
+
+            bridge.flush()
+            if _runner is not None and getattr(_runner, "hold_load", lambda n: False)(name):
+                status = f"for Max ({name}): its panel appears when your answer ends"
+            else:
+                status = (f"and sent to Max ({name})" if bridge.send(line(name, "load_buffer_process", f"{name}.json"))
+                          else "but Max could not be reached (is the patch open?)")
+            listened = ""
+            if heard.get("skipped"):
+                listened = f"\nNot rendered yet: {heard['skipped']}. It runs when Max fills the source."
+            elif heard:
+                in_max = ("Max plays this very sound as the first option (it is not rendered again); "
+                          "the other options are rendered after it")
+                changes = list(heard.get("changes") or [])
+                before = (heard.get("before") or {}).get("similarity")
+                if before is not None and heard.get("similarity") is not None:
+                    changes.append(f"prompt match (CLAP) {before:.2f} -> {heard['similarity']:.2f}")
+                notes_heard = "".join(f"\nNote: {w.replace(LEVEL_NOTE, '', 1)}." for w in heard.get("warnings") or [])
+                if levels and spent:   # the rounds of tools ran out before the fix: loaded as it is
+                    notes_heard += ("\nLoaded as it is: the rounds of tools ran out after this render was refused "
+                                    "for its level, still hardly heard where it should sound (the notes above): tell "
+                                    "the user plainly that it is loaded with this fault, which options, and what you "
+                                    "would change.")
+                elif levels:   # loaded past the cap: still hardly heard
+                    notes_heard += (f"\nLoaded after {LEVEL_REFUSALS} level refusals, still hardly heard where it "
+                                    "should sound (the notes above): tell the user plainly which options and what you "
+                                    "would change.")
+                made = heard.get("made_of")
+                named = (": " + ", ".join(made.get("names") or []) + (f" and {made['more']} more" if made.get("more") else "")
+                         if made and made.get("names") else "")
+                made_of = (f"\nMade of {made['sounds']} sounds placed, from {made['units']} units of {made['files']} files "
+                           f"of the database{named} (recipes/{name}.manifest.json lists them once Max has run it)." if made else "")
+                if made and made.get("repeats"):   # what the listener hears again: a pool too small for its events
+                    made_of += ("\nRepeats (option 1, events of play: how often each sound comes back): " + "; ".join(
+                        f"{k} {r['events']} events from {r['sounds']} sounds"
+                        + (f" (each ~{r['events'] / r['sounds']:.1f} times, the most {r['most']})" if r["sounds"] else "")
+                        for k, r in made["repeats"].items())
+                        + ". A sound heard again is heard as the same sound: where the user asked for many different "
+                        "ones, more in the pool (a wider search, classes \"each\") or fewer events, and say it.")
+                if made and made.get("credits"):
+                    made_of += ("\nFreesound sounds of option 1 (author, license; already known: never look them up): "
+                                + "; ".join(made["credits"]) + ".")
+                ends = heard.get("qualities") or []
+                layered = "\n".join(x for x in (heard.get("selection_line"), heard.get("layers_line"), heard.get("effects_line")) if x)
+                check = (heard.get("materials_check") or {}).get("line")
+                options = "\n".join(x for x in (heard.get("options_table"), heard.get("options_check")) if x)
+                if heard.get("options_table") or heard.get("quick"):
+                    in_max = ("Max plays this very sound as the first option and the options rendered here as the "
+                              "others (none is rendered again)")
+                heading = "Rendered on the real sound" if heard.get("quick") else "Listen test on the real sound"
+                listened = (f"\n\n{heading}: {heard['frames']} frames, {heard['channels']} ch at "
+                            f"{heard['sr']:g} Hz in {heard['ms']} ms; {in_max}.{notes_heard}{made_of}"
+                            + (f"\n{layered}" if layered else "")
+                            + (f"\n{check}" if check else "") + (f"\n{options}" if options else "")
+                            + ("\nSource -> result:\n" + "\n".join(changes) if changes else "")
+                            + ("\nEach quality from 0 to 1 (the others where they start)" + (
+                                f"; CLAP distances, for scale: {clap_scale()}" if any("in CLAP" in e for e in ends) else "")
+                               + ":\n" + "\n".join(ends) if ends else "")
+                            + f"\n\n{heard['text']}")
+            if left_qualities:
+                left = [f"the qualities of the previous version ({', '.join(left_qualities)}) were dropped: this version "
+                        "declares other parameters. Tell the user: the next prompt can give it a space"] + left[len(left_qualities):]
+            notes = "".join(f"Note: {w.replace(LEVEL_NOTE, '', 1)}.\n" for w in list(result.get("warnings") or [])
+                            + negative_calls(text, settings) + left)
+            names = ", ".join(declared) or "(none)"
+            spaces = ""
+            if qualities_kept:
+                spaces += ((f"Shared qualities (coloured dials on the panel, every plan): " if plans_kept else
+                            f"Qualities (coloured dials on the panel): ") + f"{', '.join(qualities_kept)}\n")
+            own_kept = recipe_spec.plan_qualities(plans_kept, declared, qualities_kept) if plans_kept else {}
+            if own_kept:
+                spaces += ("Each plan's own qualities (its dials while it is the plan): "
+                           + "; ".join(f"{plan}: {', '.join(own)}" for plan, own in own_kept.items()) + "\n")
+            if layers_kept:
+                spaces += f"Layers: {', '.join(layers_kept)}\n"
+            if roles:
+                spaces += f"Material roles (their files in the panel's files tab): {', '.join(roles)}\n"
+            if plans_kept:
+                spaces += (f"Plans (option 1 the panel's, each next option the next plan, at a quality point of its own): "
+                           f"{', '.join(q['name'] for q in plans_kept)}\n")
+            if spread_kept:
+                spaces += f"Spread over a run's options besides the material: {', '.join(spread_kept)}\n"
+            runs = f"{result['runs']} runs" if result.get("runs") else "Runs"
+            if _runner is not None and hasattr(_runner, "mark_sent"):
+                _runner.mark_sent(name)   # this prompt's one send: a second one is refused
+            _plans_passed.pop(name, None)
+            _last_file.pop(name, None)
+            _drafts.pop(name, None)
+            if spliced:
+                notes = f"Taken into the last file you sent: {'; '.join(spliced)}.\n" + notes
+            return (f"OK. Saved as recipes/{name}.py {status}.\n"
+                    f'Shown above its panel: "{found["description"]}"\n'
+                    f"Parameters (now a panel in Max): {names}\n{spaces}"
+                    + ("Checked: by the run's options themselves (it composes from the database: no test-sound "
+                       "runs).\n" if result.get("skipped") == "database" else
+                       f"Checked: {runs} on a two-second stereo test sound at 48000 Hz (declared values and "
+                       f"both ends of every slider).\n") + f"{notes}" + (f"{negative}\n" if negative else "")
+                    + ("Not measured (the instance's listen is 0): every option was rendered once and none failed. "
+                       + ("Tell the user what each plan is, from its description; they listen to the options."
+                          if plans_kept else "Tell the user what the sound is and how its options differ (material, "
+                          "spread, quality points); they listen to them.")
+                       if heard.get("quick") else "" if heard.get("skipped") or not heard
+                       else "Measured, not heard: the listen test below describes the result.")
+                    + listened)
+
+        if refused:   # every option rendered and measured: one that is hardly heard is fixed before the user hears it
+            _hold_render(name, goal, draft, finish)   # kept: rounds that run out before the fix still load it
             return f"ERROR in {name}.py, rendering the options on the real sound: {refused} Nothing was loaded. {again}"
-
-        final = t.process_file
-        with open(final + ".tmp", "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(final + ".tmp", final)
-        scratch.drop(draft)
-        # what the runner wrote into the .json while the listen test ran (the user's lists, negative prompt,
-        # style reference ...) is read again: only what this call decides comes from before the test
-        ours = ("qualities", "materials", "layers", "spread", "plans", "plan_cards")
-        now = {k: v for k, v in _kept(panel, declared, text).items() if k not in ours + ("quick_variations",)}
-        about = {"description": found["description"], "params": declared, **now,
-                 **{k: kept[k] for k in ours if k in kept}, "seed": seed}
-        with open(panel + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(about, f, indent=1)
-        os.replace(panel + ".tmp", panel)
-
-        bridge.flush()
-        if _runner is not None and getattr(_runner, "hold_load", lambda n: False)(name):
-            status = f"for Max ({name}): its panel appears when your answer ends"
-        else:
-            status = (f"and sent to Max ({name})" if bridge.send(line(name, "load_buffer_process", f"{name}.json"))
-                      else "but Max could not be reached (is the patch open?)")
-        listened = ""
-        if heard.get("skipped"):
-            listened = f"\nNot rendered yet: {heard['skipped']}. It runs when Max fills the source."
-        elif heard:
-            in_max = ("Max plays this very sound as the first option (it is not rendered again); "
-                      "the other options are rendered after it")
-            changes = list(heard.get("changes") or [])
-            before = (heard.get("before") or {}).get("similarity")
-            if before is not None and heard.get("similarity") is not None:
-                changes.append(f"prompt match (CLAP) {before:.2f} -> {heard['similarity']:.2f}")
-            notes_heard = "".join(f"\nNote: {w.replace(LEVEL_NOTE, '', 1)}." for w in heard.get("warnings") or [])
-            if levels:   # loaded past the cap: still hardly heard
-                notes_heard += (f"\nLoaded after {LEVEL_REFUSALS} level refusals, still hardly heard where it "
-                                "should sound (the notes above): tell the user plainly which options and what you "
-                                "would change.")
-            made = heard.get("made_of")
-            named = (": " + ", ".join(made.get("names") or []) + (f" and {made['more']} more" if made.get("more") else "")
-                     if made and made.get("names") else "")
-            made_of = (f"\nMade of {made['sounds']} sounds placed, from {made['units']} units of {made['files']} files "
-                       f"of the database{named} (recipes/{name}.manifest.json lists them once Max has run it)." if made else "")
-            if made and made.get("credits"):
-                made_of += ("\nFreesound sounds of option 1 (author, license; already known: never look them up): "
-                            + "; ".join(made["credits"]) + ".")
-            ends = heard.get("qualities") or []
-            layered = "\n".join(x for x in (heard.get("selection_line"), heard.get("layers_line"), heard.get("effects_line")) if x)
-            check = (heard.get("materials_check") or {}).get("line")
-            options = "\n".join(x for x in (heard.get("options_table"), heard.get("options_check")) if x)
-            if heard.get("options_table") or heard.get("quick"):
-                in_max = ("Max plays this very sound as the first option and the options rendered here as the "
-                          "others (none is rendered again)")
-            heading = "Rendered on the real sound" if heard.get("quick") else "Listen test on the real sound"
-            listened = (f"\n\n{heading}: {heard['frames']} frames, {heard['channels']} ch at "
-                        f"{heard['sr']:g} Hz in {heard['ms']} ms; {in_max}.{notes_heard}{made_of}"
-                        + (f"\n{layered}" if layered else "")
-                        + (f"\n{check}" if check else "") + (f"\n{options}" if options else "")
-                        + ("\nSource -> result:\n" + "\n".join(changes) if changes else "")
-                        + ("\nEach quality from 0 to 1 (the others where they start)" + (
-                            f"; CLAP distances, for scale: {clap_scale()}" if any("in CLAP" in e for e in ends) else "")
-                           + ":\n" + "\n".join(ends) if ends else "")
-                        + f"\n\n{heard['text']}")
-        if left_qualities:
-            left = [f"the qualities of the previous version ({', '.join(left_qualities)}) were dropped: this version "
-                    "declares other parameters. Tell the user: the next prompt can give it a space"] + left[len(left_qualities):]
-        notes = "".join(f"Note: {w.replace(LEVEL_NOTE, '', 1)}.\n" for w in list(result.get("warnings") or [])
-                        + negative_calls(text, settings) + left)
-        names = ", ".join(declared) or "(none)"
-        spaces = ""
-        if qualities_kept:
-            spaces += ((f"Shared qualities (coloured dials on the panel, every plan): " if plans_kept else
-                        f"Qualities (coloured dials on the panel): ") + f"{', '.join(qualities_kept)}\n")
-        own_kept = recipe_spec.plan_qualities(plans_kept, declared, qualities_kept) if plans_kept else {}
-        if own_kept:
-            spaces += ("Each plan's own qualities (its dials while it is the plan): "
-                       + "; ".join(f"{plan}: {', '.join(own)}" for plan, own in own_kept.items()) + "\n")
-        if layers_kept:
-            spaces += f"Layers: {', '.join(layers_kept)}\n"
-        if roles:
-            spaces += f"Material roles (their files in the panel's files tab): {', '.join(roles)}\n"
-        if plans_kept:
-            spaces += (f"Plans (option 1 the panel's, each next option the next plan, at a quality point of its own): "
-                       f"{', '.join(q['name'] for q in plans_kept)}\n")
-        if spread_kept:
-            spaces += f"Spread over a run's options besides the material: {', '.join(spread_kept)}\n"
-        runs = f"{result['runs']} runs" if result.get("runs") else "Runs"
-        if _runner is not None and hasattr(_runner, "mark_sent"):
-            _runner.mark_sent(name)   # this prompt's one send: a second one is refused
-        _plans_passed.pop(name, None)
-        _last_file.pop(name, None)
-        if spliced:
-            notes = f"Taken into the last file you sent: {'; '.join(spliced)}.\n" + notes
-        return (f"OK. Saved as recipes/{name}.py {status}.\n"
-                f'Shown above its panel: "{found["description"]}"\n'
-                f"Parameters (now a panel in Max): {names}\n{spaces}"
-                + ("Checked: by the run's options themselves (it composes from the database: no test-sound "
-                   "runs).\n" if result.get("skipped") == "database" else
-                   f"Checked: {runs} on a two-second stereo test sound at 48000 Hz (declared values and "
-                   f"both ends of every slider).\n") + f"{notes}" + (f"{negative}\n" if negative else "")
-                + ("Not measured (the instance's listen is 0): every option was rendered once and none failed. "
-                   + ("Tell the user what each plan is, from its description; they listen to the options."
-                      if plans_kept else "Tell the user what the sound is and how its options differ (material, "
-                      "spread, quality points); they listen to them.")
-                   if heard.get("quick") else "" if heard.get("skipped") or not heard
-                   else "Measured, not heard: the listen test below describes the result.")
-                + listened)
+        _drop_held(name)
+        return finish()
 
     @functools.wraps(send_buffer_process)
     def guarded(*args, **kwargs) -> str:
@@ -1902,5 +2131,5 @@ def listen_in_max(bridge: Any, name: str, folder: str, request: Dict[str, Any], 
         scratch.drop(*[p for p in (asked, taken, answered) if has_id(p) is not None])
 
 
-__all__ = ["register_buffer_process_tools", "static_check", "run_check", "serve_runner", "BUFFER_PROCESS_TOOLS", "BUFFER_PROCESS_TYPES",
+__all__ = ["register_buffer_process_tools", "static_check", "run_check", "serve_runner", "load_held_render", "BUFFER_PROCESS_TOOLS", "BUFFER_PROCESS_TYPES",
            "instance_settings", "negative_calls", "listen_in_max", "ALLOWED", "FORBIDDEN"]

@@ -271,7 +271,10 @@ class MirrorParity(unittest.TestCase):
         problems, worst = compare(*self.run_both(sounds, settings), skip=("tags",))
         self.show("models", worst)
         self.assertEqual(problems, [])
-        tolerance = {"tag_scores": 0.05, "tag_score": 0.05}   # the rest (CLAP, PENN through 8 kHz): 1e-2
+        # the rest (CLAP, PENN through 8 kHz): 1e-2. periodicity_curve 0.02: PENN hears twice (the second two
+        # octaves down, resampled from a quarter of the rate on both sides), and where the two hearings are about
+        # as clear (a drum loop) r8brain and soxr may give a curve point the other one's value (0.015, 2026-12-12)
+        tolerance = {"tag_scores": 0.05, "tag_score": 0.05, "periodicity_curve": 0.02}
         bad = {k: v for k, v in worst.items() if v[0] > tolerance.get(k[1], 1e-2)}
         self.assertEqual(bad, {})
 

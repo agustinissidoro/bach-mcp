@@ -94,6 +94,7 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -106,6 +107,7 @@ from ..utilities.shmbuffer import NoShmBuffer, ShmBuffer, is_plain
 from ..utilities.shmdict import NoShmDict, ShmDict
 from . import overview as overview_file
 from . import recipe_spec
+from . import outside
 from .settings import BufferSettings, publish_settings, retire_settings
 
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "worker.py")
@@ -151,13 +153,30 @@ def value(words: List[str]) -> Any:
     return out[0] if len(out) == 1 else out
 
 
+EXTENSION_MARKS = os.path.join(os.path.expanduser("~/Library/Caches/bach-mcp"), "extensions")   # = audio_ext.CACHE_DIR
+
+
 def _end(worker: subprocess.Popen) -> None:
-    """Kill a worker and let go of its pipes (its reader thread closes stdout when it sees the end)."""
+    """Kill a worker and let go of its pipes (its reader thread closes stdout when it sees the end). Ended on
+    purpose (a stop, a time limit, a helper no longer needed): the marks of the extension calls it was inside go
+    with it, so no extension is quarantined for it (2026-12-13: the vowelizer was, after a stopped run); a worker
+    that ends by itself (a crash) still leaves them. An extension past its own TIMEOUT_S quarantines itself."""
+    def drop_marks() -> None:
+        try:
+            prefix = f"running-{worker.pid}-"
+            for f in os.listdir(EXTENSION_MARKS):
+                if f.startswith(prefix) and f.endswith(".json"):
+                    os.remove(os.path.join(EXTENSION_MARKS, f))
+        except OSError:
+            pass
+    worker.send_signal(signal.SIGSTOP)   # held still: no new mark, and its marks go while its pid still lives (a worker
+    drop_marks()                         # starting meanwhile quarantines the marks of dead pids only: audio_ext)
     worker.kill()
     try:
         worker.wait(5)
     except subprocess.TimeoutExpired:
         pass
+    drop_marks()
     if worker.stdin:
         try:
             worker.stdin.close()
@@ -257,6 +276,7 @@ class _Instance:
     syncing: bool = False        # a listen test is running it, on a tool's thread
     has_result: bool = False     # a run wrote its target
     goal: str = ""
+    prompts: int = 0          # prompts started (set_goal): a draft of sends belongs to one of them
     name: str = ""               # the instance's name (its masks: [bachmcp.shmdict <name>])
     prompt_open: bool = False    # the hub is answering a prompt for it (set_goal .. end_prompt)
     sent: bool = False           # that prompt's send_buffer_process already answered OK: no second one
@@ -286,6 +306,8 @@ class _Instance:
     focus_seq: int = 0           # candidates rendered again alone so far (the panel plays it when it changes)
     auto: bool = False           # auto_dump 1: a panel change runs; 0 (default): kept until a run (bang)
     silent: bool = False         # the batch running was asked not to play (the run on a patch's load)
+    held: set = field(default_factory=set)   # the parameters the user moved on the panel (not those a patch's load
+    #                                          brings back): every option of a batch keeps them (worker: "held")
 
     def first(self) -> str:
         """The memory of the first result: <target>.1, or the target itself when it is a bachmcp.shmbuffer~."""
@@ -337,6 +359,8 @@ class ProcessRunner:
         masks = recipe_masks(instance.name, self.playground())   # the user's masks (audio_mask): ac.mask
         if masks:
             scope["masks"] = masks
+        from . import extensions   # the user's extensions found ready at set_playground (extensions.py)
+        scope["extensions"] = extensions.for_worker(self.playground() or "") if instance.settings.extensions else []
         return scope
 
     def _get(self, name: str) -> _Instance:
@@ -379,6 +403,8 @@ class ProcessRunner:
                 alone = True
             else:
                 instance.values[key] = value(words)
+                if not instance.silent and key != "plan":   # a move of the user's, not a patch's load giving them back
+                    instance.held.add(key)
                 instance.quiet_at = time.monotonic() + self.quiet
                 alone = False
             auto = instance.auto
@@ -495,6 +521,7 @@ class ProcessRunner:
             lists = about.get("material_lists") if isinstance(about.get("material_lists"), dict) else {}
             with self._lock:
                 instance.values.clear()
+                instance.held.clear()
                 instance.rendered.clear()   # write <member>: only what this recipe rendered
                 instance.pins, instance.candidates, instance.error, instance.solo = {}, {}, "", {}   # a new recipe
                 instance.settings.avoid = list(lists.get("exclude") or [])   # and its own exclude list and negative
@@ -502,6 +529,39 @@ class ProcessRunner:
                 instance.settings.reference = list(about.get("style_reference") or [])
             self.publish(name)
         return answer
+
+    def _find_outside(self, name: str) -> bool:
+        """What use / use_only name that no declared database holds, noted in the settings (outside.py)."""
+        root = self.playground()
+        with self._lock:
+            settings = self._get(name).settings
+            copy = BufferSettings.from_dict(settings.as_dict())
+        try:
+            paths, _ = outside.find(copy, root, name)
+        except Exception as exc:  # noqa: BLE001 - the run goes on with the declared databases
+            self.send(name, "process_note", f"use: not looked for in the databases ({exc})")
+            return False
+        with self._lock:
+            settings.outside = paths
+            settings.outside_db = outside.instance_db(root, name) if paths else ""
+        return bool(paths)
+
+    def _analyse_outside(self, name: str) -> str:
+        """Before anything reads the scope: those sounds analysed into <playground>/databases/<name>.db,
+        waited for at most outside.WAIT_SECONDS (a big folder goes on in the background). The note for
+        the model when the run draws from part of them, else ""."""
+        if not self.owner or not self._find_outside(name):
+            return ""
+        with self._lock:
+            settings = BufferSettings.from_dict(self._get(name).settings.as_dict())
+        try:
+            note = outside.ensure(settings, self.playground(), name,
+                                  lambda text: self.send(name, "process_note", text))
+        except Exception as exc:  # noqa: BLE001
+            note = f"use: not analysed ({exc})"
+            self.send(name, "process_note", note)
+        self._find_outside(name)   # the instance's database may be there only now
+        return note
 
     def publish(self, name: str) -> None:
         """The instance's settings, held here, into shared memory (settings.publish_settings), where the
@@ -511,6 +571,7 @@ class ProcessRunner:
         root = self.playground()
         if not self.owner:
             return
+        self._find_outside(name)
         with self._lock:
             instance = self._get(name)
             settings = BufferSettings.from_dict(instance.settings.as_dict())   # a copy, published unlocked
@@ -524,6 +585,7 @@ class ProcessRunner:
         with self._lock:
             instance = self._get(name)
             instance.values.clear()
+            instance.held.clear()
             instance.pins, instance.candidates, instance.error, instance.solo = {}, {}, "", {}
 
     def set_goal(self, name: str, text: str) -> None:
@@ -531,6 +593,13 @@ class ProcessRunner:
         with self._lock:
             instance = self._get(name)
             instance.goal, instance.prompt_open, instance.sent = text, True, False
+            instance.prompts += 1
+
+    def prompt_key(self, name: str) -> str:
+        """This prompt, apart from any other with the same words (a draft of its sends is its own)."""
+        with self._lock:
+            instance = self._get(name)
+            return f"{id(self)}:{instance.prompts}:{instance.goal}"
 
     def end_prompt(self, name: str) -> bool:
         """The hub's answer to the prompt ended: sends are no longer counted (an MCP client of its own may send).
@@ -621,6 +690,15 @@ class ProcessRunner:
         with self._lock:
             return self._get(name).settings
 
+    def settings_words(self, name: str) -> Dict[str, List[Any]]:
+        """Every setting of the instance as the words that set it (BufferSettings.as_words), with the
+        instance's own: target, source, auto_dump. What get_settings answers."""
+        with self._lock:
+            instance = self._get(name)
+            words = instance.settings.as_words()
+            words.update(target=[instance.target], source=[instance.source], auto_dump=[int(instance.auto)])
+        return words
+
     def prompt_settings(self, name: str) -> str:
         """What the hub adds to a prompt of this instance about its settings ("" at the defaults)."""
         return self.settings(name).prompt_block()
@@ -705,6 +783,7 @@ class ProcessRunner:
         version's (None: its .json's), what options 2 .. of a run set (worker.option_values).
         {"ok": False, "error", "line"} when it fails ("stage": "check" on the test sound);
         {"ok": True, "skipped": why} with no sound."""
+        use_note = self._analyse_outside(name)
         self._freesound(name, materials if materials is not None else self._recipe(name).get("materials"))
         with self._lock:
             instance = self._get(name)
@@ -741,6 +820,8 @@ class ProcessRunner:
         if answer is None:
             return {"ok": False, "error": "stopped before it finished (buffer_process_stop)" if instance.stopped
                     else "the worker ended"}
+        if use_note:
+            answer = {**answer, "warnings": list(answer.get("warnings") or []) + [use_note]}
         return answer
 
     def _listen_at_once(self, name: str, instance: _Instance, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -896,6 +977,7 @@ class ProcessRunner:
                 self.send(name, "process_note", text)
                 if said is not None:
                     said.append(text)
+            self._stage(name, "searching Freesound", "the roles' sounds, fetched and analysed when new")
             done = fsmod.ensure_roles(root, roles, candidates=candidates, negative=negative, say=say)
         except Exception as exc:  # noqa: BLE001 - the run goes on with the databases
             self.send(name, "process_note", f"freesound: not searched ({exc})")
@@ -903,6 +985,56 @@ class ProcessRunner:
                 said.append(f"freesound: not searched ({exc})")
             return False
         return any(isinstance(d, dict) and d.get("new") for d in done.values())
+
+    def _place_units(self, name: str, instance: "_Instance", about: Dict[str, Any]) -> None:
+        """A recipe whose roles name their units ("units": the keys the model chose from a look) reloads whatever
+        happened to the databases since: where each unit is (its file and span, worker.unit_places) is kept in the
+        recipe's .json ("unit_places"), the Freesound previews among them that the cache let go are fetched and
+        analysed again, and the run finds each unit by its place (audio_compose.chosen_units). Said to Max as
+        notes; never stops the run."""
+        roles = about.get("materials") or {}
+        if not any(isinstance(r, dict) and r.get("units") for r in roles.values()):
+            return
+        root = self.playground()
+        known = about.get("unit_places") if isinstance(about.get("unit_places"), dict) else {}
+        self._stage(name, "placing", "the recipe's chosen sounds")
+        answer = self._ask(instance, {"unit_places": {"file": os.path.join(root, "recipes", f"{name}.py"),
+                                                      "scope": self._scope(instance), "places": known}})
+        if not answer or not answer.get("ok"):
+            if answer and answer.get("error"):
+                self.send(name, "process_note", f"chosen units not placed: {answer['error']}")
+            return
+        places = answer.get("places") or {}
+        missing = sorted({p["freesound"] for r in places.values() for p in r.values()
+                          if isinstance(p.get("freesound"), int) and not os.path.isfile(str(p.get("path") or ""))})
+        if missing:
+            self._stage(name, "fetching", f"{len(missing)} Freesound previews the recipe chose")
+            self.send(name, "process_note", f"fetching {len(missing)} Freesound previews the recipe chose, which the "
+                                            "cache had let go")
+            try:
+                from bach_mcp.audio_processing import freesound as fsmod
+                found = fsmod.restore_previews(root, missing)
+                for r in places.values():
+                    for p in r.values():
+                        if p.get("freesound") in found:
+                            p["path"] = found[p["freesound"]]
+            except Exception as exc:  # noqa: BLE001 - the run goes on: those units are said gone
+                self.send(name, "process_note", f"freesound: the recipe's previews not fetched again ({exc})")
+        if answer.get("unplaced"):
+            self.send(name, "process_note", "chosen units found nowhere (their files are gone, not Freesound "
+                                            "previews): " + ", ".join(answer["unplaced"][:8]))
+        if places != known:
+            path = os.path.join(root, "recipes", f"{name}.json")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    current = json.load(f)
+                if isinstance(current, dict):
+                    current["unit_places"] = places
+                    with open(path + ".tmp", "w", encoding="utf-8") as f:
+                        json.dump(current, f, indent=1)
+                    os.replace(path + ".tmp", path)
+            except (OSError, ValueError):
+                pass
 
     def listen_paths(self, name: str) -> tuple:
         """(the request send_buffer_process writes, the answer listen_request writes), in the scratch folder."""
@@ -1008,6 +1140,7 @@ class ProcessRunner:
         roles = request.get("materials") or {}
         looked = {r: roles[r] for r in (request.get("roles") or list(roles)) if r in roles}
         said: List[str] = []
+        use_note = self._analyse_outside(name)
         self._freesound(name, looked, said)
         root = self.playground()
         with self._lock:
@@ -1019,7 +1152,7 @@ class ProcessRunner:
             answer = self._ask(instance, {"look": ask}) or {"ok": False, "error": "the worker ended"}
         finally:
             self._stage(name, "")
-        return {**answer, "freesound": said}
+        return {**answer, "freesound": said, **({"use": use_note} if use_note else {})}
 
     def commit(self, name: str) -> bool:
         """After load: what the listen test made into the target as the first option of a batch (and
@@ -1063,7 +1196,7 @@ class ProcessRunner:
             # the listen test's options 2 .. rendered on the helpers at once: placed, not rendered again
             members = self._place_listened(instance, list(answer["members"]), variations)
             self._run_once(name, instance, request, made=members)
-            self._overview_after(name, instance)   # the commit's options are the ones the user hears: the page's overview
+            self._overview_after(name, instance, loads=loads)   # the commit's options are the ones the user hears: the page's overview
         return True
 
     @contextlib.contextmanager
@@ -1093,6 +1226,10 @@ class ProcessRunner:
         if alone:
             self._focus_start(name, instance)
             return
+        if not play:   # the run on load waits for the panel's values: its worker gets ready meanwhile (warm)
+            self._stage(name, "getting ready", "the patch's recipe: its worker starts, its sounds come next")
+            threading.Thread(target=self._ask, args=(instance, {"warm": {"scope": self._scope(instance)}}),
+                             name=f"bach-warm-{name}", daemon=True).start()
         with self._lock:
             if not play:   # the run on load: the panel's kept values come back through Max first
                 instance.silent = True
@@ -1168,27 +1305,42 @@ class ProcessRunner:
             # superseded and ends after its option in progress; then this one starts
             with self._batch(instance):
                 with self._lock:
+                    reopen = instance.silent   # the run on a patch's load: the panel says each step until option 1
+                if reopen:
+                    self._stage(name, "loading", f"{name}.py, its databases and materials")
+                self._analyse_outside(name)   # before the request takes the scope
+                with self._lock:
                     if not instance.wanted:   # stopped meanwhile
                         continue
                     instance.wanted = False
+                    loads = instance.loads
                     request = {"source": instance.source, "target": instance.target, "values": dict(instance.values),
+                               "held": sorted(k for k in instance.held if k in instance.values),
                                "scope": self._scope(instance)}
                 try:
                     self._run_once(name, instance, request)
                 finally:
                     with self._lock:
                         instance.silent = False
-                self._overview_after(name, instance)
+                        left = bool(instance.batch_said.get("stage"))
+                    if left:   # ended before its options (no recipe, an error): the panel's line ends too
+                        self._stage(name, "")
+                self._overview_after(name, instance, loads=loads)
 
-    def _overview_after(self, name: str, instance: _Instance, only: Optional[int] = None) -> None:
+    def _overview_after(self, name: str, instance: _Instance, only: Optional[int] = None,
+                        loads: Optional[int] = None) -> None:
         """The chat page's overview of each option (overview.py), made after a batch, one option at a time on
         the instance's worker, inside the batch lock: a newer run, a stop or a new file ends it early (what is
-        not made is not shown). No LLM, no sound written: JSON in the scratch folder, which the hub serves."""
+        not made is not shown, nor said). loads: the instance's loads when the batch began (a file loaded
+        since, even before this starts: no overview of the old batch). No LLM, no sound written: JSON in the
+        scratch folder, which the hub serves."""
         root = self.playground()
         if not root:
             return
         with self._lock:
             if instance.wanted or instance.stopped:
+                return
+            if loads is not None and instance.loads != loads:
                 return
             members = {int((r.get("request") or {}).get("option") or m): (m, r) for m, r in instance.rendered.items()
                        if only is None or m == only}
@@ -1198,8 +1350,8 @@ class ProcessRunner:
         try:
             for i, option in enumerate(order):
                 member, record = members[option]
-                with self._lock:
-                    if instance.wanted or instance.stopped or instance.loads != loads:
+                with self._lock:   # a newer run, a stop, a new file, or a candidate's change waiting to render
+                    if instance.wanted or instance.stopped or instance.loads != loads or instance.focus_dirty:
                         return
                 overview_file.making(there, name, option, order[i:])   # the page says what is coming
                 request = {**record["request"], "member": member, "fresh": False, "size": 0, "manifest": False,
@@ -1209,8 +1361,8 @@ class ProcessRunner:
                     request["pins"] = record["materials"]   # the same units as the option heard
                 if record.get("originals"):
                     request["originals"] = record["originals"]
-                answer = self._ask(instance, {"overview": request}) or {}
-                if not answer.get("ok"):
+                answer = self._ask(instance, {"overview": request})
+                if answer is not None and not answer.get("ok"):   # None: the worker was stopped or ended, not a failure
                     self.send(name, "process_note", f"overview {option}: {answer.get('error') or 'not made'}")
         finally:
             overview_file.making(there, name, None, [])
@@ -1235,6 +1387,7 @@ class ProcessRunner:
         spec: Dict[str, Any] = about.get("params") or {}
         request.update(file=file, spec=spec)
         self._freesound(name, about.get("materials"))   # before the worker reads the scope: freesound.db is there
+        self._place_units(name, instance, about)   # the chosen units found again, whatever their ids now
         with self._lock:
             count, variety = self._options(name, instance), instance.settings.variety
             loads = instance.loads
@@ -1242,11 +1395,14 @@ class ProcessRunner:
             if instance.pins:
                 request["pins"] = {k: list(v) for k, v in instance.pins.items()}   # the units chosen in the panel
             members = list(range(1, count + 1))
+            staged = bool(instance.batch_said.get("stage"))   # a reopen's steps were on the panel's line
             instance.batch_said = {"options": count, "done": 0, "rendering": True}
             overview_file.clear(scratch.folder(root), name)   # these were of the batch before
             for gone in [m for m in instance.rendered if m > count]:
                 del instance.rendered[gone]   # a smaller batch: those members are no longer in the target
         self.send(name, "processing")
+        if staged:
+            self._state_said(name)   # the panel's line: rendering option 1 of n, from now (not the step before it)
         with self._lock:
             factor = instance.settings.explore
         if len(members) > 1 and (factor > 1 or self._slot_count(self._estimate_gb(instance)) > 1):   # several at once
@@ -1354,11 +1510,13 @@ class ProcessRunner:
         return max(1, min(MOST_SLOTS, count))
 
     @classmethod
-    def _helper_threads(cls) -> int:
+    def _helper_threads(cls, workers: int = 0) -> int:
         """Threads for each helper: the strong cores less SPARE_CORES, shared by the workers of a batch (one
-        each made morph three times slower: measured 2026-12-04, 9.9 s against 2.9 s)."""
+        each made morph three times slower: measured 2026-12-04, 9.9 s against 2.9 s). workers: how many the
+        batch really uses (a helper's share_of; 2026-12-14: 3 options on 6 slots gave each helper 1 thread
+        while 3 cores stood idle); none: the slots."""
         from ..utilities.cores import strong_cores
-        return max(1, (strong_cores() - SPARE_CORES) // cls._slot_count())
+        return max(1, (strong_cores() - SPARE_CORES) // max(1, workers or cls._slot_count()))
 
     def _slots(self, instance: _Instance) -> List[_Instance]:
         """The workers a batch renders on: the instance's own, then its helpers (made as needed, each a
@@ -1443,7 +1601,20 @@ class ProcessRunner:
                 t.start()
             return began
 
+        # each helper's share of the memory: the workers this batch really uses (2026-12-14: 3 options on 6 slots, a
+        # helper stopped at 2.06 of its 2 GB, rendered again alone: 82 s lost), never more than the slots
+        used = 1 + sum(1 for i in mine if mine[i] and helpers[i] is not instance)
+        for h in instance.helpers:
+            h.share_of = max(1, min(len(slots), used))
         threads = start(shared) if warm else []
+        warming = []
+        if not warm and len(slots) > 1:   # a cold batch (a patch reopened): the helpers with work get ready meanwhile
+            for i, slot in enumerate(helpers):
+                if mine.get(i) and (slot.worker is None or slot.worker.poll() is not None):
+                    t = threading.Thread(target=self._ask, args=(slot, {"warm": {"scope": request.get("scope") or {}}}),
+                                         name=f"bach-warm-{name}", daemon=True)
+                    t.start()
+                    warming.append(t)
         if made:
             first = made[0]
         else:
@@ -1989,11 +2160,16 @@ class ProcessRunner:
             if worker is None or worker.poll() is not None:
                 env = None
                 if instance.helper:   # one of many at once: its share of the cores for numpy's libraries and numba
-                    env = {**os.environ, **{k: str(self._helper_threads()) for k in (
+                    env = {**os.environ, **{k: str(self._helper_threads(instance.share_of)) for k in (
                         "OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
                         "NUMBA_NUM_THREADS")}}
+                # a session of its own: the stop bachmcp.python sends its script's process group (closing or
+                # reopening the patch) never reaches a worker inside an extension's call, which would leave its mark
+                # and quarantine the extension (2026-12-13, the vowelizer: candidate 2 of extensions1 then failed on
+                # every reopen). The runner ends its workers itself (close: _end, the marks cleared); a worker whose
+                # runner is gone ends by itself (worker._watch_runner)
                 worker = subprocess.Popen([self.python, WORKER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
-                                          text=True, bufsize=1)
+                                          text=True, bufsize=1, start_new_session=True)
                 instance.worker, instance.answers = worker, queue.Queue()
                 answers = instance.answers
                 threading.Thread(target=self._read, args=(worker, answers), daemon=True).start()

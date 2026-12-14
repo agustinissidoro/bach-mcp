@@ -49,7 +49,7 @@ say(type="assistant", session_id="s1", message={{"content": [
     {{"type": "tool_use", "id": "t1", "name": "mcp__bach__send_algorithm", "input": {{"code": "x"}}}}]}})
 say(type="user", session_id="s1", message={{"content": [
     {{"type": "tool_result", "tool_use_id": "t1", "content": [{{"type": "text", "text": "OK. loaded"}}]}}]}})
-if mode == "turns":
+if mode == "always" or (mode == "turns" and args[args.index("--max-turns") + 1] != "1"):
     say(type="result", subtype="error_max_turns", is_error=True, session_id="s1", usage={{"output_tokens": 5}})
     sys.exit(0)
 say(type="system", subtype="status", status="requesting", session_id="s1")
@@ -162,9 +162,46 @@ class HeadlessTests(unittest.TestCase):
         self.assertEqual([e["type"] for e in events], ["error", "done"])
         self.assertIn("something broke", events[0]["message"])
 
-    def test_too_many_turns(self):
+    def test_too_many_turns_still_answers(self):
         os.environ["FAKE_MODE"] = "turns"
+        events = list(self.chat.send("one"))
+        self.assertEqual(events[-1], {"type": "done", "finish": "stop"})
+        last = self.runs()[-1]
+        self.assertEqual(last["args"][last["args"].index("--max-turns") + 1], "1")
+        self.assertEqual(last["args"][last["args"].index("--resume") + 1], "s1")
+        self.assertIn("rounds of tools of this answer are spent", last["prompt"])
+        self.assertTrue(self.chat.history[-1]["content"].endswith("Done."), "the answer is written")
+
+    def test_too_many_turns_even_then(self):
+        os.environ["FAKE_MODE"] = "always"
         self.assertEqual(list(self.chat.send("one"))[-1], {"type": "done", "finish": "rounds"})
+        self.assertEqual(len(self.runs()), 2, "one more run for the answer, no more")
+
+    def test_a_buffer_instance_has_its_own_rounds(self):
+        config = Config()
+        config.chat.max_tool_rounds, config.chat.max_tool_rounds_buffer = 8, 16
+        turns = lambda t: ClaudeConversation(self.command, config, t).command_line()  # noqa: E731
+        line = turns("buffer")
+        self.assertEqual(line[line.index("--max-turns") + 1], "17")
+        line = turns("generator")
+        self.assertEqual(line[line.index("--max-turns") + 1], "9")
+
+    def test_rounds_spent_load_what_the_hub_holds(self):
+        os.environ["FAKE_MODE"] = "turns"
+        self.chat.on_spent = lambda: "OK. Saved as recipes/x.py"
+        events = list(self.chat.send("one"))
+        loaded = [e for e in events if e.get("id") == "rounds-spent"]
+        self.assertEqual(loaded[0]["result"], "OK. Saved as recipes/x.py")
+        last = self.runs()[-1]
+        self.assertIn("rounds of tools of this answer are spent", last["prompt"])
+        self.assertIn("[Loaded when the rounds ran out, the tool's answer] OK. Saved as recipes/x.py", last["prompt"])
+
+    def test_rounds_spent_with_nothing_held(self):
+        os.environ["FAKE_MODE"] = "turns"
+        self.chat.on_spent = lambda: ""
+        events = list(self.chat.send("one"))
+        self.assertFalse([e for e in events if e.get("id") == "rounds-spent"])
+        self.assertNotIn("Loaded when the rounds ran out", self.runs()[-1]["prompt"])
 
     def test_stop_ends_it(self):
         os.environ["FAKE_MODE"] = "slow"

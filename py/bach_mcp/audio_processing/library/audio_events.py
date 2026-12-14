@@ -431,13 +431,28 @@ def edge_times(edges) -> List[tuple]:
     return sorted(out)
 
 
+def vel_db(vel: float) -> float:
+    """A bach/MIDI velocity (1..127) as dB: 40 log10(vel / 127) (100: -4.2 dB, 64: -11.9 dB)."""
+    return round(40.0 * float(np.log10(max(1.0, min(127.0, float(vel))) / 127.0)), 2)
+
+
+def score_event(note: Dict[str, Any]) -> Dict[str, Any]:
+    """An event of a score's note: at its onset, at its "pitch" (mc), as long as it ("length_ms"), as loud as its
+    velocity ("gain_db", vel_db), and its "vel" and "voice"."""
+    return {"at_ms": round(float(note["onset"]), 2), "pitch": float(note["pitch"]), "length_ms": float(note["dur"]),
+            "gain_db": vel_db(note.get("vel", 100)), "vel": float(note.get("vel", 100)), "voice": int(note.get("voice", 1))}
+
+
 def make_events(span_ms: float, start_ms: float = 0.0, density=4.0, regularity: float = 0.0, bursts=1,
                 burst_ms=(60.0, 150.0), times=None, rng=None, edges=None) -> Events:
     """The events of a span: from onsets() (density, regularity, bursts), or at given times (ms from
-    the canvas's start, or another list's events). edges (edge_times: a mask's lane, its edges(), or ms):
+    the canvas's start, or another list's events), or a score mask's notes (times=ac.mask("<score>"): each
+    note an event with its pitch, length and velocity, score_event). edges (edge_times: a mask's lane, its edges(), or ms):
     an event exactly at each entrance, "edge" its jump (0..1), the chance events next to it gone."""
     rng = ac.chances(rng)
-    if times is not None:
+    if hasattr(times, "notes") and callable(times.notes):   # a score: its notes, all they say (onset, pitch, dur, vel)
+        items = [score_event(n) for n in times.notes() if start_ms <= n["onset"] < start_ms + span_ms]
+    elif times is not None:
         got = sorted(float(e["at_ms"]) if isinstance(e, dict) else float(e) for e in times)
         items = [{"at_ms": round(t, 2)} for t in got if start_ms <= t < start_ms + span_ms]
     else:
@@ -554,7 +569,7 @@ class _Pool:
 
 # The fields an event may carry, besides the QUALITIES below: what Voice and play read of it (the
 # skill's sheet of the library lists them from here: a field added to what they read goes here too).
-EVENT_FIELDS = ("at_ms", "sound", "position", "with", "blend", "variant", "cents", "tone", "decay_ms", "length_ms",
+EVENT_FIELDS = ("at_ms", "sound", "position", "with", "blend", "variant", "cents", "pitch", "tone", "decay_ms", "length_ms",
                 "reverse", "gain_db", "pan", "az", "el", "distance", "spread", "depth", "send", "fx")
 BLEND_STEPS = 8   # a morph's amount: one of so many steps between the two
 # An event's qualities: a value 0..1 is a place among the candidates (its source, or the whole pool),
@@ -573,18 +588,38 @@ QUALITIES = {
     "high": ("pitch", 1.0),               # its pitch (unpitched sounds: the middle)
 }
 PERIODIC = 0.5   # measure(): a frame this periodic or more is pitched
+PITCHED_SHARE = 0.4   # an event's "pitch" moves only a sound pitched this much of its time (audio_compose.PITCHED_HARDLY)
 NEAREST = 8   # an event asking for qualities gets one of the nearest tenth of the candidates, 2 to so
               # many of them (not the same twice in a row)
 VARY_CENTS, VARY_TILT_DB, VARY_GAIN_DB = 60.0, 5.0, 1.5   # vary 1: so much speed, colour and level apart
 VARY_LATE_MS, VARY_SHORTER = 25.0, 0.35   # and struck up to so late, cut up to so much shorter
 PICKS = ("shuffle", "random", "order", "position", "hybrid")
+MORPHS = ("model", "mix")   # what a blend of two sounds is: resynthesised between them, or both recordings mixed
+
+
+def _paths(sound: Any) -> set:
+    """The files a voice's sound comes from (a unit's, a Sound's sources'), as real paths."""
+    import os
+    found = [getattr(sound, "path", None)] + [x.get("path") for x in getattr(sound, "sources", None) or []
+                                              if isinstance(x, dict)]
+    return {os.path.realpath(str(p)) for p in found if p}
+
+
+def _role_of(sound: Any) -> Optional[str]:
+    """The material role a voice's sound came from (a unit's role, a Sound's one source's), else None."""
+    r = getattr(sound, "role", None)
+    if r:
+        return str(r)
+    roles = {x.get("role") for x in getattr(sound, "sources", None) or [] if isinstance(x, dict) and x.get("role")}
+    return roles.pop() if len(roles) == 1 else None
 
 
 class Voice:
     def __init__(self, sounds: Sequence[Any], pick="shuffle", blend=True, vary: float = 0.3, variants: int = 6,
                  pitch_spread: float = 0.0, gain_spread_db: float = 2.0, reverse: float = 0.0, length_ms=None,
                  fade_ms=None, hybrids: int = 24, treat=None, fx=None, fx_of=None,
-                 memory_mb: float = VOICE_MEMORY_MB, groups: Optional[Dict[str, List[int]]] = None) -> None:
+                 memory_mb: float = VOICE_MEMORY_MB, groups: Optional[Dict[str, List[int]]] = None,
+                 morph: str = "model") -> None:
         if not sounds:
             raise ValueError("voice: no sound")
         if pick not in PICKS:
@@ -599,6 +634,9 @@ class Voice:
         self.blend = bool(blend) if isinstance(blend, bool) else True
         self.amounts = (0.25, 0.75) if isinstance(blend, bool) else _range(blend, "blend")
         self.variants, self.hybrids = max(1, int(variants)), max(1, int(hybrids))
+        if morph not in MORPHS:
+            raise ValueError(f"voice: morph one of {', '.join(MORPHS)}")
+        self.morph = morph
         self.pitch_spread, self.gain_spread_db, self.reverse = float(pitch_spread), abs(float(gain_spread_db)), float(reverse)
         self.cut = None if length_ms is None else _range(length_ms, "length_ms")
         self.fades = (CLICK_IN_MS, CLICK_OUT_MS) if fade_ms is None else _range(fade_ms, "fade_ms")
@@ -633,6 +671,11 @@ class Voice:
             self._ranks: Dict[tuple, np.ndarray] = {}    # (source, quality) -> 0..1 per candidate
             self._decks: Dict[str, List[int]] = {}
             self._near_last: Dict[tuple, int] = {}
+            self._uses: Dict[int, int] = {}     # how often each sound was chosen by its qualities
+            self._caps: Dict[int, int] = {}     # a role's "sources": each sound's share of its events (_fit)
+            self._consec: Dict[int, float] = {}   # ... the chance the next event keeps it (consecutive)
+            self._allowed: Optional[List[int]] = None   # ... the sounds its repeat plays (None: all)
+            self._run: Dict[tuple, int] = {}    # how many events in a row the last chosen sound has had
             self.pool: List[tuple] = []
             if self.pick == "hybrid":   # random pairs, each at its own amount, never the same pair twice
                 r = np.random.default_rng([self.seed, 7])
@@ -736,8 +779,12 @@ class Voice:
                 a, b = self.raw[key[1]], self.raw[key[2]]
                 n = max(len(a), len(b), 4096)   # both as long, silence after: never a looped tail
                 pad = lambda x: np.pad(x, ((0, n - len(x)), (0, 0)))
-                got = ae.morph(pad(a), pad(b), self.sr, position=key[3] / BLEND_STEPS,
-                               rng=np.random.default_rng([self.seed, key[1], key[2], key[3]]))
+                if self.morph == "mix":   # both recordings heard as they are, the blend their balance
+                    q = key[3] / BLEND_STEPS
+                    got = pad(a) * np.float32(np.cos(q * np.pi / 2)) + pad(b) * np.float32(np.sin(q * np.pi / 2))
+                else:
+                    got = ae.morph(pad(a), pad(b), self.sr, position=key[3] / BLEND_STEPS,
+                                   rng=np.random.default_rng([self.seed, key[1], key[2], key[3]]))
                 got = np.nan_to_num(got).astype(np.float32)
                 loud = np.nonzero(np.abs(got).max(axis=1) > ac.db(-70.0))[0]
                 got = got[:loud[-1] + 1] if len(loud) else got[:1]
@@ -774,11 +821,17 @@ class Voice:
     # ── sources and qualities ── #
     def _candidates(self, source: Optional[str]) -> List[int]:
         if source is None:
-            return list(range(len(self.sounds)))
-        if source not in self.groups:
+            every = list(range(len(self.sounds)))
+        elif source not in self.groups:
             have = ", ".join(self.groups) or "none: voice({name: sounds, ...}) names them"
             raise ValueError(f"event source {source!r}: the voice has sources {have}")
-        return self.groups[source]
+        else:
+            every = self.groups[source]
+        allowed = getattr(self, "_allowed", None)
+        if allowed is None:
+            return every
+        kept = set(allowed)
+        return [i for i in every if i in kept] or every   # a role's repeat: the sounds it plays
 
     def _value(self, quality: str) -> np.ndarray:
         """The raw descriptor of quality for every sound of the voice (nan where it has none)."""
@@ -832,6 +885,15 @@ class Voice:
         """A sound of the source: the nearest to the qualities asked (one of NEAREST, never the same
         twice in a row), or the next of the source's deck when none is asked."""
         cand = self._candidates(source)
+        last = self._near_last.get((tag, source))
+        if last is not None and last in cand and self._consec.get(last, 0.0) > 0:   # a role's consecutive: kept
+            run = self._run.get((tag, source), 1)
+            c = self._consec[last]
+            if run < self._caps.get(last, 1 << 30) and (c >= 0.999 or float(rng.uniform()) < c):
+                self._run[(tag, source)] = run + 1
+                self._uses[last] = self._uses.get(last, 0) + 1
+                return last
+        self._run[(tag, source)] = 1
         if len(cand) == 1:
             return cand[0]
         if not asked:
@@ -849,13 +911,18 @@ class Voice:
         for q, want in asked.items():
             d += (self._rank(source, q) - float(np.clip(want, 0.0, 1.0))) ** 2
         k = int(np.clip(round(0.1 * len(cand)), 2, NEAREST))
-        order = np.argsort(d + rng.uniform(0, 1e-9, len(d)))[:k]
+        ranked = np.argsort(d + rng.uniform(0, 1e-9, len(d)))
+        if self._caps:   # a role's repeat: the nearest of those not yet played their share
+            free = [int(o) for o in ranked if self._uses.get(cand[int(o)], 0) < self._caps.get(cand[int(o)], 1 << 30)]
+            ranked = np.array(free or [int(o) for o in ranked])
+        order = ranked[:k]
         last = self._near_last.get((tag, source))
         near = [cand[int(k)] for k in order]
         if len(near) > 1 and last in near:
             near.remove(last)
         i = near[int(rng.integers(len(near)))]
         self._near_last[(tag, source)] = i
+        self._uses[i] = self._uses.get(i, 0) + 1
         return i
 
     def _index(self, value, name: str) -> int:
@@ -865,9 +932,110 @@ class Voice:
         return i
 
     def keys(self, events: Events, rng=None) -> List[tuple]:
-        """Each event's sound (a key of _base): what the event says, else the voice's pick."""
+        """Each event's sound (a key of _base): what the event says, else the voice's pick. A voice of a role
+        with "sources" first fits its pool to it (_fit): as many sounds as its repeat says, in runs as its
+        consecutive says."""
         rng = ac.chances(rng)
-        n = len(self.raw)
+        self._fit(events, rng)
+        return self._keys(events, rng)
+
+    def _fit(self, events: Events, rng) -> None:
+        """For each role with "sources" (audio_compose.contract_of, the panel's dials in it): how many events
+        play its sounds (tried first on a copy of the chances), so how many different sounds they use
+        (audio_sources.need: events^(1-repeat), its count's bounds). More than it has: the role asked for more
+        (audio_compose.more, widened when the databases have few), joining the role's source when the voice
+        has named sources. Fewer: only its first so many play. Each sound's share of the events (its cap) and
+        the chance the next event keeps it (consecutive) are set for _keys and _choose."""
+        compose = sys.modules.get("audio_compose")
+        self._caps, self._consec, self._allowed = {}, {}, None
+        if compose is None or self.pick == "hybrid" or not len(events):
+            return
+        import audio_sources
+        roles: Dict[str, List[int]] = {}
+        for i, snd in enumerate(self.sounds):
+            r = _role_of(snd)
+            if r:
+                roles.setdefault(r, []).append(i)
+        wants = {r: compose.contract_of(r) for r in roles}
+        wants = {r: c for r, c in wants.items() if c}
+        if not wants:
+            return
+        import copy
+        import math
+        saved = (copy.deepcopy(self._decks), dict(self._near_last), dict(self._uses), dict(self._run))
+        probe = self._keys(events, copy.deepcopy(rng))
+        self._decks, self._near_last, self._uses, self._run = saved
+        where = {i: r for r, idx in roles.items() for i in idx}
+        count = {r: 0 for r in wants}
+        for key in probe:
+            for r in {where.get(i) for i in self.used(key)}:
+                if r in count:
+                    count[r] += 1
+        grew, shrank = False, False
+        playing: List[int] = []
+        for r, idx in roles.items():
+            c = wants.get(r)
+            if c is None:
+                playing += idx
+                continue
+            n = audio_sources.need(c, count[r]) or len(idx)
+            have = idx
+            if n > len(have):
+                known = {getattr(self.sounds[i], "key", None) for i in have} - {None}
+                files = {p for i in have for p in _paths(self.sounds[i])}   # different sounds: different files
+                got = []
+                for u in compose.more(r, n - len(have)):
+                    mine = _paths(u)
+                    if getattr(u, "key", None) in known or (mine and mine & files):
+                        continue
+                    files |= mine
+                    got.append(u)
+                if got:
+                    start = len(self.sounds)
+                    self.sounds.extend(got)   # the pool reads the same list: read when an event needs them
+                    added = list(range(start, len(self.sounds)))
+                    have = have + added
+                    for name, members in self.groups.items():   # into the source its role's sounds are in
+                        if set(members) & set(idx):
+                            members.extend(added)
+                            break
+                    grew = True
+            if n < len(have):   # as few as its repeat says: its first ones (the role's order, best first)
+                shrank = True
+            have = have[:max(1, n)]
+            playing += have
+            share = max(1, int(math.ceil(count[r] / max(1, len(have)))))
+            self._caps.update({i: share for i in have})
+            k = float(c.get("consecutive") or 0.0)
+            if k > 0:
+                self._consec.update({i: k for i in have})
+        playing += [i for i in range(len(self.sounds)) if i not in where]   # sounds of no role, and added ones
+        if shrank:
+            self._allowed = sorted(set(playing))
+        if grew or shrank:   # what was known of the sounds by index is known again
+            self._values.clear()
+            self._ranks.clear()
+            self._decks.clear()
+            self._carry = None
+
+    def _runs(self, picked: List[int], count: int, rng) -> List[int]:
+        """The picks with each sound kept for a run (consecutive: geometric, mean 1/(1-c); 1: its whole share),
+        as many as count."""
+        if not self._consec:
+            return picked[:count]
+        out: List[int] = []
+        for i in picked:
+            if len(out) >= count:
+                break
+            c = self._consec.get(i, 0.0)
+            share = self._caps.get(i, count)
+            run = 1 if c <= 0 else share if c >= 0.999 else min(share, int(rng.geometric(1.0 - c)))
+            out += [i] * max(1, run)
+        return out[:count]
+
+    def _keys(self, events: Events, rng) -> List[tuple]:
+        index = list(self._allowed) if getattr(self, "_allowed", None) is not None else list(range(len(self.raw)))
+        n = len(index)
         if self.pick == "hybrid":
             chosen = [self.pool[i] for i in picks(len(events), len(self.pool), "shuffle", rng=rng)]
         elif self.pick == "position":
@@ -878,11 +1046,12 @@ class Voice:
                 x = float(np.clip(pos, 0.0, 1.0)) * (n - 1)
                 i = min(int(np.floor(x)), max(0, n - 2))
                 if n == 1 or not self.blend:
-                    chosen.append(("s", int(round(x))))
+                    chosen.append(("s", index[int(round(x))]))
                 else:
-                    chosen.append(self._key(i, i + 1, int(round((x - i) * BLEND_STEPS))))
+                    chosen.append(self._key(index[i], index[i + 1], int(round((x - i) * BLEND_STEPS))))
         else:
-            chosen = [("s", i) for i in picks(len(events), n, self.pick, rng=rng)]
+            chosen = [("s", i) for i in self._runs([index[k] for k in picks(len(events), n, self.pick, rng=rng)],
+                                                   len(events), rng)]
         out = []
         for e, key in zip(events, chosen):   # the event's own word wins
             asked = {q: float(e[q]) for q in QUALITIES if q in e and e[q] is not None}
@@ -914,6 +1083,13 @@ class Voice:
                 j = (j + 1 + int(rng.integers(self.variants - 1))) % self.variants
         self.last[key] = j
         cents = float(event.get("cents", 0.0)) + (float(rng.uniform(-1, 1)) * self.pitch_spread if self.pitch_spread else 0.0)
+        untuned = False
+        if event.get("pitch") is not None:   # midicents: the sound moved so that its own pitch lands there
+            own = self.own_pitch(key[1])
+            if own is None:
+                untuned = True
+            else:
+                cents += float(event["pitch"]) - own
         fx = self.chain(event, key)
         ckey = ("c", key, j, int(round(cents / PITCH_STEP)), fx)
         y = self.kept.get(ckey)
@@ -943,8 +1119,18 @@ class Voice:
             if self.gain_spread_db else 0.0
         said = {"sound": key[1], "variant": j, "cents": round(cents, 1), "spread_db": spread,
                 **({"with": key[2], "blend": round(key[3] / BLEND_STEPS, 3)} if key[0] == "m" else {}),
-                **({"reverse": True} if backwards else {}), **({"fx": list(fx)} if fx else {})}
+                **({"reverse": True} if backwards else {}), **({"fx": list(fx)} if fx else {}),
+                **({"untuned": True} if untuned else {})}
         return y, said
+
+    def own_pitch(self, i: int) -> Optional[float]:
+        """Sound i's own pitch (mc) when it has one (pitched at least PITCHED_SHARE of its time), else None:
+        what an event's "pitch" moves it from."""
+        p = float(self._value("high")[int(i)])
+        tonal = float(self._value("tonal")[int(i)])
+        if not np.isfinite(p) or (np.isfinite(tonal) and tonal < PITCHED_SHARE):
+            return None
+        return p
 
     def used(self, key: tuple) -> List[int]:
         return [key[1]] if key[0] == "s" else [key[1], key[2]]
@@ -952,8 +1138,8 @@ class Voice:
 
 def measure(y: np.ndarray, sr: float) -> Dict[str, float]:
     """The descriptors QUALITIES reads, measured on samples (named as the database's columns):
-    centroid, flatness, periodicity and pitched (an autocorrelation's, near the database's pitch model,
-    not equal to it), attack, duration, loudness, width (frames of 4096)."""
+    centroid, flatness, periodicity, pitched and pitch (an autocorrelation's, near the database's pitch model,
+    not equal to it; pitch only with periodic frames), attack, duration, loudness, width (frames of 4096)."""
     y = ac.channels(ac.as_frames(np.asarray(y, dtype=np.float32)), 2).astype(np.float64)
     if not len(y) or not np.any(y):
         return {}
@@ -980,6 +1166,11 @@ def measure(y: np.ndarray, sr: float) -> Dict[str, float]:
     sounding = power >= power.max() * 1e-6   # 60 dB under the loudest frame
     periodicity = float(per[sounding].mean()) if sounding.any() else 0.0
     pitched = float((per[sounding] >= PERIODIC).mean()) if sounding.any() else 0.0
+    periodic = sounding & (per >= PERIODIC)
+    pitch = None   # the median pitch of the periodic frames (mc, A5 = 440 Hz = 6900), from their autocorrelation peak
+    if periodic.any() and hi_lag > lo_lag:
+        lags = np.argmax(norm[periodic], axis=1) + lo_lag
+        pitch = float(6900.0 + 1200.0 * np.log2(sr / float(np.median(lags)) / 440.0))
     env = np.abs(y).max(axis=1)
     step = max(1, int(sr / 1000))
     env_ms = env[:len(env) // step * step].reshape(-1, step).max(axis=1) if len(env) >= step else env
@@ -987,7 +1178,7 @@ def measure(y: np.ndarray, sr: float) -> Dict[str, float]:
     mid, side = (y[:, 0] + y[:, 1]) / 2.0, (y[:, 0] - y[:, 1]) / 2.0
     e_mid, e_side = float((mid ** 2).sum()), float((side ** 2).sum())
     return {"centroid_mean": centroid, "flatness_mean": flat, "periodicity_mean": periodicity, "pitched": pitched,
-            "attack_ms": attack,
+            **({"pitch": pitch} if pitch is not None else {}), "attack_ms": attack,
             "duration_ms": len(y) * 1000.0 / sr, "lufs": ac.to_db(float(np.sqrt(np.mean(y ** 2)))),
             "width": e_side / max(e_mid + e_side, 1e-20)}
 

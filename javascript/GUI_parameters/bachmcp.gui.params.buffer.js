@@ -1230,7 +1230,8 @@ function install(Panel) {
         box(g, r.x, r.y + 3 * C, 3 * C, r.h - 6 * C, tint);
         var yy = y + 4 * C;
         var said = level ? [isNumber(level.gain_db) ? (level.gain_db > 0 ? "+" : "") + formatNumber(level.gain_db, 0.1) + " dB" : "",
-          isNumber(level.sounds) ? level.sounds + " sound" + (level.sounds === 1 ? "" : "s") : ""].filter(Boolean).join(" · ") : "not in this option";
+          isNumber(level.sounds) ? level.sounds + " sound" + (level.sounds === 1 ? "" : "s") : "",
+          isNumber(level.files) && level.files !== level.sounds ? level.files + " file" + (level.files === 1 ? "" : "s") : ""].filter(Boolean).join(" · ") : "not in this option";
         label(g, said, { x: r.x + r.w * 0.55, y: yy, w: r.w * 0.45 - 6 * C, h: lh }, "right", level ? THEME.dim : THEME.faint, 9 * C);
         // ▶: this layer alone (the runner renders it into a file, which plays)
         var sb = { x: r.x + 6 * C, y: yy, w: 22 * C, h: lh };

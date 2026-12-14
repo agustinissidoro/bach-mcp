@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -62,6 +62,22 @@ Event = Dict[str, Any]
 LOOP_RETRIES = 1
 
 
+# The answer asked for when the rounds of tools ran out (headless.py too).
+SPENT = ("[The rounds of tools of this answer are spent] Write your answer to the user now, from what you did "
+         "and what was loaded (say what is not done yet); call no tool.")
+SPENT_LOADED = "\n\n[Loaded when the rounds ran out, the tool's answer] "
+
+
+def spent_load(on_spent: Optional[Callable[[], str]]) -> Iterator[Event]:
+    """The rounds of tools ran out: what the hub loads then (a recipe rendered and refused only for its level,
+    send_buffer_process.load_held_render), shown as a tool result. Returns the words added to SPENT ("" none)."""
+    loaded = on_spent() if on_spent is not None else ""
+    if not loaded:
+        return ""
+    yield {"type": "tool_result", "id": "rounds-spent", "name": "send_buffer_process", "result": loaded}
+    return SPENT_LOADED + loaded
+
+
 class Conversation:
     """The history of one chat, its mode and the docs it has already read.
 
@@ -69,13 +85,16 @@ class Conversation:
     for a chat whose mode the /score and /algo prefixes choose."""
 
     def __init__(self, client: ModelClient, tools: LocalTools, skill: str,
-                 docs: Optional[DocLibrary] = None, max_tool_rounds: int = 8, instance_type: Optional[str] = None) -> None:
+                 docs: Optional[DocLibrary] = None, max_tool_rounds: int = 8, instance_type: Optional[str] = None,
+                 max_tool_rounds_buffer: Optional[int] = None) -> None:
         self.client = client
         self.tools = tools
         self.skill = skill  # the skill file, with its mode markers
         self.docs = docs
         self.docs_by_profile = False  # True: a profile chose these docs (chat/hub.py), read in every mode
         self.max_tool_rounds = max_tool_rounds
+        self.max_tool_rounds_buffer = max_tool_rounds if max_tool_rounds_buffer is None else max_tool_rounds_buffer
+        self.on_spent: Optional[Callable[[], str]] = None  # the hub's: what is loaded when the rounds run out ("" none)
         self.instance_type = instance_type
         self._specs = tools.specs()
         self.new()
@@ -118,7 +137,8 @@ class Conversation:
         seen_calls: Set[str] = set()
         repeated = 0  # replies in a row whose calls all ran nothing: repeats, unknown tools, broken arguments
         final = False  # a tool that ends the turn (FINAL_TOOLS) answered OK
-        for _ in range(self.max_tool_rounds + 1):  # the rounds of tools, then the answer
+        rounds = self.max_tool_rounds_buffer if self.mode == "buffer" else self.max_tool_rounds
+        for _ in range(rounds + 1):  # the rounds of tools, then the answer
             # After a second such reply the model is stuck, and after a final tool loaded there is
             # nothing left to call: it is asked without tools, so it can only answer.
             reply = yield from self._ask(max_tokens, with_tools=repeated < 2 and not final)
@@ -137,7 +157,16 @@ class Conversation:
                 self.history.append({"role": "tool", "tool_call_id": call.id, "content": result})
                 yield {"type": "tool_result", "id": call.id, "name": call.name, "result": result}
             repeated = 0 if fresh else repeated + 1
-        yield {"type": "done", "finish": "rounds"}
+        loaded = yield from spent_load(None if final else self.on_spent)
+        if not loaded:
+            yield {"type": "done", "finish": "rounds"}
+            return
+        self.history.append({"role": "user", "content": SPENT + loaded})   # loaded now: it answers, without tools
+        reply = yield from self._ask(max_tokens, with_tools=False)
+        if reply is None:
+            return
+        self.history.append(_assistant_message(reply))
+        yield {"type": "done", "finish": "length" if reply.finish == "length" else "stop"}
 
     def _ask(self, max_tokens: Optional[int], with_tools: bool = True) -> Iterator[Event]:
         """One request to the model, streamed as events; returns its Reply (None after an error)."""
@@ -317,7 +346,8 @@ def build_conversation(config: Config, client: ModelClient, app: FastMCP, instan
     """A conversation set up from bachmcp.toml, using the tools of `app` (tools/registry.py);
     with `instance_type`, for an instance of that type."""
     return Conversation(client, LocalTools(app), config.skill_source(),
-                        DocLibrary() if config.chat.docs else None, config.chat.max_tool_rounds, instance_type)
+                        DocLibrary() if config.chat.docs else None, config.chat.max_tool_rounds, instance_type,
+                        config.chat.max_tool_rounds_buffer)
 
 
 __all__ = ["Conversation", "build_conversation", "Event", "LOOP_RETRIES"]

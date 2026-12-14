@@ -242,7 +242,8 @@ def build(master: np.ndarray, layers: Dict[str, np.ndarray], sr: float, *, canva
     info = {}
     if canvas is not None:
         info = {lay.path: {"text": lay.text, "gain_db": round(lay.gain_db, 2), "pan": _plain(lay.pan),
-                           "master": list(lay.mastered), "sounds": len(lay._own)} for lay in canvas.all_layers()}
+                           "master": list(lay.mastered), "sounds": lay.sounds_placed(),
+                           "files": lay.files_placed()} for lay in canvas.all_layers()}
     rows = []
     for path, one in ones.items():
         rows.append({"path": path, **info.get(path, {}), "share": round(one.get("_power", 0.0) / whole, 3),

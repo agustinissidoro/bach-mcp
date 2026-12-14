@@ -75,6 +75,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import numpy as np
 
+import audio_ext
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 if PY not in sys.path:
@@ -118,12 +120,15 @@ class Unit:
         self.potential: Optional[Dict[str, Any]] = None
 
     def __getitem__(self, key: str) -> Any:
-        if key not in self.values:
+        if key not in self.values and audio_ext.is_measure(key):   # a user's extension's measure: measured now, kept
+            self.values[key] = audio_ext.unit_measure(self, key)
+        elif key not in self.values and not MADE.match(key):   # a class measure: only once classified
             self.values.update(self.corpus._row(self.id, [key]))
         return self.values.get(key)
 
     def get(self, key: str, default: Any = None) -> Any:
-        value = self[key] if key in self.corpus.columns else None
+        value = (self.values.get(key) if key in self.values else self[key]
+                 if key in self.corpus.columns or audio_ext.is_measure(key) else None)
         return default if value is None else value
 
     @property
@@ -452,6 +457,9 @@ def layers_of(path: str, settings: Optional[Dict[str, Any]] = None) -> List[Dict
     return _layer_cache[key]
 
 
+MP3_PREROLL = 2304   # two MP3 frames read and dropped before a span that starts inside the file
+
+
 def read_span(path: str, start_ms: float, end_ms: float, sr: float) -> np.ndarray:
     """A span of a sound file at sr, float32 (frames, channels)."""
     import soundfile
@@ -461,8 +469,11 @@ def read_span(path: str, start_ms: float, end_ms: float, sr: float) -> np.ndarra
         with soundfile.SoundFile(path) as f:
             rate = f.samplerate
             a, b = int(round(start_ms * rate / 1000.0)), min(f.frames, int(round(end_ms * rate / 1000.0)))
-            f.seek(min(a, f.frames))
-            x = f.read(max(0, b - a), dtype="float32", always_2d=True)
+            # an MP3 read from inside: the first frame after a seek lacks what the frames before hold (the bit
+            # reservoir) and decodes in part; read from MP3_PREROLL samples before and drop them
+            pre = min(a, MP3_PREROLL) if str(getattr(f, "format", "")).upper() == "MP3" else 0
+            f.seek(min(a - pre, f.frames))
+            x = f.read(max(0, b - a + pre), dtype="float32", always_2d=True)[pre:]
     except Exception:  # noqa: BLE001 — a format libsndfile does not read (m4a): librosa's readers
         import librosa
         y, rate = librosa.load(path, sr=None, mono=False, offset=start_ms / 1000.0, duration=max(0.0, end_ms - start_ms) / 1000.0)
@@ -588,6 +599,7 @@ class Corpus:
         if not os.path.isfile(path):
             raise CorpusError(f"no database at {path}")
         self.path = os.path.abspath(path)
+        self.inode = os.stat(self.path).st_ino   # corpus(): another file under this name, opened again
         self.name = os.path.splitext(os.path.basename(self.path))[0]   # "freesound": what unit keys say
         # read-write with query_only, not mode=ro: a read-only connection leaves the -wal and -shm files
         # behind (it can't remove them), a read-write one removes them when it is the last
@@ -733,7 +745,7 @@ class Corpus:
         rules = (_scope or {}).get(self.path)
         if rules:  # the instance's soundfile_sources: only these folders, never those
             if rules["in"]:
-                inside = [_inside(f) for f in rules["in"]]
+                inside = [_under(f) for f in rules["in"]]   # a folder, or a file
                 clauses.append("(" + " OR ".join(s for s, _ in inside) + ")")
                 args += [a for _, a_ in inside for a in a_]
             for folder in rules["out"]:
@@ -768,6 +780,17 @@ class Corpus:
             clauses.append(f"NOT {s}")
             args += a
         return clauses, args
+
+    def file_hashes(self, file_ids: Sequence[int]) -> Dict[int, str]:
+        """{file id: the hash of its content} (files copied under other names share it); none for a file
+        without one."""
+        ids = sorted({int(i) for i in file_ids})
+        out: Dict[int, str] = {}
+        for at in range(0, len(ids), 500):
+            part = ids[at:at + 500]
+            rows = self.db.execute(f"SELECT id, hash FROM files WHERE id IN ({','.join('?' * len(part))})", part)
+            out.update({int(i): str(h) for i, h in rows if h})
+        return out
 
     def analysis(self) -> Dict[str, Any]:
         """What this database offers, from its own analysis: {"levels", "layer_method" (None: no layers),
@@ -943,8 +966,8 @@ class Corpus:
             raise CorpusError("like: the sound is empty")
         return np.asarray(e, dtype=np.float32)
 
-    def timbre(self, x, sr: float) -> Dict[str, np.ndarray]:
-        """{"mfcc_mean": ...} of any samples, computed as the database computes it (librosa's MFCC at the
+    def timbre(self, x, sr: float, motion: bool = False) -> Dict[str, np.ndarray]:
+        """{"mfcc_mean": ...} of any samples (motion=True: "mfcc_std" too), computed as the database computes it (librosa's MFCC at the
         database's settings): for find(near=corpus.timbre(x, sr))."""
         import librosa
         s = self.settings
@@ -960,7 +983,10 @@ class Corpus:
         if not hasattr(self, "_mfcc_size"):   # as many coefficients as the database keeps
             row = self.db.execute("SELECT mfcc_mean FROM units WHERE mfcc_mean IS NOT NULL LIMIT 1").fetchone()
             self._mfcc_size = len(np.frombuffer(row[0], dtype=self.dtype)) if row else m.shape[0]
-        return {"mfcc_mean": m.mean(axis=1)[:self._mfcc_size].astype(np.float32)}
+        out = {"mfcc_mean": m.mean(axis=1)[:self._mfcc_size].astype(np.float32)}
+        if motion:   # how the colour moves (audio_classes' timbre): never in a near unless asked
+            out["mfcc_std"] = m.std(axis=1)[:self._mfcc_size].astype(np.float32)
+        return out
 
     def _space(self, size: int) -> tuple:
         """(file ids, their embeddings centred and normalised, the mean embedding taken out)."""
@@ -1310,23 +1336,37 @@ class Corpus:
     def text_labels(self, text: str) -> List[str]:
         """The tagger's labels the words of a search name: a label (or one of its comma-separated names)
         written in the text as a word or phrase, plural or singular ("raindrops" names Raindrop, "a bell"
-        Bell), or a LABEL_ALIASES word."""
+        Bell), or an animal ending a word ("songbird" Bird, "bullfrog" Frog), or a LABEL_ALIASES word. Words of where the sound is ("in
+        the woods") name none; with an animal named, the person's voice labels (Singing, Speech, Music ...)
+        are left out ("a bird singing" is a bird), and a label of how it was recorded (Field recording) is
+        left out beside any label of what sounds."""
         words = re.findall(r"[a-z]+", str(text).lower())
-        forms = set(words) | {w[:-1] for w in words if w.endswith("s") and len(w) > 3}
-        joined = " " + " ".join(words) + " "
+        # a word after "in", "at" ... within two words says where the sound is ("in the woods"), not what sounds
+        placed = {i for i, w in enumerate(words) if any(p in PLACE_WORDS for p in words[max(0, i - 2):i])}
+        said = [w for i, w in enumerate(words) if i not in placed]
+        forms = set(said) | {w[:-1] for w in said if w.endswith("s") and len(w) > 3}
+        joined = " " + " ".join(said) + " "
         out: List[str] = []
         for low, label in self.labels().items():
             for name in (n.strip() for n in low.split(",")):
                 if not name:
                     continue
-                if (" " in name and f" {name} " in joined) or (" " not in name and name in forms):
+                if (" " in name and f" {name} " in joined) or (" " not in name and name in forms) or (
+                        label in ANIMAL_LABELS and " " not in name and len(name) >= 3
+                        and any(len(w) >= len(name) + 3 and w.endswith(name) for w in forms)):   # songbird: Bird
                     out.append(label)
                     break
         known = self.labels()
-        for w in words:
+        for w in said:
             for alias in [LABEL_ALIASES.get(w, "")] + list(TEXT_LABEL_ALIASES.get(w, ())):
                 if alias and alias.lower() in known and known[alias.lower()] not in out:
                     out.append(known[alias.lower()])
+        if any(l in ANIMAL_LABELS for l in out):   # the animal sings, calls, has the voice: not a person
+            out = [l for l in out if l not in HUMAN_VOICE_LABELS]
+            if "Bird" in out and BIRD_SONG.lower() in known and known[BIRD_SONG.lower()] not in out:
+                out.append(known[BIRD_SONG.lower()])
+        if any(l not in RECORDING_LABELS for l in out):
+            out = [l for l in out if l not in RECORDING_LABELS]
         return out
 
     def tag_boost(self, file_ids: Sequence[int], text) -> np.ndarray:
@@ -1866,7 +1906,38 @@ TEXT_TAG_WEIGHT = 0.25      # score + this x the tagger's score of a label the s
 # negative term never takes these)
 TEXT_LABEL_ALIASES = {"metal": ("Clang", "Ding"), "metallic": ("Clang", "Ding"), "steel": ("Clang", "Ding"),
                       "iron": ("Clang", "Ding"), "brass": ("Clang", "Gong"), "drops": ("Drip",), "dripping": ("Drip",),
-                      "droplets": ("Drip", "Raindrop"), "wooden": ("Wood", "Wood block"), "knock": ("Knock",)}
+                      "droplets": ("Drip", "Raindrop"), "wooden": ("Wood", "Wood block"), "knock": ("Knock",),
+                      "speaking": ("Speech",), "spoken": ("Speech",), "saying": ("Speech",), "says": ("Speech",),
+                      "speaks": ("Speech",), "vocal": ("Speech", "Singing"), "vocals": ("Speech", "Singing"),
+                      "sung": ("Singing",), "singing": ("Singing",), "sings": ("Singing",)}
+BIRD_SONG = "Bird vocalization, bird call, bird song"
+for _bird in ("nightingale", "robin", "thrush", "blackbird", "songbird", "lark", "skylark", "warbler", "sparrow",
+              "finch", "goldfinch", "chaffinch", "wren", "cuckoo", "swallow", "starling", "blackcap", "oriole",
+              "cardinal", "gull", "seagull", "parrot", "canary", "chickadee", "titmouse", "redwing", "redstart",
+              "bunting", "linnet", "woodpecker", "kingfisher", "magpie", "jay", "raven", "swift", "hawk", "eagle",
+              "heron", "curlew", "loon", "birdsong", "birdcall", "songbirds", "birdsongs"):
+    TEXT_LABEL_ALIASES[_bird] = ("Bird", BIRD_SONG)
+# The tagger's animals (AudioSet's Animal branch): a search naming one is of that animal, and its singing,
+# calling or voice is the animal's, not a person's (2026-12-12: "a blackbird singing" heard as Singing kept
+# human singers and left the birds out)
+ANIMAL_LABELS = frozenset((
+    "Animal", "Domestic animals, pets", "Dog", "Bark", "Yip", "Howl", "Bow-wow", "Growling", "Whimper (dog)", "Cat",
+    "Purr", "Meow", "Hiss", "Caterwaul", "Livestock, farm animals, working animals", "Horse", "Clip-clop",
+    "Neigh, whinny", "Cattle, bovinae", "Moo", "Pig", "Oink", "Goat", "Bleat", "Sheep", "Fowl", "Chicken, rooster",
+    "Cluck", "Crowing, cock-a-doodle-doo", "Turkey", "Gobble", "Duck", "Quack", "Goose", "Honk", "Wild animals",
+    "Roaring cats (lions, tigers)", "Roar", "Bird", BIRD_SONG, "Chirp, tweet", "Squawk", "Pigeon, dove", "Coo",
+    "Crow", "Caw", "Owl", "Hoot", "Bird flight, flapping wings", "Canidae, dogs, wolves", "Rodents, rats, mice",
+    "Mouse", "Patter", "Insect", "Cricket", "Mosquito", "Fly, housefly", "Buzz", "Bee, wasp, etc.", "Frog", "Croak",
+    "Snake", "Rattle", "Whale vocalization"))
+HUMAN_VOICE_LABELS = frozenset(("Singing", "Speech", "Music", "Humming", "Whistling", "Male singing", "Female singing",
+                                "Child singing", "Song", "Vocal music", "A capella", "Yodeling", "Chant", "Mantra",
+                                "Rapping", "Beatboxing", "Male speech, man speaking", "Female speech, woman speaking",
+                                "Child speech, kid speaking", "Conversation", "Narration, monologue"))
+# how a sound was recorded or where it is, not what sounds: a search's "field recording" or "in the woods"
+# names no label to hear in a slice (every outdoor slice is a field recording; "the woods" is not Wood)
+RECORDING_LABELS = frozenset(("Field recording", "Outside, rural or natural", "Outside, urban or manmade",
+                              "Inside, small room", "Inside, large room or hall", "Inside, public space"))
+PLACE_WORDS = ("in", "at", "inside", "through", "across", "near", "under", "over", "among", "around", "into")
 KINDS = ("sound", "music", "any")   # find's kind
 KIND_WEIGHT = 0.25          # kind "sound": score - this x the tagger's Music score ("music": +). Measured 2026-12-03 on
                             # mydatabase.db, "a metal object struck" at the attack level: 0 put wavetables, chromatic
@@ -1877,11 +1948,12 @@ TAG_MIN = 0.4               # where {"tag": ...}: a file carries the label when 
 LABEL_ALIASES = {"delay": "Echo", "echoes": "Echo", "reverb": "Reverberation", "voice": "Speech", "voices": "Speech",
                  "talking": "Speech", "talk": "Speech", "drums": "Drum kit", "song": "Music", "songs": "Music",
                  "singer": "Singing", "barking": "Bark", "traffic": "Traffic noise, roadway noise",
-                 "crowd": "Crowd", "birds": "Bird", "birdsong": "Bird vocalization, bird call, song"}
+                 "crowd": "Crowd", "birds": "Bird", "birdsong": "Bird vocalization, bird call, bird song"}
 
 
 RANK_MATCH = 0.5   # rank: the weight of the closeness to the words when the rank does not name "match"
 RANK_SPECIAL = ("match",)
+MADE = re.compile(r"^(class|class_\w+|formant_f[12])$")   # measures a role's "classes" makes (audio_classes), not stored
 
 
 def rank_terms(rank: Any, columns: Optional[Iterable[str]] = None) -> List[Tuple[str, float, Optional[float]]]:
@@ -1897,7 +1969,8 @@ def rank_terms(rank: Any, columns: Optional[Iterable[str]] = None) -> List[Tuple
     out: List[Tuple[str, float, Optional[float]]] = []
     for key, said in rank.items():
         key = str(key)
-        if known is not None and key not in RANK_SPECIAL and key not in known:
+        if (known is not None and key not in RANK_SPECIAL and key not in known and not MADE.match(key)
+                and not audio_ext.is_measure(key)):
             raise CorpusError(f"rank: no descriptor {key}")
         if isinstance(said, dict):
             if "near" not in said:
@@ -1974,30 +2047,66 @@ def rank_units(units: Sequence[Unit], rank: Any) -> List[Unit]:
     for c in {id(u.corpus): u.corpus for u in units}.values():
         rank_terms(rank, c.columns)   # a key this database lacks: said now
         mine = [u for u in units if u.corpus is c]
-        missing = [k for k in keys if any(k not in u.values for u in mine)]
+        missing = [k for k in keys if not MADE.match(k) and not audio_ext.is_measure(k) and any(k not in u.values for u in mine)]
         if missing:
             c._fill(mine, missing)
+        for k in keys:
+            if audio_ext.is_measure(k):   # a user's extension's measure: measured where it is not yet
+                for u in mine:
+                    u[k]
 
     def value(u: Unit, key: str) -> Optional[float]:
         return u.similarity if key == "match" else u.values.get(key)
     scores = rank_scores(units, rank, value, group=lambda u: getattr(u.corpus, "path", None))
     for u, s in zip(units, scores):
         u.rank_score = float(s)
-    order = sorted(range(len(units)), key=lambda i: -scores[i])
+    tier = _match_tiers(units, rank)
+    order = sorted(range(len(units)), key=lambda i: (tier[i], -scores[i]))
     return [units[i] for i in order]
 
 
+RANK_IDENTITY = 0.5   # a rank orders first the found whose closeness to the words is in this top share
+
+
+def _match_tiers(units: Sequence[Unit], rank: Any) -> List[int]:
+    """0 for the units the words found best (top RANK_IDENTITY of their database's matches), 1 for the
+    others: a rank of measures orders within each, never lifts a far match over a close one. The words say
+    what a sound is, the measures how it is (2026-12-11: steady databent tones, pitched 1.0, ranked over real
+    voices the words found better). All 0 when nothing was found by words or the rank sets "match" to 0."""
+    said = rank.get("match") if isinstance(rank, dict) else None
+    if isinstance(said, (int, float)) and said <= 0:
+        return [0] * len(units)
+    sims = [getattr(u, "similarity", None) for u in units]
+    if not any(s is not None for s in sims):
+        return [0] * len(units)
+    out = [0] * len(units)
+    groups: Dict[Any, List[int]] = {}
+    for i, u in enumerate(units):
+        groups.setdefault(getattr(u.corpus, "path", None), []).append(i)
+    for idx in groups.values():
+        pct = _percentiles([sims[i] for i in idx])
+        for i, p in zip(idx, pct):
+            out[i] = 0 if (np.isfinite(p) and p >= 1.0 - RANK_IDENTITY) else 1
+    return out
+
+
+NEGATED = re.compile(r"^\s*(non|no|not|without|un|anti)\b[\s-]*", re.I)
+
+
 def _terms(value) -> List[str]:
-    """Negative terms from "delay, music; a dog" or a list of them."""
+    """Negative terms from "delay, music; a dog" or a list of them. A negated term ("non-pitched", "no reverb")
+    is left out: CLAP reads it as what it negates (2026-12-12: "non-pitched" ranked away from pitched sounds),
+    and the tagger has no label for it."""
     if not value:
         return []
     items = [value] if isinstance(value, str) else list(value)
-    return [t.strip() for item in items for t in re.split(r"[,;\n]", str(item)) if t.strip()]
+    return [t.strip() for item in items for t in re.split(r"[,;\n]", str(item)) if t.strip() and not NEGATED.match(t)]
 
 
 def negative() -> List[str]:
-    """The instance's negative prompt (set_scope), its terms: what searches by words rank away from."""
-    return list(_negative)
+    """The instance's negative prompt (set_scope), its terms: what searches by words rank away from (the
+    negated ones left out, as _terms)."""
+    return [t for t in _negative if not NEGATED.match(str(t))]
 
 
 def set_scope(scope: Optional[Dict[str, Any]]) -> None:
@@ -2114,7 +2223,20 @@ def _spread(order: Iterable[int], file_of: Callable[[int], Any], limit: int, per
     return kept
 
 
-def database_path() -> str:
+def _made(path: str) -> bool:
+    """True for an instance's database of outside sounds (outside.py): never the default one."""
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=rw", uri=True)
+        try:
+            db.execute("PRAGMA query_only = 1")
+            return db.execute("SELECT 1 FROM meta WHERE key = 'made_for'").fetchone() is not None
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return False
+
+
+def database_path(playground: str = "") -> str:
     """The database a process file reads: BACHMCP_DATABASE, else bachmcp.toml [audio] database, else
     the one .db file of the playground's databases/ folder (the instance's playground; else the
     package's own playground/), else of the package's databases/ folder."""
@@ -2128,12 +2250,12 @@ def database_path() -> str:
     repo = os.path.abspath(os.path.join(PY, ".."))
     if named:
         return named if os.path.isabs(named) else os.path.join(repo, named)
-    playground = _playground or os.environ.get("BACHMCP_PLAYGROUND", "")
+    playground = playground or _playground or os.environ.get("BACHMCP_PLAYGROUND", "")
     folders = [os.path.join(playground, "databases")] if playground else []
     folders += [os.path.join(repo, "playground", "databases"), os.path.join(repo, "databases")]
     for folder in dict.fromkeys(os.path.abspath(f) for f in folders):
-        found = sorted(f for f in os.listdir(folder) if f.endswith(".db") and f != FREESOUND_DB) \
-            if os.path.isdir(folder) else []
+        found = sorted(f for f in os.listdir(folder) if f.endswith(".db") and f != FREESOUND_DB
+                       and not _made(os.path.join(folder, f))) if os.path.isdir(folder) else []
         if len(found) == 1:
             return os.path.join(folder, found[0])
         if found:
@@ -2198,7 +2320,7 @@ def corpus(path: Optional[str] = None) -> Corpus:
         elif os.path.abspath(path) not in _scope:
             raise CorpusError(f"{path} is not among this instance's soundfile_sources ({', '.join(allowed)})")
     path = os.path.abspath(path or database_path())
-    if path not in _open:
+    if path not in _open or _open[path].inode != os.stat(path).st_ino:   # new, or built again
         _open[path] = Corpus(path)
     else:
         _open[path].refresh()
@@ -2253,6 +2375,38 @@ def _reference_corpora(named: Sequence[str]) -> List[Corpus]:
         return []
     known = set(audio_reference.names())
     return [audio_reference.reference(n).corpus() for n in named if n in known]
+
+
+def place_of(u: Unit) -> Dict[str, Any]:
+    """Where a unit is, as a recipe keeps it (unit_places): its file, level and span; a Freesound preview's
+    sound id too (the preview cache may let the file go: it is fetched again by it)."""
+    place = {"path": u.path, "level": u.level, "start_ms": round(float(u.start_ms), 3), "end_ms": round(float(u.end_ms), 3)}
+    stem, folder = os.path.splitext(os.path.basename(u.path))[0], os.path.dirname(u.path)
+    if stem.isdigit() and os.path.basename(folder) == "previews" and os.path.basename(os.path.dirname(folder)) == "freesound":
+        place["freesound"] = int(stem)
+    return place
+
+
+PLACE_MS = 1.0   # a unit found again by its place: its span within this
+
+
+def unit_at(place: Dict[str, Any], fields: Union[str, Sequence[str], None] = None) -> Optional[Unit]:
+    """The unit at a place (place_of) in the instance's databases, whatever its id there now; None when no
+    database has that file analysed so (gone, or analysed with other units)."""
+    path = str(place.get("path") or "")
+    if not path:
+        return None
+    for c in corpora():
+        try:
+            row = c.db.execute("SELECT u.id FROM units u JOIN files f ON f.id = u.file WHERE f.path = ? AND u.level = ? "
+                               "AND abs(u.start_ms - ?) <= ? AND abs(u.end_ms - ?) <= ? ORDER BY u.id LIMIT 1",
+                               (path, str(place.get("level") or "file"), float(place.get("start_ms") or 0.0), PLACE_MS,
+                                float(place.get("end_ms") or 0.0), PLACE_MS)).fetchone()
+        except Exception:  # noqa: BLE001 - a database that cannot be asked: the next one
+            continue
+        if row is not None:
+            return c.unit(int(row[0]), fields)
+    return None
 
 
 def unit(key: Union[int, str], fields: Union[str, Sequence[str], None] = None) -> Unit:

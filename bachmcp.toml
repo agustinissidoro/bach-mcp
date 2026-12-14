@@ -25,12 +25,13 @@ reasoning = "off"         # "off" or "on". Off: Qwen with reasoning on spends mi
 skill_file = ""           # system prompt. Empty = the built-in skill (py/bach_mcp/prompt/BACH_SKILL.md)
 max_tool_rounds = 8       # rounds of tool calls in one answer (pitch tools, then the score), then one more reply
                           # to answer. A round is one reply of the model with all the calls it makes at once
+max_tool_rounds_buffer = 16 # the same for a buffer instance: its material looks, plans step and refusals need more
 docs = true               # add the docs (<playground>/context/docs, the folders the profile names) to each message that names one
 open_browser = false      # open the chat page when the model is ready
 
 [claude]
 # The Claude that answers prompts from Max and the chat page (bachmcp.server claude).
-claude_model = "sonnet"   # "" = your account's default; an alias ("opus", "sonnet", "haiku") or a full name ("claude-opus-5-5")
+claude_model = "opus"     # "" = your account's default; an alias ("opus", "sonnet", "haiku") or a full name ("claude-opus-5-5")
 claude_effort = "medium"  # "" = the model's default; "low", "medium", "high", "xhigh" or "max" (more thinking: slower, more tokens)
 claude_code_prompt = false # true: Claude Code's own system prompt, with the skill added to it.
                           # false: the skill alone, as the local model reads it: about 2,300 fewer tokens per request

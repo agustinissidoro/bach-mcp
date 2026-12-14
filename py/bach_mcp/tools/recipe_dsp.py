@@ -109,7 +109,7 @@ NOISE_ANY = {"standard_normal", "rand", "randn", "random", "random_sample", "sta
              "standard_exponential"}   # an array from their first argument
 NOISE_SIZED = {"normal", "uniform", "laplace", "exponential", "logistic", "poisson", "beta", "gamma",
                "triangular"}   # an array from their third argument or size=
-LIB_MEASURE = {"to_db", "db", "ms", "loudness", "reverberation_ms", "reverberation_of", "closeness", "timbre",
+LIB_MEASURE = {"to_db", "db", "ms", "loud_until", "level_at", "loudness", "reverberation_ms", "reverberation_of", "closeness", "timbre",
                "rng", "material", "corpus", "find", "children", "freesound_info", "process_tools", "chances",
                "seeds", "run_key", "is_curve", "partials"}
 LIB_CURVES = {"curve", "lfo", "drift", "follow", "envelope", "as_curve", "values", "follower"}
@@ -417,7 +417,7 @@ class _Rules:
                 return True
             full = self.full(fn)
             if full.split(".")[0] in ("numpy", "scipy") and full.split(".")[-1] in OSCILLATORS:
-                return any(self.is_array(a) for a in node.args)
+                return any(self.is_array(a) for a in node.args) and self._over_samples(node.args)
             if isinstance(fn, ast.Attribute) and fn.attr in NP_METHODS_KEEP:
                 return self.is_noise(fn.value)
             if full and full.split(".")[0] in ANALYSIS and full.split(".")[-1] in NP_KEEP:
@@ -660,7 +660,9 @@ class _Rules:
                                        "words); a ringing pitch: ae.resonator")
         if isinstance(node, ast.Call) and self.full(node.func).split(".")[0] in ("numpy", "scipy") and \
                 self.full(node.func).split(".")[-1] in OSCILLATORS and any(self.is_array(a) for a in node.args) \
-                and id(node) not in self.measuring:
+                and id(node) not in self.measuring and self._over_samples(node.args):
+            # only a ramp over the samples (its length, or a time in seconds through sr): a sine over a
+            # count of events or of units makes numbers (pans, gains), not a sound
             return _refuse(node, f"{_dotted(node.func)} of a time ramp is an oscillator written by hand: a moving "
                            "amount is ac.lfo(hz, low, high); a tremolo ap.modulate(\"tremolo\"); a ring ap.modulate(\"ring\"); a "
                            "tone is material, or ae.resonator")
@@ -707,6 +709,10 @@ class _Rules:
                         and self._uses(sub.slice, loop_vars):
                     return _refuse(sub, LOOP_SAMPLES)
         return None
+
+    def _over_samples(self, args: Iterable[ast.AST]) -> bool:
+        """Whether an array argument runs along a sound's samples: made from its length or the rate."""
+        return any(self.is_length(sub) for a in args for sub in ast.walk(a))
 
     @staticmethod
     def _uses(node: ast.AST, names: Set[str]) -> bool:

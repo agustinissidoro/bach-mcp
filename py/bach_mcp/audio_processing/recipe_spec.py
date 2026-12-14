@@ -39,8 +39,8 @@ from typing import Any, Dict, List, Optional
 CHANNELS = ("x", "y", "z", "size", "colour", "shape")
 FIND_KEYS = ("text", "level", "where", "near", "order", "limit", "per_file", "fields", "text_files", "kind", "rank")  # = audio_compose's
 ROLE_KEYS = FIND_KEYS + ("description", "show", "from", "not", "style", "layer",
-                         "becomes", "hold", "prepare", "audition", "plan", "of", "units", "unwanted", "sanity",
-                         "follow", "along")   # what audio_compose.material reads besides
+                         "becomes", "hold", "prepare", "audition", "plan", "of", "units", "unwanted", "sanity", "heard",
+                         "follow", "along", "classes", "per_author", "sources", "pitch_range")   # what audio_compose.material reads besides
 MASK_ROLE_KEYS = ("follow", "along")   # a role that follows a mask: never named to a model with no masks
 ROLE_PLAN_KEYS = tuple(k for k in ROLE_KEYS if k not in ("plan", "of", "layer"))   # what a plan's entry of a role may say
 LAYER_KEYS = ("text", "description")
@@ -168,12 +168,52 @@ def materials_of(about: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         if units is not None and (not isinstance(units, list) or not units
                                   or any(isinstance(k, bool) or not isinstance(k, (int, str)) for k in units)):
             raise SpecError(f'material {role}: "units" is the units you chose from a look, by key: [12, "freesound:40"]')
+        per_author = spec.get("per_author")
+        if per_author is not None and (isinstance(per_author, bool) or not isinstance(per_author, int) or per_author < 1):
+            raise SpecError(f'material {role}: "per_author" is how many of its units one author may give, 1 or more '
+                            '(a Freesound uploader; in a database of your own, a folder)')
+        if "pitch_range" in spec:
+            r = spec["pitch_range"]
+            if (not isinstance(r, list) or len(r) != 2 or r == [None, None]
+                    or any(x is not None and (isinstance(x, bool) or not isinstance(x, (int, float))) for x in r)
+                    or (r[0] is not None and r[1] is not None and r[0] >= r[1])):
+                raise SpecError(f'material {role}: "pitch_range" is [low, high] in midicents, the pitch heard only '
+                                'there (null: open), e.g. [3135, 9908] for 50 Hz - 2.5 kHz')
+        if "sources" in spec:
+            sources_error = library_module("audio_sources").check(spec["sources"])
+            if sources_error:
+                raise SpecError(f"material {role}: {sources_error}")
+        if "classes" in spec:
+            classes_error = audio_classes().check(spec["classes"])
+            if classes_error:
+                raise SpecError(f"material {role}: {classes_error}")
         rank_error = check_rank(spec.get("rank"))
         if rank_error:
             raise SpecError(f"material {role}: {rank_error}")
         if "plan" in spec and not role_plans(spec):
             raise SpecError(f'material {role}: "plan" is the name of the plan it belongs to, or a list of them')
     return dict(found)
+
+
+def audio_classes():
+    """The library's audio_classes (its check and the measures a "classes" makes)."""
+    return library_module("audio_classes")
+
+
+def library_module(name: str):
+    """A module of the worker's library (audio_classes, audio_sources), loaded from its file: the worker's
+    library is not on the server's path."""
+    import sys
+    if name in sys.modules:
+        return sys.modules[name]
+    import importlib.util
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "library", f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    sys.modules[name] = module
+    return module
 
 
 def check_rank(rank: Any) -> Optional[str]:
@@ -574,18 +614,38 @@ def plans_of(about: Dict[str, Any], params: Dict[str, Any], least: int = 0,
         if unknown:
             raise SpecError(f'material {role}: "plan" names {", ".join(unknown)}, not among the plans '
                              f'({", ".join(names)})')
-    _plans_differ(out)
+    _plans_differ(out, about.get("materials"))
     return out
 
 
-def _plans_differ(plans: List[Dict[str, Any]]) -> None:
+def bus_layers(plans: List[Dict[str, Any]], materials: Any = None) -> set:
+    """The layers made of the other layers (a shared room, a return): every plan's chain for it starts with
+    "bus", or the materials say which layers they feed and none feeds it. Their material is the others' in every
+    plan: only their technique can differ (2026-12-13: "the four layers sent" refused as alike material)."""
+    found = set()
+    fed = {str(spec.get("layer")) for spec in (materials or {}).values()
+           if isinstance(spec, dict) and spec.get("layer")} if isinstance(materials, dict) else set()
+    for layer in plans[0]["layers"]:
+        chains = [p.get("chain", {}).get(layer) for p in plans]
+        if all(isinstance(c, list) and c and all(str(x).strip().lower().startswith("bus") for x in c) for c in chains):
+            found.add(layer)
+        elif fed and layer not in fed:
+            found.add(layer)
+    return found
+
+
+def _plans_differ(plans: List[Dict[str, Any]], materials: Any = None) -> None:
     """Refuses plans that are one composition: a layer's material or technique alike in more than half of
-    them, two ideas alike, or two plans with the same material and technique in every layer."""
+    them (a bus layer's material not: it is the others'), two ideas alike, or two plans with the same material
+    and technique in every layer."""
     n = len(plans)
     problems: List[str] = []
     names = [p["name"] for p in plans]
+    buses = bus_layers(plans, materials)
     for layer in plans[0]["layers"]:
         for aspect in PLAN_STRICT:
+            if aspect == "material" and layer in buses:
+                continue
             texts = [p["layers"][layer][aspect] for p in plans]
             group = _largest_alike(texts, 0.5)
             if len(group) > max(1, n // 2):
@@ -597,11 +657,11 @@ def _plans_differ(plans: List[Dict[str, Any]]) -> None:
     for i in range(n):
         for j in range(i + 1, n):
             same = all(_alike(_words(plans[i]["layers"][l][a]), _words(plans[j]["layers"][l][a]), 0.5)
-                       for l in plans[0]["layers"] for a in PLAN_STRICT)
+                       for l in plans[0]["layers"] for a in PLAN_STRICT if not (a == "material" and l in buses))
             if same:
                 problems.append(f"plans {names[i]} and {names[j]}: the same material and technique in every layer")
     if problems:
-        raise SpecError("the plans are one composition with other material, not other compositions. Alike: "
+        raise SpecError("the plans are too alike: one composition, not other compositions. Alike: "
                          + "; ".join(problems) + ". Each plan is another way to the sound: another kind of material, "
                          "another technique (granular, spectral freeze, time stretch, resonator bank, morph, mosaic, "
                          "cross ...), another register, another shape in time, layers meeting otherwise")

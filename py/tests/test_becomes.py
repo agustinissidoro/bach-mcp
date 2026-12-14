@@ -69,7 +69,7 @@ class BecomesTests(unittest.TestCase):
         C._auditions.clear()
         C.set_batch()
         C.set_layers({})
-        C.set_materials({"glass": {"text": "cutlery in a drawer"}})
+        C.set_materials({"glass": {"text": "cutlery in a drawer", "becomes": "a shimmering bell"}})
         ac.start_chances({"seed": 1, "variation": 1})
         self.patches = [mock.patch.object(C, "candidates", side_effect=found),
                         mock.patch.object(C, "_measurer", return_value=object()),
@@ -123,26 +123,38 @@ class BecomesTests(unittest.TestCase):
         self.assertTrue(picked <= {1, 2, 3, 4})
         self.assertIn("left out as not this material", C.selection_line())
 
-    def test_role_words_search_both_and_become_toward_them(self):
-        """Words only: found by them too, chosen by what each is (nothing run on the candidates: toward
-        would rank them all by the database's typical sound for the words); unit.become goes toward them."""
+    def test_words_alone_choose_as_found_and_become_toward_them(self):
+        """Words only: nothing measures what a sound can become, so the role is chosen as found, by its own
+        text alone (not searched by the words, not a looser pool); unit.become goes toward them."""
         C.set_materials({"glass": {"text": "cutlery in a drawer", "becomes": "a shimmering bell"}})
         calls = []
 
         def toward(s, words, hold=C.HOLD, **kw):
             calls.append((words, hold))
             return C.Sound(s.samples, s.sr, s.sources, s.history + [{"op": "toward", "args": {"way": "spectrum"}}])
+        picked, plain = set(), set()
         with mock.patch.object(C, "toward", side_effect=toward):
-            u = C.material({"seed": 1, "variation": 1}, "glass")
-            self.assertEqual(calls, [])                  # no candidate treated to be chosen
+            for v in range(1, 17):
+                C.start_run()
+                u = C.material({"seed": 1, "variation": v}, "glass")
+                picked.add(u.key)
+                self.assertIsNone(u.potential)
+            self.assertEqual(calls, [])
             texts = [c.kwargs.get("text") for c in C.candidates.call_args_list]
-            self.assertIn("a shimmering bell", texts)    # found by what it becomes too
+            self.assertNotIn("a shimmering bell", texts)   # found by what it is
             u.become(48000)
         self.assertEqual(calls, [("a shimmering bell", C.HOLD)])
-        rows = C.selection()["glass"]["rows"]
-        self.assertTrue(all(r["after"] is None for r in rows))
-        owns = [r["own"] if r["own"] is not None else r["found"] for r in rows]
-        self.assertEqual(owns, sorted(owns, reverse=True))   # ranked by what each is
+        C.set_materials({"glass": {"text": "cutlery in a drawer"}})
+        for v in range(1, 17):
+            C.start_run()
+            plain.add(C.material({"seed": 1, "variation": v}, "glass").key)
+        self.assertEqual(picked, plain)                    # as without becomes
+        line = C.selection_line()
+        C.set_materials({"glass": {"text": "cutlery in a drawer", "becomes": "a shimmering bell"}})
+        C.start_run()
+        C.material({"seed": 1, "variation": 1}, "glass")
+        self.assertIn('becomes "a shimmering bell" in words: nothing tried', C.selection_line())
+        self.assertIn("no becomes", line)
 
     def test_a_layers_text_is_not_what_its_role_becomes(self):
         C.set_layers({"shine": {"text": "a high glassy ring"}})
@@ -233,7 +245,7 @@ class CostTests(unittest.TestCase):
         C._embeddings.clear()
         C.set_batch()
         C.set_layers({})
-        C.set_materials({"glass": {"text": "cutlery in a drawer"}})
+        C.set_materials({"glass": {"text": "cutlery in a drawer", "becomes": "a shimmering bell"}})
         ac.start_chances({"seed": 1, "variation": 1})
 
     def tearDown(self):
@@ -269,23 +281,20 @@ class CostTests(unittest.TestCase):
         self.assertEqual(corpus.sound_embedding.call_count, 2)
 
     def test_words_are_not_tried(self):
-        """Words only: no candidate goes toward them to be chosen; the rows rank by what each is."""
+        """Words only: no candidate goes toward them, none is auditioned (no rows)."""
         C.set_materials({"glass": {"text": "cutlery in a drawer", "becomes": "a shimmering bell"}})
         ways_by_unit = {}
 
         def toward(s, words, hold=C.HOLD, ways=None, **kw):
             ways_by_unit.setdefault(unit_of(s), []).append(ways)
-            return C.Sound(s.samples, s.sr, s.sources, s.history + [{"op": "toward", "args": {
-                "way": "formant", "after": AFTER[unit_of(s)]}}])
+            return s
         with mock.patch.object(C, "candidates", side_effect=found), \
                 mock.patch.object(C, "_measurer", return_value=object()), \
                 mock.patch.object(C, "_closeness", side_effect=fake_closeness), \
                 mock.patch.object(C, "toward", side_effect=toward):
             C.material({"seed": 1, "variation": 1}, "glass")
         self.assertEqual(ways_by_unit, {})
-        rows = C.selection()["glass"]["rows"]
-        self.assertTrue(rows)
-        self.assertEqual([r["found"] for r in rows], sorted((r["found"] for r in rows), reverse=True))
+        self.assertFalse(C.selection()["glass"].get("rows"))
 
     def test_parts_only_for_the_chosen_and_once(self):
         splits = []
@@ -392,7 +401,7 @@ class BecomeModeTests(unittest.TestCase):
     def test_off_chooses_as_found_and_still_becomes(self):
         C.set_batch()
         C.set_layers({})
-        C.set_materials({"glass": {"text": "cutlery in a drawer"}})
+        C.set_materials({"glass": {"text": "cutlery in a drawer", "becomes": "a shimmering bell"}})
         ac.start_chances({"seed": 1, "variation": 1})
         fn = mock.Mock(side_effect=lambda s: s.gain(-6))
         C.set_become(False)

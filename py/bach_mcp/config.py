@@ -67,8 +67,13 @@ class GenerationConfig:
 class ChatConfig:
     skill_file: str = ""
     max_tool_rounds: int = 8
+    max_tool_rounds_buffer: int = 16   # a buffer instance's: its looks, plans step and refusals need more rounds
     docs: bool = True
     open_browser: bool = True
+
+    def tool_rounds(self, mode: str) -> int:
+        """The rounds of tools of one answer in this mode (prompt/modes.py): a buffer instance's own number."""
+        return self.max_tool_rounds_buffer if mode == "buffer" else self.max_tool_rounds
 
 
 @dataclass

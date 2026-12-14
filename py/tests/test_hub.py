@@ -197,7 +197,7 @@ class MapTests(HubTest):
     def test_the_playground_is_made_and_echoed(self):
         self.bridge.from_max(f"set_playground {line('Macintosh HD:' + self.playground)}")
         self.assertEqual(self.hub.playground, self.playground)
-        self.assertEqual(sorted(os.listdir(self.playground)), ["algorithms", "context", "databases", "gen", "prompts", "recipes", "scores"])
+        self.assertEqual(sorted(os.listdir(self.playground)), ["algorithms", "context", "databases", "extensions", "gen", "prompts", "recipes", "scores"])
         self.assertEqual(sorted(os.listdir(os.path.join(self.playground, "context"))), [".copied.json", "docs", "profiles", "skills"])
         self.assertEqual(sorted(os.listdir(os.path.join(self.playground, "context", "skills"))), ["core-algorithmic.md", "core-electronic.md", "core-sound-design.md", "quantizer.md"])
         self.assertEqual(self.heard(), [line("set_playground", self.playground)])
@@ -353,13 +353,20 @@ class MapTests(HubTest):
         self.assertEqual(len(self.ask("scales1").history), 4)
         self.assertNotIn("scales1 new", self.bridge.sent)
 
-    def test_remove_forgets_the_instance_and_sets_its_conversation_aside(self):
+    def test_remove_forgets_the_instance_and_erases_its_conversation_and_recipe(self):
         self.setup_patch()
         self.write_skill("analysis", "ANALYSE FIRST.")
         self.bridge.from_max("set_skills core-algorithmic")
         self.bridge.from_max("scales1 set_skills analysis")
         self.ask("scales1")
+        recipes = os.path.join(self.playground, "recipes")
+        os.makedirs(recipes, exist_ok=True)
+        files = ["scales1.py", "scales1.json", "scales1.manifest.json", "notes1.py"]
+        for name in files:
+            with open(os.path.join(recipes, name), "w", encoding="utf-8") as out:
+                out.write("{}")
         self.bridge.from_max("scales1 remove")
+        self.assertEqual([n for n in files if os.path.exists(os.path.join(recipes, n))], ["notes1.py"])
         self.assertNotIn("scales1", self.hub._conversations)
         self.assertNotIn("scales1", self.hub.own)
         self.assertNotIn("scales1 remove", self.bridge.sent)  # Max sent it: only the pages hear it
@@ -367,8 +374,7 @@ class MapTests(HubTest):
         self.assertIn("scales1 history []", self.heard())
         self.assertNotIn("scales1 set_skills analysis", self.hub.snapshot())
         prompts = os.path.join(self.playground, "prompts")
-        self.assertFalse(os.path.exists(os.path.join(prompts, "scales1.jsonl")))
-        self.assertTrue([f for f in os.listdir(prompts) if f.startswith("scales1-")])  # kept beside it
+        self.assertEqual([f for f in os.listdir(prompts) if f.startswith("scales1")], [])  # erased
         self.assertTrue(os.path.exists(os.path.join(self.playground, "context", ".compiled", "scales1.md")))
         self.bridge.from_max("scales1 get_skills")
         self.assertEqual(words(self.bridge.sent[-2]), ["scales1", "skills", "core-algorithmic"])  # the shared ones
@@ -755,16 +761,14 @@ class PromptTests(HubTest):
         self.go.set()
         self.answered("notes1")
 
-    def test_new_keeps_the_old_conversation_aside(self):
+    def test_new_deletes_the_old_conversation(self):
         self.setup_patch()
         self.replies = [text_reply("One.")]
         self.hub.handle('notes1 prompt "first"', "web")
         self.answered("notes1")
         self.hub.handle("notes1 new", "web")
         self.assertEqual(self.heard()[-1], "notes1 new")
-        files = os.listdir(os.path.join(self.playground, "prompts"))
-        self.assertEqual(len(files), 1)
-        self.assertTrue(files[0].startswith("notes1-"))
+        self.assertEqual(os.listdir(os.path.join(self.playground, "prompts")), [])
         self.assertEqual([t for t in self.hub.snapshot() if " history " in t], [])
 
     def test_an_instance_that_changes_type_starts_a_new_conversation(self):
@@ -773,9 +777,8 @@ class PromptTests(HubTest):
         self.hub.handle('notes1 prompt "first"', "web")
         self.answered("notes1")
         self.bridge.from_max("add_instance_names_map notes1 generator")
-        files = os.listdir(os.path.join(self.playground, "prompts"))
-        self.assertEqual(len(files), 1)
-        self.assertTrue(files[0].startswith("notes1-"), "the score instance's conversation is kept aside")
+        self.assertEqual(os.listdir(os.path.join(self.playground, "prompts")), [],
+                         "the score instance's conversation is deleted")
         history = [words(t) for t in self.heard(web_only=True) if t.startswith("notes1 history")]
         self.assertEqual(json.loads(history[-1][2]), [], "the page clears it")
         self.replies = [text_reply("Two.")]

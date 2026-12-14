@@ -87,6 +87,7 @@ import json
 import re
 import os
 import sys
+import threading
 import time
 import traceback
 import warnings
@@ -368,10 +369,20 @@ def level_falls(y: np.ndarray, sr: float) -> List[str]:
                 i += reach + hold
                 continue
         i += 1
+    falls = [f for f in falls if not _painted_silence(f[0] * 1000.0, f[2])]
     if not falls or len(falls) > FALL_MAX:
         return []
     return [f"{LEVEL_NOTE}the level falls {db:.0f} dB in {FALL_MS:.0f} ms at {at:.2f} s and stays down {hole / 1000:.1f} s: "
             "heard as a cut (a ring cut short, a layer that stops before the next arrives)" for at, db, hole in falls]
+
+
+def _painted_silence(at_ms: float, hole_ms: float) -> bool:
+    """Whether the user's masks are all out over the hole: the silence is theirs, not a cut."""
+    try:
+        import audio_mask
+        return audio_mask.all_out(at_ms, at_ms + max(hole_ms, 50.0))
+    except Exception:  # noqa: BLE001 - no masks module or none set: nothing is theirs
+        return False
 
 
 def _hole_ms(level: np.ndarray, start: int, under: float) -> float:
@@ -575,6 +586,73 @@ def _recipe_json(file: str) -> Dict[str, Any]:
         return {}
 
 
+def warm(request: Dict[str, Any]) -> Dict[str, Any]:
+    """A helper gets ready while option 1 renders on the instance's own worker (runner._explore, a cold batch:
+    a patch reopened): the instance's databases opened, the words model and each database's tagger loaded, so
+    that its first option starts at once when option 1 is done. Nothing rendered, nothing said."""
+    set_scope(request)
+    import audio_compose  # noqa: F401 - the library, loaded
+    import audio_corpus
+    from bach_mcp.audio_processing import mirror
+    for c in audio_corpus.corpora():
+        try:
+            c._words("a sound")   # the words model (CLAP's text side)
+            name = (c.analysis() or {}).get("tagger")
+            if name and name != "none":
+                mirror._model("tagger", name, [])
+        except Exception:  # noqa: BLE001 - not ready here: the option makes it ready itself
+            continue
+    return {"ok": True}
+
+
+def unit_places(request: Dict[str, Any]) -> Dict[str, Any]:
+    """Where each of the recipe's chosen units ("units" of its material roles) is: {"ok", "places": {role: {key:
+    place}}} (audio_corpus.place_of), what the runner keeps in the recipe's .json ("unit_places") so that a
+    recipe reloads when ids change or the preview cache lets a file go. The places known ("places") are kept;
+    a new key is placed by the last render's manifest (what that render really played), else by the database
+    now (the keys of a recipe just made are the databases' now). A key found nowhere has none (said, not an
+    error: chosen_units then plays the others)."""
+    set_scope(request)
+    import audio_corpus
+    roles = _recipe_json(request["file"]).get("materials") or {}
+    known = request.get("places") or {}
+    try:
+        with open(_manifest_path(request["file"]), encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        manifest = {}
+    played = {str(src.get("unit")): src for p in (manifest.get("placed") or []) for src in (p.get("sources") or [])
+              if isinstance(src, dict) and src.get("unit") is not None and src.get("path")}
+    places: Dict[str, Dict[str, Any]] = {}
+    unplaced: List[str] = []
+    for role, spec in roles.items():
+        keys = [str(k) for k in (spec.get("units") or [])] if isinstance(spec, dict) else []
+        if not keys:
+            continue
+        mine = {}
+        for k in keys:
+            place = (known.get(role) or {}).get(k)
+            if not place and k in played:
+                src = played[k]
+                place = {"path": src["path"], "level": src.get("level") or "file",
+                         "start_ms": round(float(src.get("start_ms") or 0.0), 3), "end_ms": round(float(src.get("end_ms") or 0.0), 3)}
+                stem = os.path.splitext(os.path.basename(src["path"]))[0]
+                if stem.isdigit() and os.path.basename(os.path.dirname(src["path"])) == "previews":
+                    place["freesound"] = int(stem)
+            if not place:
+                try:
+                    import audio_compose
+                    place = audio_corpus.place_of(audio_corpus.unit(audio_compose.unit_key(k)))
+                except Exception:  # noqa: BLE001 - not in the databases now: no place
+                    place = None
+            if place:
+                mine[k] = place
+            else:
+                unplaced.append(f"{role} {k}")
+        places[role] = mine
+    return {"ok": True, "places": places, "unplaced": unplaced}
+
+
 def set_materials(request: Dict[str, Any]) -> None:
     """The recipe's material roles (the request's, else its .json's) and the units chosen for them,
     for audio_compose.material."""
@@ -586,7 +664,8 @@ def set_materials(request: Dict[str, Any]) -> None:
         layers = _recipe_json(request["file"]).get("layers") or {}
     if roles or layers or "audio_compose" in sys.modules:
         import audio_compose
-        audio_compose.set_materials(roles, request.get("pins"))
+        places = _recipe_json(request["file"]).get("unit_places") if request.get("file") else None
+        audio_compose.set_materials(roles, request.get("pins"), places if isinstance(places, dict) else None)
         audio_compose.set_layers(layers)
 
 
@@ -629,6 +708,11 @@ def set_scope(request: Dict[str, Any]) -> None:
         if "audio_compose" in sys.modules or limit != 600.0:   # placed_time_limit: seconds placed per option
             import audio_compose
             audio_compose.PLACED_LIMIT[0] = max(0.0, limit)
+        try:   # material_repeat / repeat_consecutive: -1 the model's, else enforced on every role
+            import audio_sources
+            audio_sources.set_enforced((request["scope"] or {}).get("repeat"), (request["scope"] or {}).get("consecutive"))
+        except ImportError:
+            pass
         if "audio_space" in sys.modules:   # a layout a recipe set is its own run's
             sys.modules["audio_space"].set_layout(None)
         if "audio_compose" in sys.modules or (request["scope"] or {}).get("become") is False:
@@ -638,6 +722,8 @@ def set_scope(request: Dict[str, Any]) -> None:
         audio_plugins.configure(bool((request["scope"] or {}).get("allow_vst")), audio_corpus._playground_folder())
         import audio_treat   # every stretch and pitch shift: the instance's rubber_band_model
         audio_treat.set_rubber_band((request["scope"] or {}).get("rubber_band"))
+        import audio_ext   # the user's extensions the server found ready, and the instance's extension_use
+        audio_ext.configure((request["scope"] or {}).get("extensions"), (request["scope"] or {}).get("extension_use"))
         masks = (request["scope"] or {}).get("masks")
         if masks or "audio_mask" in sys.modules:   # the user's masks: ac.mask("<name>")
             import audio_mask
@@ -798,6 +884,23 @@ def option_values(request: Dict[str, Any], path: str, p: Dict[str, Any], option:
     return out
 
 
+REPEAT_MOST = 6     # a layer's sound heard this often or more ...
+REPEAT_OVER = 3.0   # ... and this many times its layer's average: one sound stands out, heard as the same one
+
+
+def repeat_notes(repeats: Optional[Dict[str, Dict[str, int]]]) -> List[str]:
+    """A warning for each layer where one sound comes back far more than the others (a voice's label or
+    source with too few sounds: every event that names it plays the same one)."""
+    out = []
+    for layer, r in (repeats or {}).items():
+        events, sounds, most = int(r.get("events") or 0), int(r.get("sounds") or 0), int(r.get("most") or 0)
+        if sounds and most >= REPEAT_MOST and most >= REPEAT_OVER * events / sounds:
+            out.append(f"repeats: {layer}: one sound comes back {most} times in {events} events ({sounds} sounds, "
+                       f"~{events / sounds:.1f} each): a label or source of its voice with too few sounds; "
+                       "give it more (a wider search, classes \"each\") or fewer events that name it")
+    return out
+
+
 _last_values: Dict[str, Any] = {}   # the parameters the last _process ran with (its plan among them)
 
 
@@ -824,15 +927,25 @@ def _process(request: Dict[str, Any], x: np.ndarray, sr: float,
         p["variation"] = variation
     option = int(request.get("option") or 1)
     if option > 1 and not request.get("no_spread"):   # options differ by more than material: plan, qualities, spread
-        p.update(option_values(request, path, p, option))
+        held = set(request.get("held") or [])   # what the user moved on the panel: every option keeps it
+        p.update({k: v for k, v in option_values(request, path, p, option).items() if k not in held})
     if RUN_LENGTH[0] is not None:   # a fixed length (length_ms setting, or the masks'): the code reads it here
         p["length_ms"] = RUN_LENGTH[0]
     _last_values.clear()   # what this run runs with, also when it fails (a failing plan is named by it)
     _last_values.update(p)
+    try:   # the panel's repetition / consecutivity dials: every role's sources moved by them (0.5: as written)
+        import audio_sources
+        audio_sources.set_dials(p.get("repetition"), p.get("consecutivity"))
+    except ImportError:
+        pass
     y, out_sr, warnings = output(call(fn, path, x, sr, p), sr, RUN_LENGTH[0])
     if "audio_compose" in sys.modules:   # the instance's use: what it could not place
         warnings += sys.modules["audio_compose"].placed_notes()
+        warnings += sys.modules["audio_compose"].sources_notes(_made)   # each role's "sources": asked, placed, widened
         warnings += sys.modules["audio_compose"].measure_notes()   # order_by, tune_to ...: units without the value
+    warnings += repeat_notes(_made.get("repeats"))
+    if "audio_ext" in sys.modules:   # which extension did a core job, which failed and what stood in for it
+        warnings += sys.modules["audio_ext"].notes()
     y, leveled = master_level(y, out_sr)   # every result at one loudness, the limiter once: options alike
     if leveled is not None and _made:
         _made["output_level"] = leveled
@@ -897,7 +1010,8 @@ def _made_of(manifest: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if info:
             credits.append(f'"{info.get("name")}" by {info.get("username")} ({info.get("license")}, freesound {info.get("id")})')
     return {"sounds": len(manifest.get("placed", [])), "units": len(units), "files": len(manifest.get("files", [])),
-            "names": names[:MADE_OF_NAMES], "more": max(0, len(names) - MADE_OF_NAMES), "credits": credits}
+            "names": names[:MADE_OF_NAMES], "more": max(0, len(names) - MADE_OF_NAMES), "credits": credits,
+            **({"repeats": manifest["repeats"]} if manifest.get("repeats") else {})}
 
 
 IN_USE_UNITS = 12   # the units of one file the panel lists, at most
@@ -1294,8 +1408,11 @@ def look(request: Dict[str, Any]) -> Dict[str, Any]:
         try:
             spec = audio_compose._role(role)
             columns = {k for c in audio_corpus.corpora(spec.get("from")) for k in c.columns}
+            made = audio_compose.class_keys(spec)   # the role's class measures: made after its search
             keys = [k for k in dict.fromkeys(list(LOOK_MEASURES) + audio_compose.role_measures(spec)) if k in columns]
-            found = audio_compose.candidates(role, fields=keys)
+            keys = list(dict.fromkeys(keys + [k for k in made if k in ("class", "class_clarity")]
+                                      + [k for k in audio_compose.role_measures(spec) if k in made]))
+            found = audio_compose.candidates(role, fields=[k for k in keys if k not in made])
         except (audio_corpus.CorpusError, KeyError, ValueError) as exc:
             out[role] = {"error": str(exc.args[0] if exc.args else exc)}
             continue
@@ -1316,18 +1433,24 @@ def look(request: Dict[str, Any]) -> Dict[str, Any]:
             pass
         units = []
         for i, u in enumerate(shown):
-            values = {k: (round(float(u.values[k]), 3) if isinstance(u.values.get(k), (int, float)) else None)
-                      for k in keys}
+            values = {k: (round(float(u.values[k]), 3) if isinstance(u.values.get(k), (int, float))
+                          else u.values[k] if isinstance(u.values.get(k), str) else None) for k in keys}
             units.append({"key": u.key, "about": audio_compose.describe_unit(u),
                           "match": None if u.similarity is None else round(float(u.similarity), 3),
                           "values": values, "near": near[i], "flags": audio_compose.flagged(u)})
-        out[role] = {"found": len(found), "units": units, "measures": keys}
+        out[role] = {"found": len(found), "units": units, "measures": keys,
+                     "files": len({str(getattr(u, "path", u.key)) for u in found})}
+        if spec.get("classes"):
+            out[role]["classes"] = audio_compose.class_examples(role, spec, found)
         said = audio_compose.unwanted_count(found, spec)
         if said:
             out[role]["unwanted"] = said
         damaged = audio_compose.sanity_count(found, spec)
         if damaged:
             out[role]["sanity"] = damaged
+        heard = audio_compose.heard_said(role)
+        if heard:
+            out[role]["heard"] = heard
     return {"ok": True, "roles": out}
 
 
@@ -2274,8 +2397,11 @@ def masks(request: Dict[str, Any]) -> Dict[str, Any]:
     length = RUN_LENGTH[0]
     said = (f"The result lasts {length:g} ms (" + ("the length_ms setting" if RUN_LENGTH_SAID[0] else
                                                   "the longest mask") + "): p[\"length_ms\"] is that.") if length else ""
-    return {"ok": True, "text": "[The user's masks, painted in Max: values 0..1 over time; the user did not write "
-                                "this]\n" + (said + "\n" if said else "") + audio_mask.describe()}
+    kinds = {audio_mask.mask(n).kind for n in audio_mask.names()}
+    what = "; ".join(([] if kinds <= {"score"} else ["painted ones are values 0..1 over time"])
+                     + (["a score is notes, and the prompt says what of it to take"] if "score" in kinds else []))
+    return {"ok": True, "text": f"[The user's masks, from Max: {what}; the user did not write this]\n"
+                                + (said + "\n" if said else "") + audio_mask.describe()}
 
 
 def test_sound(sr: float = TEST_SR, millis: int = TEST_MS) -> np.ndarray:
@@ -2374,8 +2500,34 @@ def _failure(exc: BaseException) -> Dict[str, Any]:
     return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "system": True, **({"where": where} if where else {})}
 
 
+RUNNER_WATCH_SECONDS = 1.0
+
+
+def _watch_runner() -> None:
+    """The runner gone (killed with its patch): this worker ends too, at once, even inside a call. It runs in a
+    session of its own (runner.py), so its runner's signals do not reach it; the marks of the extension calls it
+    is inside go first, so no extension is quarantined for an end that is not its own (audio_ext)."""
+    parent = os.getppid()
+    while True:
+        time.sleep(RUNNER_WATCH_SECONDS)
+        if os.getppid() != parent:
+            try:
+                folder = os.path.join(os.path.expanduser("~/Library/Caches/bach-mcp"), "extensions")   # audio_ext.CACHE_DIR
+                for f in os.listdir(folder):
+                    if f.startswith(f"running-{os.getpid()}-") and f.endswith(".json"):
+                        os.remove(os.path.join(folder, f))
+            except OSError:
+                pass
+            os._exit(0)
+
+
 def main(argv: List[str]) -> int:
     out = os.fdopen(os.dup(1), "w")  # the answers; the code's prints go to stderr
+    try:   # the MP3 decoder's line per damaged frame, dropped (bach_mcp/utilities/quiet.py)
+        from bach_mcp.utilities.quiet import filter_stderr
+        filter_stderr()
+    except Exception:  # noqa: BLE001 - the plain stderr then
+        pass
     os.dup2(2, 1)
     sys.stdout = sys.stderr
     if argv[:1] == ["--check"]:
@@ -2394,6 +2546,7 @@ def main(argv: List[str]) -> int:
             _answer(out, _failure(exc))
         return 0
     start_memory_watch()
+    threading.Thread(target=_watch_runner, name="bach-runner-watch", daemon=True).start()
     for text in sys.stdin:
         if not text.strip():
             continue
@@ -2405,7 +2558,8 @@ def main(argv: List[str]) -> int:
             _answer(out, {"run": run, "load": load_file, "describe": describe, "listen": listen, "commit": commit,
                          "candidates": candidates, "look": look, "forget": forget, "references": references, "masks": masks,
                          "solo": solo, "overview": overview, "export": export, "explore": explore, "place": place, "pool_clear": pool_clear,
-                         "member_fingerprint": member_fingerprint, "share_out": share_out}[kind](request[kind]))
+                         "member_fingerprint": member_fingerprint, "share_out": share_out,
+                         "unit_places": unit_places, "warm": warm}[kind](request[kind]))
         except BaseException as exc:  # noqa: BLE001 — answer, keep serving
             if isinstance(exc, KeyboardInterrupt) and not _memory["over"]:
                 raise

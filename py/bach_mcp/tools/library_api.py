@@ -290,6 +290,8 @@ def mask_sheet() -> str:
     answers, and canvas.events with its edges."""
     out: List[str] = ["The masks' exact calls (on top of the sheet's):",
                       "  canvas.events(..., edges=None)   edges: a mask (its sharp rises), its edges(), or ms",
+                      "  canvas.events(..., times=score)   a score mask: each note an event (its pitch, length_ms, "
+                      "gain_db from vel, vel, voice)",
                       "  ac.mask(name)   the user's mask of that name: a lane, field, choice or score"]
     out += _lines("ev.", [f for f in _methods("audio_events", "Events") if f.name in MASK_METHODS])
     out.append('  a role\'s keys: "follow": "<mask>", "along": {"<measure>": [<at mask 0>, <at mask 1>], ...}')

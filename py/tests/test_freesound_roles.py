@@ -101,6 +101,38 @@ class RoleSearchTests(unittest.TestCase):
         previews = os.path.join(self.root, "freesound", "previews")
         self.assertEqual(sorted(os.listdir(previews)), ["1.mp3"])
 
+    def test_a_larger_setting_searches_again(self):
+        self.ensure(candidates=2)
+        asked = len(self.fs.asked)
+        self.ensure(candidates=2)                                             # the same size: the search made before
+        self.assertEqual(len(self.fs.asked), asked)
+        self.ensure(candidates=6)                                             # larger: searched again
+        self.assertGreater(len(self.fs.asked), asked)
+        asked = len(self.fs.asked)
+        self.ensure(candidates=4)                                             # smaller than the last: kept
+        self.assertEqual(len(self.fs.asked), asked)
+
+    def test_a_large_search_is_asked_page_by_page(self):
+        class Paged:
+            def __init__(self):
+                self.asked = []
+
+            def _get(self, path, **params):
+                self.asked.append(params)
+                page, size = int(params.get("page", 1)), int(params["page_size"])
+                ids = list(range(1, 401))[(page - 1) * size:page * size]
+                return {"count": 400, "results": [{"id": i} for i in ids],
+                        "next": "more" if page * size < 400 else None}
+        fs = Paged()
+        data, got = fsmod._pages(fs, 320, query="x")
+        self.assertEqual([g["id"] for g in got], list(range(1, 321)))
+        self.assertEqual([p["page_size"] for p in fs.asked], [150, 150, 150])
+        self.assertEqual(data["count"], 400)
+        fs.asked = []
+        _, got = fsmod._pages(fs, 1000, query="x")                            # Freesound has 400: stops there
+        self.assertEqual(len(got), 400)
+        self.assertEqual(len(fs.asked), 3)
+
     def test_the_run_shares_the_candidates(self):
         self.assertEqual(fsmod._shares(10, [("a", 5), ("b", 10), ("c", 2)]), {"b": 4, "a": 4, "c": 2})
         self.assertEqual(fsmod._shares(10, [("a", 2), ("b", 1)]), {"a": 2, "b": 1})   # what they miss, no more
@@ -131,13 +163,6 @@ class RoleSearchTests(unittest.TestCase):
         self.assertEqual(sizes, [2])                                          # 1 more, asked past its own one
         self.assertEqual(done["bang"]["ids"][0], 2)                           # its own first
         self.assertNotIn(2, done["bang"]["ids"][1:])
-
-    def test_a_search_made_before_at_another_size_is_not_made_again(self):
-        self.ensure(candidates=2)
-        asked = len(self.fs.asked)
-        again = self.ensure(candidates=10)
-        self.assertEqual(len(self.fs.asked), asked)
-        self.assertFalse(again["hit"]["new"])
 
     def test_who_searches(self):
         self.assertTrue(fsmod.searches_freesound({"text": "x"}))

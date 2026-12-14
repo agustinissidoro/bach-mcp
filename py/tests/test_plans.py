@@ -406,7 +406,23 @@ class ToolPlansTests(Memory):
         self.assertIn("layer body is not among the layers (hit)", result)
 
     def test_empty_code_without_plans_is_still_an_error(self):
-        self.assertIn("code is empty", self.mcp.tools["send_buffer_process"]("", self.params))
+        self.assertIn("code is empty", self.mcp.tools["send_buffer_process"](""))
+
+    def test_params_or_layers_alone_are_kept_for_the_file(self):
+        kept = self.mcp.tools["send_buffer_process"]("", self.params)
+        self.assertTrue(kept.startswith("KEPT: params"), kept)
+
+    def test_a_refused_plans_step_keeps_its_layers_and_materials(self):
+        """2026-12-13: plans refused, then sent alone: the layers and materials of the refused send stay."""
+        layers = {"body": {"text": "a sound"}}
+        materials = {"body": {"text": "a struck metal", "plans": {"loud flip": {"text": "a bell"}}}}
+        alike = [dict(TWO_PLANS[0]), dict(TWO_PLANS[1], layers=TWO_PLANS[0]["layers"])]
+        refused = self.mcp.tools["send_buffer_process"]("", self.params, plans=alike, layers=layers,
+                                                         materials=materials)
+        self.assertTrue(refused.startswith("ERROR"), refused)
+        ok = self.mcp.tools["send_buffer_process"]("", plans=TWO_PLANS)
+        self.assertTrue(ok.startswith("PLANS OK"), ok)
+        self.assertIn("layers, materials, params sent here are kept", ok)
 
     def test_a_whole_file_refused_for_its_plans_points_to_the_plans_step(self):
         alike = [dict(TWO_PLANS[0]), dict(TWO_PLANS[1], layers=TWO_PLANS[0]["layers"])]

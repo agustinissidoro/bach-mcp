@@ -289,7 +289,9 @@ class MaxRunnerTest(unittest.TestCase):
             self.assertEqual(values, [0.04, 0.05, 0.06])
             script.call("buffer_process_run")                                      # a run after it: a run
             script.until("processed")
-            self.assertEqual(round(float(self.ShmBuffer(self.target + ".1").array[0, 0]), 4), 0.01)   # the loaded file's own first
+            # the loaded file's own module (counting from 1), not the draft's (0.07 on); the page's overview after
+            # the commit may have run it first, once per option at most
+            self.assertIn(round(float(self.ShmBuffer(self.target + ".1").array[0, 0]), 4), (0.01, 0.02, 0.03, 0.04))
             os.remove(asked)
         finally:
             self.assertEqual(script.close(), 0)
@@ -349,8 +351,20 @@ class MaxRunnerTest(unittest.TestCase):
             self.assertIn("is not a database", script.until("error")[-1]["out"][2])
             script.call("database", "amp", "none")                      # the name first is dropped
             self.assertEqual(script.until("database")[-1]["out"], ["database", "none"])
-            script.call("database")                                     # no word: bachmcp.toml's
+            script.call("database")                                     # no word: no database
+            self.assertEqual(script.until("database")[-1]["out"], ["database", "none"])
+            script.call("database", "database")                         # bachmcp.toml's, by its word
             self.assertEqual(script.until("database")[-1]["out"], ["database", "database"])
+            for first, second in ((("database",), ("buffer_settings", "freesound", "1")),
+                                  (("buffer_settings", "freesound", "1"), ("database",))):
+                script.call("buffer_settings", "freesound", "0")
+                script.call("database", "database")
+                script.until("database")
+                script.call(*first)                                     # @database empty + @freesound 1,
+                script.call(*second)                                    # either order: Freesound alone
+                script.call("get_settings")
+                words = script.until("settings")[-1]["out"][1]["settings"]
+                self.assertEqual(words["soundfile_sources"], ["freesound"], (first, second))
         finally:
             self.assertEqual(script.close(), 0)
 

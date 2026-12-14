@@ -125,6 +125,9 @@ test("a buffer: auto dump 0 said on load, the toggle kept once clicked, process 
   m.ctx.onclick(panel.places.process.x + 2, panel.places.process.y + 2, 1, 0, 0, 0, 0, 0);
   assert.deepEqual(sent(m, from), [["bang"]]);
   from = m.out.length;
+  m.ctx.onclick(panel.places.remove.x + 2, panel.places.remove.y + 2, 1, 0, 0, 0, 0, 0);
+  assert.deepEqual(sent(m, from), [["remove"]]);
+  from = m.out.length;
   m.ctx.onclick(panel.places.autoDump.x + 2, panel.places.autoDump.y + 2, 1, 0, 0, 0, 0, 0);
   assert.deepEqual(sent(m, from), [["auto_dump", 1]]);
   const saved = panel.snapshot ? panel.snapshot() : null;

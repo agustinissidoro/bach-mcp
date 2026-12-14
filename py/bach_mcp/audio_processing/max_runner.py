@@ -53,6 +53,11 @@ name comes first, as the hub takes them:
     (masks: no message. [bachmcp.mask.1d] / [bachmcp.mask.2d] -> [bachmcp.shmdict <name>]: every run
      reads that memory when it starts, ac.mask("<mask>"). They travel with the recipe ("masks" in
      recipes/<name>.json): masks sent replace the recipe's; none sent (a patch reopened), the recipe's)
+    call get_settings [<name>]                       every setting, as the words that set it again
+                                                     → settings <dictionary>  (no name first:
+                                                       {"name", "settings": {<setting>: [words]}},
+                                                       settings.py as_words, with target, source
+                                                       and auto_dump; [bachmcp.gui.buffersettings])
     call buffer_process_stop [<name>]                end the run in progress
     call buffer_panel [<name>] <verb> <words> ...      the panel's own verbs (runner.py): open, run,
                                                        candidate <n>|all, candidates <role> [<unit>],
@@ -73,7 +78,10 @@ name comes first, as the hub takes them:
                                                        (absolute or ~/...): that file;
                                                        freesound: <playground>/databases/freesound.db
                                                        (a note when it is not there yet);
-                                                       none: no database. No word: bachmcp.toml's.
+                                                       none, or no word (@database empty): no
+                                                       database; with freesound 1 the recipe
+                                                       draws from Freesound only. database:
+                                                       bachmcp.toml's.
                                                        Sound-file folders set with buffer_settings
                                                        soundfile_sources stay.
                                                        → database <path> ... (as found)
@@ -112,6 +120,11 @@ nothing listened to (or another file, or the panel moved) runs as always.
                                                      arrive in does not matter.
 A failed load or try_load changes nothing: the values kept stay.
 
+    call rescan_extensions                           <playground>/extensions read and tested again (also
+                                                     done when the playground is set: extensions.py); the
+                                                     next run uses what it finds. One line per extension
+                                                     in the log (not used: why)
+
 What comes out of the left outlet besides is what the hub sends Max, word for word:
 
     <name> processing
@@ -145,6 +158,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))  # the bach_
 
 from bachmcp_max import loop, on, out  # noqa: E402
 
+from bach_mcp.audio_processing import extensions  # noqa: E402
 from bach_mcp.audio_processing.runner import ProcessRunner, sound_models  # noqa: E402
 from bach_mcp.audio_processing.settings import local_path  # noqa: E402
 
@@ -236,10 +250,28 @@ def _set_playground(path, verb: str) -> None:
     folder = os.path.abspath(local_path(str(path)))  # Max's "Macintosh HD:/..." too
     if not os.path.isdir(folder):
         raise ValueError(f"no folder {folder}")
+    if folder != playground:   # the user's extensions: found and tested in the background, waited for by a run
+        extensions.start(folder, _said_extensions)
     playground = folder
     out(verb, folder)
     _search()
     _try_waiting()
+
+
+def _said_extensions(made) -> None:
+    """Only the extensions that are not used reach the Max console: the ready ones are said nowhere,
+    nor the quarantined ones (the web page says them)."""
+    for text in made.report():
+        if ": not used: " in text and ": not used: quarantined" not in text:
+            print(f"max_runner: {text}", file=sys.stderr, flush=True)
+
+
+@on
+def rescan_extensions(*args):
+    """<playground>/extensions read and tested again; the next run uses what is ready."""
+    if not playground:
+        raise ValueError("rescan_extensions: no playground yet")
+    extensions.rescan(playground, _said_extensions)
 
 
 @on("playground")
@@ -455,6 +487,13 @@ def buffer_settings(*args):
 
 
 @on
+def get_settings(*args):
+    """get_settings [<name>]: settings <dictionary>, what [bachmcp.gui.buffersettings] shows."""
+    who, _ = _who("get_settings", args)
+    out("settings", {"name": who, "settings": runner.settings_words(who)})
+
+
+@on
 def buffer_panel(*args):
     """The panel's verbs (runner.py: open, run, candidate, candidates, pin, unpin, solo)."""
     who, rest = _who("buffer_panel", args, 1)
@@ -509,9 +548,10 @@ def database(*args):
 def _set_database(who: str, words: list) -> None:
     """call database and buffer_settings database: the instance's soundfile_sources become these
     databases, its sound-file folders kept, and Freesound kept when it was on (freesound 1 comes
-    before database at load: only freesound 0 takes it off)."""
+    before database at load: only freesound 0 takes it off). No word (@database empty) is none:
+    no database, so with freesound 1 the material comes from Freesound alone."""
     try:
-        found = [_database_word(w) for w in words] or ["database"]   # no word: bachmcp.toml's
+        found = [_database_word(w) for w in words] or ["none"]   # no word: no database (his rule 2026-12-11)
     except ValueError as exc:
         out(who, "error", f"database: {exc}")
         return
@@ -532,6 +572,11 @@ def _set_database(who: str, words: list) -> None:
 
 if __name__ == "__main__":
     import signal
+    try:   # the MP3 decoder's line per damaged frame (Freesound previews analysed here), dropped
+        from bach_mcp.utilities.quiet import filter_stderr
+        filter_stderr()
+    except Exception:  # noqa: BLE001 - the plain stderr then
+        pass
 
     def _terminated(signum, frame):  # stop's second step (SIGTERM): said, then the same end
         print("max_runner: terminated (SIGTERM)", file=sys.stderr, flush=True)

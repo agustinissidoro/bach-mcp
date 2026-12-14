@@ -1,6 +1,6 @@
 /*
 bachmcp.mask.2d.js — 2d masks painted, stacked as fields: each a weight 0..1 over time and up an axis (pitch, azimuth, elevation, frequency, distance,
-amount, or your own) (v8ui).
+amount, vowel, or your own) (v8ui).
 
 Create it as [bachmcp.mask.2d <names...>] (init/bachmcp-objectmappings.txt) or [v8ui bachmcp.mask.2d.js <names...>];
 its box must not ignore clicks. Each mask is of kind "field" (py/bach_mcp/audio_processing/library/
@@ -13,8 +13,8 @@ Messages (bachmcp.gui.mask.js, Masks.route):
   <name> <verb> <args...>  to that mask only                          e.g. violin clear, cello gradient
   <verb> <args...>         to every mask                              e.g. clear
   verbs: clear, fill <0..1>, invert, gradient [<from> <to> [<start_ms> <end_ms>]], noise <amount> [<seed>],
-         feather <cells>, about <words...>, remove, bang;
-         axis <preset> | axis <name> <unit> <low> <high> [log]; to one mask only: name <new name>
+         feather <cells>, shift <ms> [wrap|cut|hold], about <words...>, remove, bang;
+         y_axis <preset> | y_axis <name> <unit> <low> <high> [log] | y_axis <name> labels <label> ... [rows <n>] (A E I O U: equal steps) | y_axis <name> stops <v|label=v> ... [at <p> ...] [unit <u>] [rows <n>]; to one mask only: name <new name>
   playhead <ms> (-1 hides it), keypress <ascii> (from [key] → [prepend keypress]: [ ] size, { } soften / sharpen, over the box)
 
 The mouse, on the lane under it, and the keys held with it:
@@ -44,7 +44,7 @@ mgraphics.init();
 mgraphics.relative_coords = 0;
 mgraphics.autofill = 0;
 
-setinletassist(0, "mask <name> [<axis>], <name> <verb> (one mask), <verb> (every mask): clear, fill, invert, gradient, noise, feather, range, log, axis, about, remove, bang; attributes; playhead, keypress");
+setinletassist(0, "mask <name> [<axis>], <name> <verb> (one mask), <verb> (every mask): clear, fill, invert, gradient, noise, feather, shift, range, log, y_axis, about, remove, bang; attributes; playhead, keypress");
 setoutletassist(0, "dictionary <name>: every mask, a dictionary each (to bachmcp.shmdict <instance>)");
 
 const gui = (() => {
@@ -195,7 +195,15 @@ function drawCells(g, m, r) {
         }
       }
     }
-    g.image_surface_draw(held.image, 0, 0, m.cols, m.rows, r.x, r.y, r.w, r.h);
+    if (!(m.frac > 0)) {
+      g.image_surface_draw(held.image, 0, 0, m.cols, m.rows, r.x, r.y, r.w, r.h);
+      return true;
+    }
+    // cells offset (a shift under a cell): drawn that much later; before the first, the last (wrap), the first (hold)
+    const dx = m.frac * r.w / Math.max(1, m.cols - 1), px = dx * m.cols / r.w;
+    g.image_surface_draw(held.image, 0, 0, m.cols - px, m.rows, r.x + dx, r.y, r.w - dx, r.h);
+    if (m.ends === "wrap") g.image_surface_draw(held.image, m.cols - px, 0, px, m.rows, r.x, r.y, dx, r.h);
+    else if (m.ends === "hold") g.image_surface_draw(held.image, 0, 0, 1, m.rows, r.x, r.y, dx, r.h);
     return true;
   } catch (e) {
     canImage = false;

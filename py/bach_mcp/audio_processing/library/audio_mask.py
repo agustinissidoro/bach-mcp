@@ -19,7 +19,13 @@ in ms from the start of the result, the units are bach's (midicents, degrees, dB
              "points": [[ms, value], ...]           breakpoints, straight lines between
              "values": [v, v, ...], "step_ms": 50   or sampled, one value every step_ms from 0
     field    a value over time and one more axis (2-D): how much at each pitch, azimuth, frequency
-             "axis": {"name": "pitch", "unit": "mc", "low": 3600, "high": 9600, "log": false},
+             "y_axis": {"name": "pitch", "unit": "mc", "low": 3600, "high": 9600, "log": false},
+                                   (or stops: {"name": "vowel", "unit": "", "low": 0, "high": 3, "stops": [{"at": 0, "value": 0,
+                                   "label": "A"}, {"at": 0.5, "value": 1, "label": "E"}, {"at": 1, "value": 3,
+                                   "label": "I"}]}: a value at each place, straight lines between, so the
+                                   spacing is free; labels give their value), or labels: {"name": "vowel", "unit": "", "low": 0, "high": 4,
+                                   "labels": ["A","E","I","O","U"]}: equally far apart; ask
+                                   ac.mask("v").at(ms, "O"), .lane("O"); draw() gives the labels)
              "values": [[...], [...], ...], "step_ms": 50
                                    one row per axis step, the first row the axis's low end, the last
                                    its high end; one column every step_ms from 0 (an image: time
@@ -30,6 +36,9 @@ in ms from the start of the result, the units are bach's (midicents, degrees, dB
     score    notes to follow: a bach score as read_score gives it, voices > chords > notes,
              onset (ms) on the chord, pitch (midicents), dur (ms) and vel on the note
              "score": {"voices": [{"chords": [{"onset": 0, "notes": [{"pitch": 6000, "dur": 500}]}]}]}
+             or the bachjson score itself under the mask's name ({"guide": {"header": ..., "voices": [...]}},
+             what [bachmcp.translate] gives): muted notes left out, solo ones alone when there are any,
+             voices named by the header's voicenames. What it controls the prompt says, not the score
 
 "kind" may be given ("lane", "field", "choice", "score"); left out, it is the one the keys say.
 ramp and range turn a lane's values, a field's amounts and a choice's weights; a score's notes are
@@ -43,6 +52,8 @@ In a recipe:
     ev.set("pitch", ac.mask("pitches").draw(ev.times, rng))   each event a value drawn by the field
     ev.share("sound", ac.mask("material").weights)            a choice's weights
     ac.mask("guide").notes()                    a score's notes, [{onset, dur, pitch, vel, voice}]
+    canvas.events(times=ac.mask("guide"))       each note an event (pitch, length_ms, gain_db, vel, voice)
+    ev.set("pitch", ac.mask("guide").line())    the score's pitch where each event is, the times your own
     d.guide(own, 0.5)                           own (a number or curve) moved toward the mask, by 0.5
     d.window(start_ms)                          a curve that starts at start_ms (a treatment's sound
                                                 placed there reads the mask where it sits)
@@ -61,6 +72,9 @@ MAX_CELLS = 4_000_000       # a field's rows x columns at most (32 MB of float64
 _UNITS_SAID = ", ".join(u or '""' for u in UNITS)
 OUTLINE = 16                # points a description shows of a lane
 GATE = 0.05                 # under it a mask is out (the voice silent there): gate, active, shape
+FALL_LOOK_MS = 600.0        # all_out: a quiet is painted where the masks fall to FALL_SHARE of their top in the
+FALL_SHARE = 0.4            # FALL_LOOK_MS before it, and at most FALL_TOP (2026-12-13: lanes at 0.03-0.2 after
+FALL_TOP = 0.4              # a cut were refused as "a cut" twice; random moments pass ~10%)
 SHAPE_STEP_MS = 10.0        # the shape is read on this grid
 SLOPE_MS = 100.0            # slope: smoothed over about so long (a painted lane's cells are 50 ms)
 EDGE_JUMP = 0.25            # a sharp step: at least this change ...
@@ -164,6 +178,26 @@ def _sampled(d: Dict[str, Any], where: str) -> Tuple[np.ndarray, np.ndarray]:
     return np.arange(len(v)) * step, v
 
 
+ENDS = ("wrap", "cut", "hold")
+
+
+def _offset(d: Dict[str, Any], where: str, step: float) -> Tuple[float, str]:
+    """A shifted mask's (offset_ms, ends): its values sit offset_ms later than every step_ms from 0 (a shift
+    in the box of less than a cell); before the first, ends: wrap (the last value), cut (0), hold (the first)."""
+    o = _num(d.get("offset_ms", 0), f"{where} offset_ms")
+    ends = str(d.get("ends") or "wrap")
+    if ends not in ENDS:
+        raise MaskError(f"{where} ends: {ends!r}, one of {', '.join(ENDS)}")
+    if o < 0 or o >= step:
+        raise MaskError(f"{where} offset_ms: {o:g}, from 0 to under step_ms ({step:g})")
+    return o, ends
+
+
+def _lead(v: np.ndarray, ends: str) -> np.ndarray:
+    """What sits one step before the first value (axis -1): by ends."""
+    return v[..., -1] if ends == "wrap" else np.zeros_like(v[..., 0]) if ends == "cut" else v[..., 0]
+
+
 # ── The kinds ──────────────────────────────────────────────────────────── #
 
 class Mask:
@@ -208,6 +242,10 @@ class Lane(ac.Curve, Mask):
     def from_dict(cls, d: Dict[str, Any], name: str, where: str = "") -> "Lane":
         where = where or f"mask {name}"
         t, v = _sampled(d, where)
+        if "step_ms" in d and "points" not in d and d.get("offset_ms"):
+            o, ends = _offset(d, where, float(d["step_ms"]))
+            if o:   # shifted under a cell: every value that much later, one before the first by ends
+                t, v = np.concatenate([[o - float(d["step_ms"])], t + o]), np.concatenate([[_lead(v, ends)], v])
         turn = _Turn(d, where)
         span = float(d["span_ms"]) if d.get("span_ms") is not None else float(t[-1])
 
@@ -329,8 +367,14 @@ class Lane(ac.Curve, Mask):
                 lo, hi = i, min(j + w, len(v) - 1)
                 steps = np.diff(v[lo:hi + 1]) * sign
                 at = lo + int(np.argmax(steps)) + 1 if len(steps) else lo
-                out.append({"at_ms": round(float(t[at]), 1), "from": round(float(v[lo]), 3),
-                            "to": round(float(v[hi]), 3), "rise": sign > 0})
+                # from / to: the levels on each side of the step, within within_ms of it (not the window's
+                # ends, which may reach the next step): lowest before and highest after a rise, the other
+                # way round for a fall
+                before, after = v[max(lo, at - w):at] * sign, v[at:min(hi, at + w) + 1] * sign
+                was = float(before.min()) * sign if len(before) else float(v[at])
+                now = float(after.max()) * sign if len(after) else float(v[at])
+                out.append({"at_ms": round(float(t[at]), 1), "from": round(was, 3),
+                            "to": round(now, 3), "rise": sign > 0})
                 i = j + 1
         return sorted(out, key=lambda e: e["at_ms"])
 
@@ -388,19 +432,22 @@ class Lane(ac.Curve, Mask):
             else:
                 merged.append(list(r))
         out: List[Dict[str, Any]] = []
-        edge_at = iter(steps)
+        taken = 0   # steps are in time order: each edge run takes the ones inside it (steps close together
+        #             make one run, so a run may hold several, in order)
         for n, (kd, i, j) in enumerate(merged):
             if kd == "edge":
-                e = next(edge_at, None)
-                if e is None:
-                    continue
-                out.append({"from_ms": e["at_ms"], "to_ms": e["at_ms"], "kind": "enter" if e["rise"] else "cut",
-                            "from": e["from"], "to": e["to"]})
+                while taken < len(steps) and steps[taken]["at_ms"] <= t[j] + EDGE_MS / 2:
+                    e = steps[taken]
+                    taken += 1
+                    out.append({"from_ms": e["at_ms"], "to_ms": e["at_ms"],
+                                "kind": "enter" if e["rise"] else "cut", "from": e["from"], "to": e["to"]})
                 continue
             start = out[-1]["to_ms"] if out and out[-1]["kind"] in ("enter", "cut") else float(t[i])
             end = float(t[j])
             if n + 1 < len(merged) and merged[n + 1][0] == "edge":
                 end = float(next((e["at_ms"] for e in steps if e["at_ms"] >= t[j]), t[j]))
+            if kd in ("rise", "fall") and abs(float(v[j]) - float(v[i])) < EDGE_ON_OFF:
+                kd = "hold"   # sloped only next to a step: it ends where it began
             out.append({"from_ms": round(start, 1), "to_ms": round(end, 1), "kind": kd,
                         "from": round(float(v[i]), 3), "to": round(float(v[j]), 3)})
         return out
@@ -460,14 +507,14 @@ def _read_at(c: ac.Curve, ms: np.ndarray) -> np.ndarray:
 
 class Field(Mask):
     """A value over time and one more axis: how much of it at each pitch, azimuth, frequency.
-    at(ms, y), column(ms), draw(times), peak(), mean(), amount(), lane(y)."""
+    at(ms, y), column(ms), draw(times, focus=1), peak(), mean(), amount(), lane(y)."""
     kind = "field"
 
     def __init__(self, d: Dict[str, Any], name: str) -> None:
         where = f"mask {name}"
-        axis = d.get("axis")
+        axis = d.get("y_axis", d.get("axis"))   # "axis": what older recipes saved
         if not isinstance(axis, dict):
-            raise MaskError(f"{where}: a field needs axis {{name, unit, low, high}}")
+            raise MaskError(f"{where}: a field needs y_axis {{name, unit, low, high}}")
         self.axis_name = str(axis.get("name") or "axis")
         self.unit = str(axis.get("unit") or "")
         if self.unit not in UNITS:
@@ -477,6 +524,26 @@ class Field(Mask):
         if self.high == self.low:
             raise MaskError(f"{where} axis: low and high must differ")
         self.axis_log = bool(axis.get("log", False))
+        labels = axis.get("labels")
+        self.labels: Optional[List[str]] = [str(x) for x in labels] if labels else None
+        if self.labels is not None and (len(self.labels) < 2 or len(set(self.labels)) != len(self.labels)):
+            raise MaskError(f"{where} y_axis labels: two or more, each once")
+        stops = axis.get("stops")
+        self.stops: Optional[List[Dict[str, Any]]] = None
+        self.stop_labels: Dict[str, float] = {}
+        if stops:
+            try:
+                self.stops = [{"at": float(t["at"]), "value": float(t["value"]), "label": t.get("label")} for t in stops]
+            except (TypeError, KeyError, ValueError):
+                raise MaskError(f"{where} y_axis stops: [{{at, value, label?}}, ...]") from None
+            at = [t["at"] for t in self.stops]
+            val = [t["value"] for t in self.stops]
+            if (len(at) < 2 or at[0] != 0.0 or at[-1] != 1.0 or any(b <= a for a, b in zip(at, at[1:]))
+                    or any(b <= a for a, b in zip(val, val[1:]))):
+                raise MaskError(f"{where} y_axis stops: two or more, positions from 0 to 1 and values both rising")
+            self.stop_labels = {t["label"]: t["value"] for t in self.stops if t.get("label")}
+            if self.axis_log:
+                raise MaskError(f"{where} y_axis: stops are straight lines, not log")
         if self.axis_log and (self.low <= 0 or self.high <= 0):
             raise MaskError(f"{where} axis: log needs low and high above 0")
         step = _num(d.get("step_ms"), f"{where} step_ms") if "step_ms" in d else 0.0
@@ -498,18 +565,50 @@ class Field(Mask):
         self.step_ms = step
         span = d.get("span_ms")
         super().__init__(d, name, float(span) if span is not None else step * (g.shape[1] - 1))
+        self.cols = g.shape[1]
         self.times = np.arange(g.shape[1]) * step
+        self.offset_ms, ends = _offset(d, where, step)
+        if self.offset_ms:   # shifted under a cell: every column that much later, one before the first by ends
+            self.grid = np.concatenate([_lead(self.grid, ends)[:, None], self.grid], axis=1)
+            self.times = np.concatenate([[-step], self.times]) + self.offset_ms
         self.axis = self._axis_values(np.arange(g.shape[0]) / max(g.shape[0] - 1, 1))
 
     def _axis_values(self, u: np.ndarray) -> np.ndarray:
+        if self.stops:
+            return np.interp(u, [t["at"] for t in self.stops], [t["value"] for t in self.stops])
         if self.axis_log:
             return self.low * (self.high / self.low) ** u
         return self.low + (self.high - self.low) * u
 
+    def index(self, label) -> float:
+        """A label's place on the y_axis (0 for the first); a number is itself."""
+        if isinstance(label, str) and label in self.stop_labels:
+            return float(self.stop_labels[label])
+        if isinstance(label, str):
+            if self.labels is None and self.stop_labels:
+                raise MaskError(f"mask {self.name}: no label {label!r}; its labels: {', '.join(self.stop_labels)}")
+            if self.labels is None:
+                raise MaskError(f"mask {self.name}: its y_axis has no labels ({label!r})")
+            if label not in self.labels:
+                raise MaskError(f"mask {self.name}: no label {label!r}; its labels: {', '.join(self.labels)}")
+            return float(self.labels.index(label))
+        return float(label)
+
+    def _numbers(self, y) -> np.ndarray:
+        """y_axis values, or labels (a label, or a list of them), as numbers."""
+        if isinstance(y, str):
+            return np.asarray(self.index(y), dtype=np.float64)
+        arr = np.asarray(y)
+        if arr.dtype.kind in "US" or arr.dtype == object:
+            return np.vectorize(self.index, otypes=[np.float64])(arr)
+        return arr.astype(np.float64)
+
     def _row_of(self, y: np.ndarray) -> np.ndarray:
         """Axis values as fractional row numbers."""
-        y = np.asarray(y, dtype=np.float64)
-        if self.axis_log:
+        y = self._numbers(y)
+        if self.stops:
+            u = np.interp(y, [t["value"] for t in self.stops], [t["at"] for t in self.stops])
+        elif self.axis_log:
             u = np.log(np.maximum(y, 1e-12) / self.low) / np.log(self.high / self.low)
         else:
             u = (y - self.low) / (self.high - self.low)
@@ -518,7 +617,7 @@ class Field(Mask):
     def _columns(self, ms) -> np.ndarray:
         """The field's columns at these times, (rows, len(ms)): straight lines between columns."""
         ms = np.atleast_1d(np.asarray(ms, dtype=np.float64))
-        c = np.clip(ms / self.step_ms, 0.0, self.grid.shape[1] - 1)
+        c = np.clip((ms - self.times[0]) / self.step_ms, 0.0, self.grid.shape[1] - 1)
         i = np.floor(c).astype(np.int64)
         j = np.minimum(i + 1, self.grid.shape[1] - 1)
         f = c - i
@@ -526,7 +625,7 @@ class Field(Mask):
 
     def at(self, ms, y) -> np.ndarray:
         """The amount at these times and axis values (each pair)."""
-        ms, y = np.broadcast_arrays(np.asarray(ms, dtype=np.float64), np.asarray(y, dtype=np.float64))
+        ms, y = np.broadcast_arrays(np.asarray(ms, dtype=np.float64), self._numbers(y))
         cols = self._columns(ms.reshape(-1))
         r = self._row_of(y.reshape(-1))
         lo = np.floor(r).astype(np.int64)
@@ -539,27 +638,55 @@ class Field(Mask):
         """(axis values, amounts) at one time: the field's profile there."""
         return self.axis.copy(), self._columns([ms])[:, 0]
 
-    def draw(self, times, rng=None) -> List[Optional[float]]:
+    def draw(self, times, rng=None, focus: float = 1.0) -> List[Any]:
         """One axis value per time, drawn where the field is strong at that time (the amounts as
         chances), anywhere within the drawn row's step; None where the column is empty. times: ms,
-        or an Events list (its times)."""
+        or an Events list (its times). focus: how much the strongest wins: 1 the amounts as they are
+        (a wide stroke: every value it covers, in proportion), 3 the strongest unless another is near
+        it (where two are painted alike, both: a transition), "peak" always the strongest."""
         rng = ac.chances(rng)
+        peak = isinstance(focus, str) and focus == "peak"
+        if not peak and (isinstance(focus, (bool, str)) or float(focus) <= 0):
+            raise MaskError(f'mask {self.name}: draw focus is a number above 0 (1: as painted) or "peak"')
         ms = np.asarray(getattr(times, "times", times), dtype=np.float64).reshape(-1)
         if ms.size == 0:
             return []
         cols = self._columns(ms)
         rows = self.grid.shape[0]
-        out: List[Optional[float]] = []
+        out: List[Any] = []
+        if self.labels:   # a field of labels (vowels, kinds): each label's own amount, its row's, is its chance
+            at_labels = self._row_of(np.arange(len(self.labels), dtype=np.float64))
+            lo = np.floor(at_labels).astype(np.int64)
+            hi = np.minimum(lo + 1, rows - 1)
+            f = (at_labels - lo)[:, None]
+            amounts = cols[lo] * (1.0 - f) + cols[hi] * f
+            for k in range(ms.size):
+                w = amounts[:, k]
+                if float(w.max()) <= 0:
+                    out.append(None)
+                    continue
+                w = (w >= w.max()).astype(np.float64) if peak else (w / w.max()) ** float(focus)
+                out.append(self.labels[int(np.searchsorted(np.cumsum(w) / w.sum(), rng.uniform(), side="right")
+                                           .clip(0, len(self.labels) - 1))])
+            return out
         for k in range(ms.size):
             w = cols[:, k]
             total = float(w.sum())
             if total <= 0:
                 out.append(None)
                 continue
+            if peak:
+                w = (w >= w.max()).astype(np.float64)
+            elif float(focus) != 1.0:
+                w = (w / w.max()) ** float(focus)
+            total = float(w.sum())
+            row = int(np.searchsorted(np.cumsum(w) / total, rng.uniform(), side="right").clip(0, rows - 1))
+            u = float(np.clip((row + rng.uniform(-0.5, 0.5)) / max(rows - 1, 1), 0.0, 1.0)) if rows > 1 else 0.5
+            v = float(self._axis_values(np.array([u]))[0])
+            if self.stop_labels and len(self.stop_labels) == len(self.stops):
+                out.append(min(self.stop_labels, key=lambda k: abs(self.stop_labels[k] - v)))
             else:
-                row = int(np.searchsorted(np.cumsum(w) / total, rng.uniform(), side="right").clip(0, rows - 1))
-                u = float(np.clip((row + rng.uniform(-0.5, 0.5)) / max(rows - 1, 1), 0.0, 1.0)) if rows > 1 else 0.5
-            out.append(float(self._axis_values(np.array([u]))[0]))
+                out.append(v)
         return out
 
     def _lane(self, values: np.ndarray, about: Dict[str, Any]) -> Lane:
@@ -591,10 +718,11 @@ class Field(Mask):
 
     def lane(self, y: float) -> Lane:
         """The amount at one axis value, over time (a row of the field)."""
-        r = float(self._row_of(np.array([y]))[0])
+        r = float(self._row_of(np.array([self.index(y)]))[0])
         lo = int(np.floor(r))
         hi = min(lo + 1, self.grid.shape[0] - 1)
-        return self._lane(self.grid[lo] * (1.0 - (r - lo)) + self.grid[hi] * (r - lo), {"at": float(y)})
+        return self._lane(self.grid[lo] * (1.0 - (r - lo)) + self.grid[hi] * (r - lo),
+                          {"at": y if isinstance(y, str) else float(y)})
 
     def describe(self) -> str:
         n = min(OUTLINE, self.grid.shape[1])
@@ -603,9 +731,12 @@ class Field(Mask):
         rows = [[round(float(a), 1), round(float(p), 1), round(float(m), 1), round(float(q), 2)]
                 for a, p, m, q in zip(t, peak, mean, amount)]
         unit = f" {self.unit}" if self.unit else ""
-        return (f"{self.head()}\n  axis {self.axis_name} {self.low:g}..{self.high:g}{unit}"
-                f"{' (log)' if self.axis_log else ''}, {self.grid.shape[0]} rows x {self.grid.shape[1]} columns "
-                f"every {self.step_ms:g} ms\n  outline [ms, peak, mean, amount 0..1]: {rows}")
+        if self.labels:
+            unit = f" (labels {' '.join(self.labels)}: peak and mean count from 0)"
+        return (f"{self.head()}\n  y_axis {self.axis_name} {self.low:g}..{self.high:g}{unit}"
+                f"{' (log)' if self.axis_log else ''}, {self.grid.shape[0]} rows x {self.cols} columns "
+                f"every {self.step_ms:g} ms"
+                f"{f' from {self.offset_ms:g} ms' if self.offset_ms else ''}\n  outline [ms, peak, mean, amount 0..1]: {rows}")
 
 
 def _hold(v: np.ndarray, empty: np.ndarray) -> np.ndarray:
@@ -674,48 +805,169 @@ class Choice(Mask):
 
 
 class Score(Mask):
-    """Notes to follow (a bach score, voices > chords > notes): notes(), onsets(), sounding(ms)."""
+    """Notes to follow: a bach score (bachjson, voices > chords > notes: onset ms on the chord, pitch mc,
+    dur ms and vel on the note), as a [bachmcp.translate] dictionary holds it. What it controls (onsets,
+    pitches, durations, velocities, or everything) is the prompt's to say, never the score's: each has
+    its own call. voice: a number from 1, or a name of the header's voicenames; None, every voice."""
     kind = "score"
 
     def __init__(self, d: Dict[str, Any], name: str) -> None:
         where = f"mask {name}"
-        score = d.get("score")
+        score = d.get("score") if "score" in d else d
         if not isinstance(score, dict) or not isinstance(score.get("voices"), list):
             raise MaskError(f"{where}: a score needs {{voices: [{{chords: [{{onset, notes: [{{pitch, dur}}]}}]}}]}}")
-        self._notes: List[Dict[str, Any]] = []
+        named = ((score.get("header") or {}) if isinstance(score.get("header"), dict) else {}).get("voicenames") or []
+        self.voices: List[str] = []
+        for v in range(len(score["voices"])):
+            said = named[v] if v < len(named) else []
+            said = said if isinstance(said, list) else [said]
+            self.voices.append(" ".join(str(x) for x in said))
+        found: List[Dict[str, Any]] = []
         for v, voice in enumerate(score["voices"]):
-            for c, chord in enumerate((voice or {}).get("chords") or []):
+            voice = voice or {}
+            for c, chord in enumerate(voice.get("chords") or []):
                 onset = _num(chord.get("onset"), f"{where} voice {v + 1} chord {c + 1} onset")
                 for n, note in enumerate(chord.get("notes") or []):
                     at = f"{where} voice {v + 1} chord {c + 1} note {n + 1}"
-                    self._notes.append({"onset": onset, "dur": _num(note.get("dur"), f"{at} dur"),
-                                        "pitch": _num(note.get("pitch"), f"{at} pitch"),
-                                        "vel": _num(note.get("vel", 100), f"{at} vel"), "voice": v + 1})
-        self._notes.sort(key=lambda n: (n["onset"], n["pitch"]))
+                    flag = int(voice.get("flag", 0) or 0) | int(chord.get("flag", 0) or 0) | int(note.get("flag", 0) or 0)
+                    one = {"onset": onset, "dur": _num(note.get("dur"), f"{at} dur"),
+                           "pitch": _num(note.get("pitch"), f"{at} pitch"),
+                           "vel": _num(note.get("vel", 100), f"{at} vel"), "voice": v + 1}
+                    if note.get("breakpoints"):   # a glissando: [x 0..1, delta mc, slope]
+                        one["breakpoints"] = [list(b) for b in note["breakpoints"]]
+                    found.append((one, flag))
+        solo = any(f & 4 for _, f in found)   # bach plays the solo notes alone when there are any; muted never
+        self._notes = [n for n, f in found if not f & 2 and (not solo or f & 4)]
+        self._notes.sort(key=lambda n: (n["onset"], n["voice"], n["pitch"]))
         end = max((n["onset"] + n["dur"] for n in self._notes), default=0.0)
         span = d.get("span_ms")
         super().__init__(d, name, float(span) if span is not None else end)
 
-    def notes(self) -> List[Dict[str, Any]]:
-        """Every note, [{onset, dur, pitch, vel, voice}], by onset then pitch (ms, midicents)."""
-        return [dict(n) for n in self._notes]
+    def _voice(self, voice) -> Optional[int]:
+        if voice is None:
+            return None
+        if isinstance(voice, str) and not voice.isdigit():
+            for k, said in enumerate(self.voices):
+                if said and (said == voice or voice in said.split()):
+                    return k + 1
+            raise MaskError(f"mask {self.name}: no voice {voice!r}; its voices: "
+                            + ", ".join(f"{k + 1}" + (f" {v}" if v else "") for k, v in enumerate(self.voices)))
+        k = int(voice)
+        if not 1 <= k <= len(self.voices):
+            raise MaskError(f"mask {self.name}: voice {k}, but it has {len(self.voices)} (from 1)")
+        return k
 
-    def onsets(self) -> List[float]:
-        """The times notes start (ms), each once."""
-        return sorted({n["onset"] for n in self._notes})
+    def _of(self, voice) -> List[Dict[str, Any]]:
+        k = self._voice(voice)
+        return [n for n in self._notes if k is None or n["voice"] == k]
 
-    def sounding(self, ms: float) -> List[float]:
+    def notes(self, voice=None) -> List[Dict[str, Any]]:
+        """Every note, [{onset, dur, pitch, vel, voice}] (a glissando's also "breakpoints"), by onset, then
+        voice, then pitch (ms, midicents). Muted notes are not there."""
+        return [dict(n) for n in self._of(voice)]
+
+    def chords(self, voice=None) -> List[Dict[str, Any]]:
+        """The chords, [{onset, pitches (low to high), durs, vels, voice}], by onset: notes struck together."""
+        out: Dict[tuple, Dict[str, Any]] = {}
+        for n in self._of(voice):
+            c = out.setdefault((n["onset"], n["voice"]), {"onset": n["onset"], "pitches": [], "durs": [], "vels": [],
+                                                          "voice": n["voice"]})
+            c["pitches"].append(n["pitch"])
+            c["durs"].append(n["dur"])
+            c["vels"].append(n["vel"])
+        return list(out.values())
+
+    def onsets(self, voice=None) -> List[float]:
+        """The times notes start (ms), each once: the rhythm alone (canvas.events(times=score.onsets()))."""
+        return sorted({n["onset"] for n in self._of(voice)})
+
+    def pitches(self, voice=None) -> List[float]:
+        """Every note's pitch (mc) in the score's order, times left out: the line and its chords as a sequence."""
+        return [n["pitch"] for n in self._of(voice)]
+
+    def in_order(self, count: int, field: str = "pitch", voice=None) -> List[float]:
+        """count values of a note field ("pitch", "dur", "vel", "onset") in the score's order, from its first note,
+        again from the start when count is longer: the score's sequence on events of your own times."""
+        if field not in ("pitch", "dur", "vel", "onset"):
+            raise MaskError(f"mask {self.name}: in_order field is pitch, dur, vel or onset, not {field!r}")
+        got = [n[field] for n in self._of(voice)]
+        if not got:
+            raise MaskError(f"mask {self.name}: no notes" + (f" in voice {voice}" if voice is not None else ""))
+        return [got[k % len(got)] for k in range(int(count))]
+
+    def sounding(self, ms: float, voice=None) -> List[float]:
         """The pitches sounding at a time (midicents), low to high."""
         t = float(ms)
-        return sorted(n["pitch"] for n in self._notes if n["onset"] <= t < n["onset"] + n["dur"])
+        return sorted(n["pitch"] for n in self._of(voice) if n["onset"] <= t < n["onset"] + n["dur"])
+
+    def line(self, field: str = "pitch", voice=None, choose: str = "high") -> Lane:
+        """A note field over time, as a curve read at the events' own times (ev.set("cents"|"pitch", ...)): the
+        value of the note sounding there ("pitch" mc, "vel", "dur" ms), choose "high" | "low" | "last" (the
+        latest struck) among several; in a rest the last one held, before the first the first. Pitches with
+        their score's times, the onsets your own."""
+        if field not in ("pitch", "dur", "vel"):
+            raise MaskError(f"mask {self.name}: line field is pitch, dur or vel, not {field!r}")
+        if choose not in ("high", "low", "last"):
+            raise MaskError(f"mask {self.name}: line choose is high, low or last, not {choose!r}")
+        notes = self._of(voice)
+        if not notes:
+            raise MaskError(f"mask {self.name}: no notes" + (f" in voice {voice}" if voice is not None else ""))
+        # the value at every onset and note end, held until the next change
+        marks = sorted({n["onset"] for n in notes} | {n["onset"] + n["dur"] for n in notes})
+        vals, last = [], notes[0][field]
+        for t in marks:
+            here = [n for n in notes if n["onset"] <= t < n["onset"] + n["dur"]]
+            if here:
+                pick = (max(here, key=lambda n: n["pitch"]) if choose == "high" else
+                        min(here, key=lambda n: n["pitch"]) if choose == "low" else max(here, key=lambda n: n["onset"]))
+                last = pick[field]
+            vals.append(last)
+        t_arr, v_arr = np.asarray(marks, dtype=np.float64), np.asarray(vals, dtype=np.float64)
+
+        def at(ms):
+            k = np.searchsorted(t_arr, np.asarray(ms, dtype=np.float64), side="right") - 1
+            return v_arr[np.clip(k, 0, len(v_arr) - 1)]
+
+        return Lane(at, self.span_ms, {"score": self.name, "field": field}, name=f"{self.name}.{field}")
+
+    def density(self, window_ms: float = 1000.0, voice=None) -> Lane:
+        """Onsets a second around each time (over window_ms): the score's pace without its exact times, for
+        canvas.events(density=...)."""
+        on = np.asarray(self.onsets(voice), dtype=np.float64)
+        w = max(1.0, float(window_ms))
+
+        def at(ms):
+            t = np.atleast_1d(np.asarray(ms, dtype=np.float64))
+            lo = np.searchsorted(on, t - w / 2, side="left")
+            hi = np.searchsorted(on, t + w / 2, side="left")
+            return (hi - lo) * 1000.0 / w
+
+        return Lane(at, self.span_ms, {"score": self.name, "field": "density"}, name=f"{self.name}.density")
 
     def describe(self) -> str:
         if not self._notes:
-            return f"{self.head()}\n  no notes"
-        p = [n["pitch"] for n in self._notes]
-        voices = len({n["voice"] for n in self._notes})
-        return (f"{self.head()}\n  {len(self._notes)} notes in {voices} voice{'s' if voices > 1 else ''}, "
-                f"pitch {min(p):g}..{max(p):g} mc, {len(self.onsets())} onsets")
+            return f"{self.head()}\n  a score with no notes"
+        out = [f"{self.head()}\n  a score (notes, not a painting): what it controls is what the prompt says"]
+        for k in range(len(self.voices)):
+            ns = self._of(k + 1)
+            label = f"voice {k + 1}" + (f" ({self.voices[k]})" if self.voices[k] else "")
+            if not ns:
+                out.append(f"  {label}: no notes")
+                continue
+            p, d, v = [n["pitch"] for n in ns], [n["dur"] for n in ns], [n["vel"] for n in ns]
+            ch = self.chords(k + 1)
+            gaps = np.diff([c["onset"] for c in ch]) if len(ch) > 1 else np.array([])
+            stuck = sum(1 for c in ch if len(c["pitches"]) > 1)
+            out.append(f"  {label}: {len(ns)} notes in {len(ch)} chords{f' ({stuck} of several notes)' if stuck else ''},"
+                       f" {_ms(ns[0]['onset'])} - {_ms(max(n['onset'] + n['dur'] for n in ns))}; pitch {min(p):g}..{max(p):g} mc;"
+                       f" dur {min(d):g}..{max(d):g} ms; vel {min(v):g}..{max(v):g}"
+                       + (f"; onsets {float(np.min(gaps)):g}..{float(np.max(gaps)):g} ms apart" if len(gaps) else "")
+                       + (f"; {sum(1 for n in ns if 'breakpoints' in n)} glissandi" if any('breakpoints' in n for n in ns) else ""))
+            shown = ch[:OUTLINE]
+            out.append("    begins [onset ms, pitches]: " + ", ".join(
+                f"[{c['onset']:g}, {'/'.join(f'{x:g}' for x in c['pitches'])}]" for c in shown)
+                + (f" ... ({len(ch) - len(shown)} more)" if len(ch) > len(shown) else ""))
+        return "\n".join(out)
 
 
 # ── Reading the format ─────────────────────────────────────────────────── #
@@ -726,16 +978,16 @@ AnyMask = Union[Lane, Field, Choice, Score]
 def kind_of(d: Dict[str, Any]) -> str:
     """The kind the keys say (or "kind", checked against them)."""
     said = d.get("kind")
-    if "score" in d:
+    if "score" in d or "voices" in d:   # {"score": <bachjson>}, or the bachjson score itself under the mask's name
         found = "score"
     elif "lanes" in d:
         found = "choice"
-    elif "axis" in d:
+    elif "y_axis" in d or "axis" in d:
         found = "field"
     elif "points" in d or "values" in d:
         found = "lane"
     else:
-        raise MaskError("a mask needs its data: points or values (a lane), axis and values (a field), "
+        raise MaskError("a mask needs its data: points or values (a lane), y_axis and values (a field), "
                         "lanes (a choice) or score")
     if said is not None and said != found:
         raise MaskError(f"kind {said!r}, but its keys make it a {found}")
@@ -795,6 +1047,29 @@ def set_masks(masks: Optional[Union[Dict[str, Any], Sequence[Dict[str, Any]]]]) 
 
 def names() -> List[str]:
     return list(_masks)
+
+
+def all_out(start_ms: float, end_ms: float) -> bool:
+    """Whether the span is a quiet the user painted: the masks all out (under GATE) over most of it, or
+    fallen there to a small part of their level just before (FALL_SHARE). The lanes decide (each turns something on and off); a field (a distribution over its axis, there all the
+    time: which vowel, which register) decides only when there is no lane, by its amount. Choices and scores
+    say nothing of it."""
+    lanes = [m for m in _masks.values() if isinstance(m, Lane)]
+    found = lanes or [m.amount() for m in _masks.values() if isinstance(m, Field)]
+    if not found:
+        return False
+    t = np.linspace(float(start_ms), float(max(end_ms, start_ms)), 9)
+    out = np.ones(len(t), dtype=bool)
+    for lane in found:
+        out &= np.asarray(lane.at(t), dtype=float) < GATE
+    if float(out.mean()) >= 0.5:
+        return True
+    # the masks fall there: the strongest lane over the span is a small part of what it was just before
+    # (sparse onsets, a thin density: the quiet is painted even where a lane stays above GATE)
+    before = np.linspace(float(start_ms) - FALL_LOOK_MS, float(start_ms), 13)
+    top_before = float(np.max([np.max(np.asarray(m.at(before), dtype=float)) for m in found]))
+    top_during = float(np.median(np.max([np.asarray(m.at(t), dtype=float) for m in found], axis=0)))
+    return top_during <= min(FALL_TOP, FALL_SHARE * top_before)
 
 
 def length_ms() -> Optional[float]:

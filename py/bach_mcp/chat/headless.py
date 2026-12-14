@@ -22,7 +22,8 @@ What it is given, all from bachmcp.toml ([claude], [chat]):
                              --resume, so a changed skill or setting would reach only new conversations
     --tools "" --allowedTools  no Claude Code tools, only this mode's Bach tools (MODE_TOOLS)
     --setting-sources ""     none of the user's Claude Code settings, hooks or memory
-    --max-turns              [chat] max_tool_rounds rounds of tools, then the answer
+    --max-turns              [chat] max_tool_rounds rounds of tools (max_tool_rounds_buffer for a buffer
+                             instance), then the answer
 
 Claude Code's lines (--output-format stream-json) become engine.py's events. With
 --include-partial-messages it also says when it sends a request (system status
@@ -36,14 +37,14 @@ import json
 import os
 import subprocess
 import tempfile
-from typing import Any, Dict, Iterator, List, Optional, Set
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set
 
 from ..claude import login_command
 from ..config import Config
 from ..prompt.docs import DOC_MODES, DocLibrary
 from ..prompt.modes import TYPE_MODE, MODE_TOOLS, instance_skill
 from ..tools.session import new_conversation, new_turn, use_conversation
-from .engine import Event
+from .engine import SPENT, Event, spent_load
 
 SERVER = "bach"  # its name in the MCP configuration given to Claude Code: mcp__bach__<tool>
 PREFIX = f"mcp__{SERVER}__"
@@ -72,10 +73,10 @@ class ClaudeConversation:
         self.skill = config.skill_source()
         self.docs = DocLibrary() if config.chat.docs else None
         self.docs_by_profile = False  # True: a profile chose these docs (chat/hub.py); else only DOC_MODES
-        self.max_tool_rounds = config.chat.max_tool_rounds
         self.instance_type = instance_type
         self.claude = config.claude  # [claude] claude_model, claude_effort, claude_code_prompt
         self.mode = TYPE_MODE[instance_type]
+        self.max_tool_rounds = config.chat.tool_rounds(self.mode)
         self.url = config.headless_mcp_url(self.mode)  # this mode's tools, no instructions
         self.history: List[Dict[str, Any]] = []
         self.seen_docs: Set[str] = set()
@@ -84,6 +85,8 @@ class ClaudeConversation:
         self._process: Optional[subprocess.Popen] = None
         self.reading = 0  # the tokens of the request being answered
         self.context = 0  # the tokens of Claude's last request and its reply (_events), for the hub
+        self.spent = False  # its rounds of tools ran out (error_max_turns): send() asks for the answer
+        self.on_spent: Optional[Callable[[], str]] = None  # the hub's: what is loaded when the rounds run out ("" none)
 
     def cancel(self) -> None:
         """Stop the answer being written (from another thread)."""
@@ -94,13 +97,13 @@ class ClaudeConversation:
     def system_prompt(self) -> str:
         return instance_skill(self.skill, self.mode, self.instance_type)
 
-    def command_line(self) -> List[str]:
+    def command_line(self, turns: Optional[int] = None) -> List[str]:
         config = {"mcpServers": {SERVER: {"type": "http", "url": self.url, "timeout": TOOL_TIMEOUT_MS}}}
         line = [self.command or "claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                 "--mcp-config", json.dumps(config), "--strict-mcp-config", "--setting-sources", "",
                 "--tools", "", "--allowedTools", *[PREFIX + tool for tool in MODE_TOOLS[self.mode]],
                 "--append-system-prompt" if self.claude.claude_code_prompt else "--system-prompt", self.system_prompt(),
-                "--system-prompt-snapshot", "off", "--max-turns", str(self.max_tool_rounds + 1)]
+                "--system-prompt-snapshot", "off", "--max-turns", str(turns or self.max_tool_rounds + 1)]
         if self.claude.claude_model:
             line += ["--model", self.claude.claude_model]
         if self.claude.claude_effort:
@@ -121,20 +124,27 @@ class ClaudeConversation:
             yield {"type": "done", "finish": "stop"}
             return
         answer: List[str] = []
+        self.spent = False
         try:
             again = yield from self._run(text, answer)
             if again:  # the saved session is gone (Claude Code cleans up old ones): a new one
                 self.session = ""
                 yield from self._run(text, answer)
+            if self.spent and self.session:   # its rounds of tools spent: it still answers, from what it did
+                self.spent = False
+                loaded = yield from spent_load(self.on_spent)
+                yield from self._run(SPENT + loaded, answer, turns=1)
+                if self.spent:
+                    yield {"type": "done", "finish": "rounds"}
         finally:
             self.cancel()
             self.history.append({"role": "assistant", "content": "".join(answer), "session": self.session})
 
-    def _run(self, text: str, answer: List[str]) -> Iterator[Event]:
+    def _run(self, text: str, answer: List[str], turns: Optional[int] = None) -> Iterator[Event]:
         """One `claude -p`. Returns True if it could not find the session it was told to resume."""
         env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}  # also when Bach itself runs inside Claude Code
         try:
-            process = subprocess.Popen(self.command_line(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            process = subprocess.Popen(self.command_line(turns), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, text=True, cwd=_workdir(), env=env)
         except OSError as exc:
             yield {"type": "error", "message": f"Claude Code did not start: {exc}"}
@@ -217,8 +227,8 @@ def _events(said: Dict[str, Any], names: Dict[str, str], answer: List[str], chat
     elif kind == "result":
         yield {"type": "round", "finish": "stop", "usage": {"completion_tokens": (said.get("usage") or {}).get("output_tokens", 0),
                                                             "context_tokens": chat.context}}
-        if said.get("subtype") == "error_max_turns":
-            yield {"type": "done", "finish": "rounds"}
+        if said.get("subtype") == "error_max_turns":   # send() asks for the answer, then says done
+            chat.spent = True
             return
         if said.get("is_error"):
             yield {"type": "error", "message": _why(str(said.get("result") or said.get("subtype")), chat.command)}

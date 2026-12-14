@@ -13,8 +13,9 @@ Messages (Masks.route):
   <name> <verb> <args...>    to that mask only       e.g. violin clear, cello gradient
   <verb> <args...>           to every mask           e.g. clear
   verbs: clear, fill <0..1>, invert, gradient [<from> <to> [<start_ms> <end_ms>]], noise <amount> [<seed>],
-         feather <cells>, about <words...>, remove, bang;
-         1d: range <low> <high>|none, log 0|1; 2d: axis <preset> | axis <name> <unit> <low> <high> [log];
+         feather <cells>, shift <ms> [wrap|cut|hold] (less than a cell too: the cells keep their shape and sit
+         offset_ms later), about <words...>, remove, bang;
+         1d: range <low> <high>|none, log 0|1; 2d: y_axis <preset> | y_axis <name> <unit> <low> <high> [log] | y_axis <name> labels <label> ... [rows <n>] | y_axis <name> stops <v|label=v> ... [at <p> ...] [unit <u>] [rows <n>];
          to one mask only: name <new name>
 
 The mouse, on the lane under it, and the keys held with it:
@@ -31,8 +32,10 @@ again (an airbrush): strength 0.10 by default, so the weight comes in layers.
 After a change (a stroke let go, a message) the box sends all its masks as one Max dictionary
 (dictionary <name>, nothing else), a dictionary inside it for each mask by its name (Masks.dict):
   1d  {"name", "kind": "lane", "span_ms", "step_ms", "values": [w, ...], "range"?, "log"?, "about"?}
-  2d  {"name", "kind": "field", "span_ms", "step_ms", "axis": {"name", "unit", "low", "high", "log"?},
+  2d  {"name", "kind": "field", "span_ms", "step_ms", "y_axis": {"name", "unit", "low", "high", "log"?, "labels"?, "stops"?: [{"at", "value", "label"?}]},
        "values": [[row low ...], ..., [row high ...]], "about"?}
+  both, after a shift that is not whole cells: "offset_ms" (the cells sit that much later, under a cell) and
+  "ends" (wrap, cut or hold: what is before the first cell)
 What a mask drives, and how strictly, the prompt says by the mask's name: not the box.
 The methods answer what changed as ["buffer_mask", <name>, <json> | "none"] lists; the box only asks
 whether there are any.
@@ -56,7 +59,7 @@ function need(name) {
 var base = need("bachmcp.gui.params.base.js");
 var clamp = base.clamp, box = base.box, color = base.color, formatNumber = base.formatNumber, centsToName = base.centsToName;
 
-var LIMITS = { minResolution: 1, maxCells: 240000, maxCols: 20000, minLength: 10, maxRadius: 400, maxMasks: 32, maxRows: 256 };
+var LIMITS = { minResolution: 1, maxCells: 240000, maxCols: 20000, minLength: 10, maxRadius: 400, maxMasks: 32, maxRows: 256, maxLabels: 24 };
 var NAME = /^[A-Za-z_][A-Za-z0-9_\-.]*$/;
 var AXES = {
   pitch: { unit: "mc", low: 3600, high: 9600, log: false, rows: 61 },        // a row a semitone
@@ -64,16 +67,19 @@ var AXES = {
   elevation: { unit: "deg", low: -90, high: 90, log: false, rows: 37 },
   frequency: { unit: "hz", low: 20, high: 20000, log: true, rows: 121 },     // a row every 1/12 decade
   distance: { unit: "m", low: 0, high: 30, log: false, rows: 61 },
-  amount: { unit: "", low: 0, high: 1, log: false, rows: 33 }
+  amount: { unit: "", low: 0, high: 1, log: false, rows: 33 },
+  vowel: { labels: ["A", "E", "I", "O", "U"] }                                // equally far apart, LABEL_ROWS between
 };
+var LABEL_ROWS = 12;
+var SHIFTS = ["wrap", "cut", "hold"];   // shift's ends   // rows between two labels
 var UNITS = ["mc", "deg", "hz", "db", "m", "ms", ""];
 // words a mask cannot be named: they are messages or attributes of the box
-var RESERVED = ["mask", "remove", "name", "clear", "fill", "invert", "gradient", "noise", "feather", "range",
-  "log", "about", "axis", "bang", "playhead", "keypress", "restore", "save", "length", "resolution", "radius",
+var RESERVED = ["mask", "remove", "name", "clear", "fill", "invert", "gradient", "noise", "feather", "shift", "range",
+  "log", "about", "y_axis", "bang", "playhead", "keypress", "restore", "save", "length", "resolution", "radius",
   "strength", "hardness", "show_grid", "grid_unit", "grid_color", "bgcolor", "lanecolor", "color", "textcolor",
   "show_name", "frame"];
-var VERBS = ["clear", "fill", "invert", "gradient", "noise", "feather", "range", "log", "about",
-  "axis", "bang", "remove", "name"];
+var VERBS = ["clear", "fill", "invert", "gradient", "noise", "feather", "shift", "range", "log", "about",
+  "y_axis", "bang", "remove", "name"];
 
 function zeros(n) {
   var a = new Array(n);
@@ -142,16 +148,90 @@ function checkName(name) {
   return s;
 }
 
+/** The words after labels / stops: the items, then any of at <p>... , unit <u>, rows <n>. */
+function splitTail(tokens, allowed) {
+  var out = { items: [], at: [], unit: null, rows: null }, mode = "items", t;
+  for (var i = 0; i < tokens.length; i++) {
+    t = String(tokens[i]);
+    if (t === "at" || t === "unit" || t === "rows") {
+      if (allowed.indexOf(t) < 0) throw new Error("y_axis: " + t + " does not go here");
+      mode = t;
+      if (t !== "at" && i + 1 >= tokens.length) throw new Error("y_axis: " + t + " needs a value");
+      continue;
+    }
+    if (mode === "items") out.items.push(t);
+    else if (mode === "at") out.at.push(number("y_axis", t, "a position"));
+    else if (mode === "unit") { out.unit = t === "none" ? "" : t; mode = "items"; }
+    else { out.rows = number("y_axis", t, "rows"); mode = "items"; }
+  }
+  return out;
+}
+
+/** Rows between two neighbouring stops: the rows argument, else LABEL_ROWS; always inside the row limit. */
+function rowsBetween(asked, count) {
+  var want = asked === null ? LABEL_ROWS : Math.round(asked);
+  if (want < 1) throw new Error("y_axis: rows is at least 1 (the rows between two stops)");
+  return Math.max(1, Math.min(want, Math.floor((LIMITS.maxRows - 1) / (count - 1))));
+}
+
+/** y_axis <name> stops <v | label=v> ... [at <p> ...] [unit <u>] [rows <n>]: values at positions up the lane
+ *  (equally spaced, or at 0..1 each), straight lines between; the values must rise. */
+function stopsAxis(a) {
+  if (!NAME.test(String(a[0]))) throw new Error("y_axis: its name, letters, digits, _ - .");
+  var parts = splitTail(a.slice(2), ["at", "unit", "rows"]), n = parts.items.length, stops = [], seen = {}, i;
+  if (n < 2) throw new Error("y_axis <name> stops <value> <value> ...: at least two stops");
+  if (n > LIMITS.maxLabels) throw new Error("y_axis: at most " + LIMITS.maxLabels + " stops");
+  var unit = parts.unit === null ? "" : parts.unit;
+  if (UNITS.indexOf(unit) < 0) throw new Error("y_axis unit: one of mc deg hz db m ms none");
+  if (parts.at.length && parts.at.length !== n) throw new Error("y_axis: at needs one position per stop (" + n + ")");
+  for (i = 0; i < n; i++) {
+    var tok = parts.items[i], eq = tok.indexOf("="), label = null, value;
+    if (eq > 0) {
+      label = tok.slice(0, eq);
+      if (!NAME.test(label)) throw new Error("y_axis: a label is letters, digits, _ - . (not " + label + ")");
+      if (seen[label]) throw new Error("y_axis: the label " + label + " twice");
+      seen[label] = true;
+      tok = tok.slice(eq + 1);
+    }
+    value = number("y_axis", tok, "a stop's value");
+    var at = parts.at.length ? parts.at[i] : i / (n - 1);
+    if (i > 0 && !(value > stops[i - 1].value)) throw new Error("y_axis: the values must rise, stop " + (i + 1) + " does not");
+    if (i > 0 && !(at > stops[i - 1].at)) throw new Error("y_axis: the positions must rise");
+    var stop = { at: at, value: value };
+    if (label !== null) stop.label = label;
+    stops.push(stop);
+  }
+  if (stops[0].at !== 0 || stops[n - 1].at !== 1) throw new Error("y_axis: the first position is 0 and the last 1");
+  var per = rowsBetween(parts.rows, n);
+  return { name: String(a[0]), unit: unit, low: stops[0].value, high: stops[n - 1].value, log: false, stops: stops,
+    per: per, rows: (n - 1) * per + 1 };
+}
+
 /** An axis from its preset's name, or from <name> <unit> <low> <high> [log] (rows kept). Refusals throw. */
 function makeAxis(a, rows) {
   var preset = AXES[String(a[0])];
+  if (a.length === 1 && preset && preset.labels) return makeAxis([String(a[0]), "labels"].concat(preset.labels));
   if (a.length === 1 && preset) {
     return { name: String(a[0]), unit: preset.unit, low: preset.low, high: preset.high, log: preset.log, rows: preset.rows };
   }
-  if (a.length < 4) throw new Error("axis <pitch|azimuth|elevation|frequency|distance|amount>, or axis <name> <unit> <low> <high> [log]");
-  if (!NAME.test(String(a[0]))) throw new Error("axis: its name, letters, digits, _ - .");
+  if (a.length >= 2 && String(a[1]) === "stops") return stopsAxis(a);
+  if (a.length >= 2 && String(a[1]) === "labels") {   // y_axis <name> labels A E I O U [rows <n>]: categories, equally far apart
+    if (!NAME.test(String(a[0]))) throw new Error("y_axis: its name, letters, digits, _ - .");
+    var parts = splitTail(a.slice(2), ["rows"]);
+    if (parts.unit || parts.at.length) throw new Error("y_axis labels: only rows <n> may follow the labels");
+    var labels = parts.items;
+    if (labels.length < 2) throw new Error("y_axis <name> labels <label> <label> ...: at least two labels");
+    if (labels.length > LIMITS.maxLabels) throw new Error("y_axis: at most " + LIMITS.maxLabels + " labels");
+    for (var i = 0; i < labels.length; i++) if (labels.indexOf(labels[i]) !== i) throw new Error("y_axis: the label " + labels[i] + " twice");
+    // a label sits on every per-th row; the rows between are what a stroke passes through
+    var per = rowsBetween(parts.rows, labels.length);
+    return { name: String(a[0]), unit: "", low: 0, high: labels.length - 1, log: false, labels: labels,
+      per: per, rows: (labels.length - 1) * per + 1 };
+  }
+  if (a.length < 4) throw new Error("y_axis <pitch|azimuth|elevation|frequency|distance|amount|vowel>, or y_axis <name> <unit> <low> <high> [log], or y_axis <name> labels <label> ...");
+  if (!NAME.test(String(a[0]))) throw new Error("y_axis: its name, letters, digits, _ - .");
   var unit = String(a[1]) === "none" ? "" : String(a[1]);
-  if (UNITS.indexOf(unit) < 0) throw new Error("axis unit: one of mc deg hz db m ms none");
+  if (UNITS.indexOf(unit) < 0) throw new Error("y_axis unit: one of mc deg hz db m ms none");
   var lo = number("axis", a[2], "low"), hi = number("axis", a[3], "high"), log = String(a[4]) === "log";
   if (lo === hi) throw new Error("axis: low and high must differ");
   if (log && (lo <= 0 || hi <= 0)) throw new Error("axis: log needs low and high above 0");
@@ -170,6 +250,9 @@ function Mask(name, cols, axis) {
   this.range = null;       // 1d: [low, high], what 0..1 becomes
   this.log = false;
   this.about = "";
+  this.offset = 0;         // ms the cells sit later than their grid (a shift less than a cell): 0 .. a cell
+  this.frac = 0;           // the same in cells (offset / resolution): where they are drawn
+  this.ends = "wrap";      // what comes in before the first cell when there is an offset (the last shift's)
   this.damage = "all";     // what changed since the box last drew its cells: "all", null or {c0, c1, r0, r1}
 }
 
@@ -219,6 +302,33 @@ Mask.prototype.keepTimes = function (cols) {
   this.damage = "all";
 };
 
+/** The cells moved d whole cells along time (+ later), what comes in by ends. */
+Mask.prototype.move = function (d, ends) {
+  var R = this.rows, C = this.cols, cells = this.cells, out = new Array(cells.length), r, c, k;
+  for (r = 0; r < R; r++) {
+    for (c = 0; c < C; c++) {
+      k = c - d;   // the new cell c is the old cell c - d
+      if (k < 0 || k >= C) {
+        if (ends === "cut") { out[r * C + c] = 0; continue; }
+        k = ends === "hold" ? (k < 0 ? 0 : C - 1) : ((k % C) + C) % C;
+      }
+      out[r * C + c] = cells[r * C + k];
+    }
+  }
+  this.cells = out;
+  this.damage = "all";
+};
+
+/** The offset (ms) kept within one cell of step ms: the whole cells of it move the cells themselves. */
+Mask.prototype.settle = function (step) {
+  var d = Math.floor(this.offset / step + 1e-9);
+  if (d) this.move(d, this.ends);
+  this.offset -= d * step;
+  if (this.offset < 1e-6 || this.offset > step - 1e-6) this.offset = 0;
+  this.frac = this.offset / step;
+  this.damage = "all";
+};
+
 Mask.prototype.json = function (step) {
   var q = function (v) { return Math.round(v * 1000) / 1000; }, out;
   if (this.axis) {
@@ -226,13 +336,19 @@ Mask.prototype.json = function (step) {
     for (var r = 0; r < this.rows; r++) values.push(this.cells.slice(r * this.cols, (r + 1) * this.cols).map(q));
     var axis = { name: this.axis.name, unit: this.axis.unit, low: this.axis.low, high: this.axis.high };
     if (this.axis.log) axis.log = true;
-    out = { name: this.name, kind: "field", span_ms: (this.cols - 1) * step, step_ms: step, axis: axis, values: values };
+    if (this.axis.labels) axis.labels = this.axis.labels.slice();
+    if (this.axis.stops) axis.stops = this.axis.stops.map(function (t) { return t.label ? { at: t.at, value: t.value, label: t.label } : { at: t.at, value: t.value }; });
+    out = { name: this.name, kind: "field", span_ms: (this.cols - 1) * step, step_ms: step, y_axis: axis, values: values };
   } else {
     out = { name: this.name, kind: "lane", span_ms: (this.cols - 1) * step, step_ms: step, values: this.cells.map(q) };
     if (this.range) {
       out.range = [this.range[0], this.range[1]];
       if (this.log) out.log = true;
     }
+  }
+  if (this.offset) {   // the cells sit offset_ms later than every step_ms from 0; before the first, ends
+    out.offset_ms = Math.round(this.offset * 1000) / 1000;
+    out.ends = this.ends;
   }
   if (this.about) out.about = this.about;
   return out;
@@ -303,8 +419,18 @@ Mask.prototype.apply = function (verb, a, step) {
       this.damage = "all";
       return true;
     }
+    case "shift": {     // shift <ms> [wrap|cut|hold]: along time, + later, - earlier; cells never averaged
+      var how = a.length > 1 ? String(a[1]) : "wrap";
+      if (SHIFTS.indexOf(how) < 0) throw new Error("shift: " + how + "? wrap (what leaves one end comes in at the other), cut (0 comes in) or hold (the end cell's weight comes in)");
+      var by = number(verb, a[0], "the amount (ms)");
+      if (!by) return false;
+      this.ends = how;
+      this.offset += by;
+      this.settle(step);
+      return true;
+    }
     case "range": {
-      if (this.axis) throw new Error(this.name + ": a 2d mask has an axis, not a range (axis ...)");
+      if (this.axis) throw new Error(this.name + ": a 2d mask has a y_axis, not a range (y_axis ...)");
       if (!a.length || String(a[0]) === "none") {
         this.range = null;
         return true;
@@ -316,14 +442,14 @@ Mask.prototype.apply = function (verb, a, step) {
       return true;
     }
     case "log": {
-      if (this.axis) throw new Error(this.name + ": a 2d mask's log is in its axis (axis <name> <unit> <low> <high> log)");
+      if (this.axis) throw new Error(this.name + ": a 2d mask's log is in its y_axis (y_axis <name> <unit> <low> <high> log)");
       var on = Boolean(number(verb, a[0], "log"));
       if (on && this.range && (this.range[0] <= 0 || this.range[1] <= 0)) throw new Error("log: the range must be above 0");
       this.log = on;
       return true;
     }
-    case "axis": {
-      if (!this.axis) throw new Error(this.name + ": a 1d mask has no axis (range, log)");
+    case "y_axis": {
+      if (!this.axis) throw new Error(this.name + ": a 1d mask has no y_axis (range, log)");
       var ax = makeAxis(a, this.rows);
       this.axis = ax;
       if (ax.rows !== this.rows) this.fit(ax.rows, C);
@@ -341,11 +467,22 @@ Mask.prototype.apply = function (verb, a, step) {
 /** A value on the axis at u (0..1, log geometrically). */
 Mask.prototype.axisValue = function (u) {
   var x = this.axis;
+  if (x.stops) {
+    var st = x.stops, k = 1;
+    while (k < st.length - 1 && u > st[k].at) k++;
+    return st[k - 1].value + (st[k].value - st[k - 1].value) * clamp((u - st[k - 1].at) / (st[k].at - st[k - 1].at), 0, 1);
+  }
   return x.log ? x.low * Math.pow(x.high / x.low, u) : x.low + (x.high - x.low) * u;
 };
 
 Mask.prototype.axisText = function (v) {
   var unit = this.axis.unit;
+  if (this.axis.stops) {
+    for (var k = 0; k < this.axis.stops.length; k++) {
+      if (this.axis.stops[k].label && this.axis.stops[k].value === v) return this.axis.stops[k].label;
+    }
+  }
+  if (this.axis.labels) return this.axis.labels[clamp(Math.round(v), 0, this.axis.labels.length - 1)];
   if (unit === "mc") return centsToName(Math.round(v / 100) * 100);
   if (unit === "hz") return v >= 1000 ? formatNumber(v / 1000, 0.1) + "k" : formatNumber(v, 1);
   if (unit === "deg") return formatNumber(v, 1) + "°";
@@ -354,8 +491,8 @@ Mask.prototype.axisText = function (v) {
 };
 
 Mask.prototype.snapshot = function () {
-  return { name: this.name, rows: this.rows, axis: this.axis, cells: runs(this.cells),
-    range: this.range, log: this.log, about: this.about };
+  return { name: this.name, rows: this.rows, y_axis: this.axis, cells: runs(this.cells),
+    range: this.range, log: this.log, about: this.about, offset: this.offset, ends: this.ends };
 };
 
 /** A saved mask as this box holds them (dims 1 or 2, cols); null when it cannot be one here. */
@@ -364,12 +501,16 @@ Mask.restore = function (s, cols, dims) {
   var axis = null;
   if (dims === 2) {
     try {
-      axis = s.axis ? makeAxis([s.axis.name, s.axis.unit || "none", s.axis.low, s.axis.high].concat(s.axis.log ? ["log"] : []), s.rows)
-        : makeAxis(["pitch"]);
+      var sa = s.y_axis || s.axis;   // "axis" is what older patches saved
+      axis = !sa ? makeAxis(["pitch"])
+        : sa.labels ? makeAxis([sa.name, "labels"].concat(sa.labels, ["rows", sa.per || LABEL_ROWS]), s.rows)
+        : sa.stops ? makeAxis([sa.name, "stops"].concat(sa.stops.map(function (t) { return (t.label ? t.label + "=" : "") + t.value; }),
+            ["at"], sa.stops.map(function (t) { return t.at; }), ["unit", sa.unit || "none", "rows", sa.per || LABEL_ROWS]), s.rows)
+        : makeAxis([sa.name, sa.unit || "none", sa.low, sa.high].concat(sa.log ? ["log"] : []), s.rows);
     } catch (e) {
       axis = makeAxis(["pitch"]);
     }
-    axis.rows = clamp(Math.round(Number(s.rows) || axis.rows), 2, LIMITS.maxRows);
+    if (!axis.labels && !axis.stops) axis.rows = clamp(Math.round(Number(s.rows) || axis.rows), 2, LIMITS.maxRows);
   }
   var m = new Mask(String(s.name), cols, axis);
   var saved = Number(s.rows) || 1;
@@ -380,6 +521,8 @@ Mask.restore = function (s, cols, dims) {
     m.log = Boolean(s.log && m.range);
   }
   m.about = s.about || "";
+  m.offset = Math.max(0, Number(s.offset) || 0);
+  m.ends = SHIFTS.indexOf(s.ends) >= 0 ? s.ends : "wrap";
   return m;
 };
 
@@ -543,6 +686,7 @@ Masks.prototype.set = function (key, a) {
         // the times kept: resampled over the same span, then cut or padded to the length
         m.fit(m.rows, Math.round(span / step) + 1);
         m.keepTimes(cols);
+        m.settle(step);   // the offset stays in ms: whole cells of the new resolution move the cells
       }
       return this.bang();
     }
@@ -598,7 +742,7 @@ Masks.prototype.laneAt = function (x, y) {
 };
 
 /** A cell's centre on the screen: column c at x, row 0 at the bottom. */
-function cellX(m, r, c) { return r.x + (m.cols > 1 ? c / (m.cols - 1) : 0.5) * r.w; }
+function cellX(m, r, c) { return r.x + (m.cols > 1 ? (c + m.frac) / (m.cols - 1) : 0.5) * r.w; }
 function cellY(m, r, row) { return m.rows > 1 ? r.y + r.h - (row + 0.5) * r.h / m.rows : r.y + r.h / 2; }
 
 // ── The mouse and the keys ──────────────────────────────────────────────── //
@@ -645,7 +789,7 @@ Masks.prototype.dab = function (x, y) {
   if (!m) return;
   var r = this.lanes()[s.lane], R = this.radius, C = m.cols, rows = m.rows, cells = m.cells;
   var cw = r.w / Math.max(1, C - 1), rh = r.h / rows;
-  var c0 = Math.max(0, Math.floor((x - R - r.x) / cw)), c1 = Math.min(C - 1, Math.ceil((x + R - r.x) / cw));
+  var c0 = Math.max(0, Math.floor((x - R - r.x) / cw - m.frac)), c1 = Math.min(C - 1, Math.ceil((x + R - r.x) / cw - m.frac));
   var r0 = 0, r1 = rows - 1;
   if (rows > 1) {
     r0 = clamp(Math.floor((r.y + r.h - (y + R)) / rh), 0, rows - 1);
@@ -707,12 +851,16 @@ Masks.prototype.cellColor = function (v) {
 Masks.prototype.paintCells = function (g, m, r) {
   var C = m.cols, cw = r.w / Math.max(1, C - 1), rh = r.h / m.rows;
   for (var row = 0; row < m.rows; row++) {
-    var y0 = m.rows > 1 ? r.y + r.h - (row + 1) * rh : r.y, h = m.rows > 1 ? rh + 0.5 : r.h, start = 0, level = -1;
+    var y0 = m.rows > 1 ? r.y + r.h - (row + 1) * rh : r.y, h = m.rows > 1 ? rh + 0.5 : r.h, start = 0, level = -1, f = m.frac;
+    if (f > 0.5 && m.ends !== "cut") {   // before the first cell: the last (wrap) or the first (hold)
+      var lead = clamp(m.cells[row * C + (m.ends === "hold" ? 0 : C - 1)], 0, 1);
+      if (lead > 0) box(g, r.x, y0, Math.min(r.w, (f - 0.5) * cw) + 0.5, h, this.cellColor(lead));
+    }
     for (var c = 0; c <= C; c++) {
       var lv = c < C ? Math.round(clamp(m.cells[row * C + c], 0, 1) * 64) : -2;
       if (lv === level) continue;
       if (c > 0 && level > 0) {
-        var x0 = Math.max(r.x, r.x + (start - 0.5) * cw), x1 = Math.min(r.x + r.w, r.x + (c - 0.5) * cw);
+        var x0 = Math.max(r.x, r.x + (start + f - 0.5) * cw), x1 = Math.min(r.x + r.w, r.x + (c + f - 0.5) * cw);
         box(g, x0, y0, x1 - x0 + 0.5, h, this.cellColor(level / 64));
       }
       start = c;
@@ -779,12 +927,14 @@ Masks.prototype.paint = function (g, drawCells) {
     var nameAt = r.x + 5;
     if (m.axis && r.h >= 30) {
       // the axis on the left edge: its values at even steps, as many as there is room for
-      var marks = clamp(Math.floor(r.h / 26), 1, 8);
+      var marks = clamp(Math.floor(r.h / 26), 1, 8), stops = m.axis.stops;
+      if (m.axis.labels) marks = m.axis.labels.length - 1;   // a label, each at its own row
+      if (stops) marks = stops.length - 1;                    // a stop, each at its own place
       for (var q = 0; q <= marks; q++) {
-        var u = q / marks, yy = r.y + r.h - u * r.h;
+        var u = stops ? stops[q].at : q / marks, yy = r.y + r.h - u * r.h;
         var ty = q === 0 ? r.y + r.h - 3 : q === marks ? r.y + 9 : yy + 3;
-        if (q === marks && L.show_name) continue;   // the top: the name's place
-        ink(m, r, m.axisText(m.axisValue(u)), r.x + 3, ty, 9, 0.7);
+        if (q === marks && L.show_name && !m.axis.labels && !stops) continue;   // the top: the name's place
+        ink(m, r, m.axisText(stops ? stops[q].value : m.axisValue(u)), r.x + 3, ty, 9, 0.7);
       }
       nameAt = r.x + 3;
     }
@@ -825,6 +975,7 @@ Masks.prototype.restore = function (s) {
   var cols = this.cols(), list = s.masks || (s.name ? [s] : []), masks = [];   // s.name: a box of one mask, saved before
   for (var i = 0; i < list.length && masks.length < LIMITS.maxMasks; i++) {
     var m = Mask.restore(list[i], cols, this.dims);
+    if (m) m.settle(this.resolution);
     if (m && !masks.some(function (x) { return x.name === m.name; })) masks.push(m);
   }
   this.masks = masks;

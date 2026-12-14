@@ -91,6 +91,10 @@
 			<digest>feather &lt;cells&gt;</digest>
 			<description>feather &lt;cells&gt;: softened all along.</description>
 		</method>
+		<method name="shift">
+			<digest>shift &lt;ms&gt; [wrap|cut|hold]</digest>
+			<description>shift &lt;ms&gt; [wrap|cut|hold]: the whole mask moved along time, + to the right (later), - to the left (earlier). The cells are never averaged, so the shape stays as sharp as it was. Any amount, smaller than the resolution too: whole cells move the cells, the rest moves them that much later (at resolution 300, shift 100 puts every cell 100 ms later), sent as offset_ms in the dictionary. What leaves one end: wrap (default) brings it in at the other end, cut brings 0 in, hold repeats the end cell.</description>
+		</method>
 		<method name="playhead">
 			<digest>playhead &lt;ms&gt;</digest>
 			<description>playhead &lt;ms&gt;: a line there (-1 hides it).</description>

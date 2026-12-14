@@ -40,7 +40,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-CORE_VERSION = "0.10.0"                         # the core this mirrors (store.cpp: core_version)
+CORE_VERSION = "0.10.1"                         # the core this mirrors (store.cpp: core_version)
 VERSION = f"python-mirror {CORE_VERSION}"       # what meta "core" and files.core say
 SCHEMA = 2
 TINY32 = float(np.finfo(np.float32).tiny)       # numpy's tiny for float32 (internal.h: TINY32)
@@ -75,7 +75,7 @@ _LEVEL_ORDER = ("file", "section", "event", "phase", "grid", "attack", "layer") 
 PARTS = (("base", 8, "", ()),
          ("tags", 1, "tagger", ("tagger", "tag_count", "tag_threshold", "windows", "rate")),
          ("clap", 2, "clap", ("clap", "clap_levels", "clap_min_ms", "windows", "rate")),
-         ("pitch", 4, "pitch", ("pitch", "pitch_step_ms", "pitch_threshold", "rate", "silence_db", "curve_points",
+         ("pitch", 5, "pitch", ("pitch", "pitch_step_ms", "pitch_threshold", "rate", "silence_db", "curve_points",
                                 "light_levels")))
 PART_COLUMNS = {"tags": ("tag", "tag_score", "tags", "tag_scores"), "clap": ("clap",),
                 "pitch": ("periodicity_mean", "pitched", "pitch", "periodicity_std", "periodicity_p10",

@@ -80,6 +80,35 @@ def _violin():
     return M.parse({"name": "violin", "step_ms": 50, "values": vals})
 
 
+class Shifted(unittest.TestCase):
+    """A box's shift under a cell: offset_ms and ends, the values not averaged."""
+
+    def test_lane_values_sit_offset_later(self):
+        v = [0.0] * 11
+        v[3] = 1.0
+        lane = M.parse({"kind": "lane", "span_ms": 3000, "step_ms": 300, "values": v, "offset_ms": 100}, "d")
+        self.assertEqual(lane.at([1000, 1300]).tolist(), [1.0, 0.0])
+
+    def test_ends_before_the_first(self):
+        v = [0.0] * 10 + [1.0]
+        d = {"kind": "lane", "span_ms": 3000, "step_ms": 300, "values": v, "offset_ms": 100}
+        self.assertAlmostEqual(float(M.parse({**d, "ends": "wrap"}, "w").at([0])[0]), 1 / 3)
+        self.assertEqual(float(M.parse({**d, "ends": "cut"}, "c").at([0])[0]), 0.0)
+
+    def test_field_columns_sit_offset_later(self):
+        g = np.zeros((3, 11))
+        g[1, 3] = 1.0
+        f = M.parse({"kind": "field", "span_ms": 3000, "step_ms": 300, "values": g.tolist(), "offset_ms": 100,
+                     "y_axis": {"name": "v", "unit": "", "low": 0, "high": 2}}, "f")
+        self.assertEqual(f.at([1000], [1]).tolist(), [1.0])
+        self.assertIn("11 columns every 300 ms from 100 ms", f.describe())
+
+    def test_refused(self):
+        d = {"kind": "lane", "span_ms": 3000, "step_ms": 300, "values": [0.0] * 11}
+        self.assertIn("offset_ms", M.check({**d, "offset_ms": 300}, "x"))
+        self.assertIn("ends", M.check({**d, "offset_ms": 10, "ends": "loop"}, "x"))
+
+
 class Shape(unittest.TestCase):
     """What the drawing says beyond its values: level (at), slope, sharp steps, held stretches."""
 
@@ -101,6 +130,20 @@ class Shape(unittest.TestCase):
         self.assertEqual([k for k, _, _ in kinds], ["out", "enter", "hold", "fall", "hold", "cut", "out"])
         for (_, _, end), (_, start, _) in zip(kinds, kinds[1:]):
             self.assertLessEqual(start - end, 20, "the parts meet")
+
+    def test_steps_close_together_stay_in_order(self):
+        """An on/off lane painted every 300 ms: steps one cell apart join into one edge run; each still
+        comes once, in time order, going the way it says."""
+        cells = [0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0]
+        m = M.parse({"name": "n", "kind": "lane", "span_ms": 300 * (len(cells) - 1), "step_ms": 300,
+                     "values": cells})
+        steps = m.edges()
+        self.assertTrue(steps)
+        self.assertTrue(all((e["to"] > e["from"]) == e["rise"] for e in steps), steps)
+        parts = m.shape()
+        starts = [p["from_ms"] for p in parts]
+        self.assertEqual(starts, sorted(starts), "the parts in time order")
+        self.assertEqual(len([p for p in parts if p["kind"] in ("enter", "cut")]), len(steps), "each step once")
 
     def test_plateaus_and_active(self):
         m = _violin()
@@ -197,6 +240,12 @@ class Prompt(unittest.TestCase):
         name = f"tmh{os.getpid() % 100000}"
         plain = hub._with_sound(name, Target(name, "buffer", "/tmp"), "strings", skill)
         self.assertNotIn("mask", plain.lower())
+        warned = []
+        hub._warn = warned.append
+        missing = hub._with_sound(name, Target(name, "buffer", "/tmp"), "the violin mask guides the violin", skill)
+        self.assertIn("[No masks]", missing, "a prompt that speaks of masks it does not have: the model told")
+        self.assertNotIn("**Masks**", missing)
+        self.assertTrue(warned and "none were sent" in warned[0], "and the user warned")
         shm = ShmDict.create(name, {"violin": self.violin()})
         self.addCleanup(shm.unlink)
         said = hub._with_sound(name, Target(name, "buffer", "/tmp"), "the violin mask guides the violin", skill)
@@ -309,7 +358,7 @@ class Sheet(unittest.TestCase):
 class Fields(unittest.TestCase):
     def field(self, **more):
         # 3 rows (azimuth -90, 0, 90), 3 columns (0, 1000, 2000 ms): the stroke goes left to right
-        return M.parse({"name": "az", "axis": {"name": "azimuth", "unit": "deg", "low": -90, "high": 90},
+        return M.parse({"name": "az", "y_axis": {"name": "azimuth", "unit": "deg", "low": -90, "high": 90},
                         "step_ms": 1000, "values": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], **more})
 
     def test_at_peak_mean_amount(self):
@@ -327,14 +376,14 @@ class Fields(unittest.TestCase):
         self.assertTrue(np.all(got >= 45), "all drawn within the strong row's step")
 
     def test_empty_columns(self):
-        f = M.parse({"name": "p", "axis": {"name": "pitch", "unit": "mc", "low": 4800, "high": 8400},
+        f = M.parse({"name": "p", "y_axis": {"name": "pitch", "unit": "mc", "low": 4800, "high": 8400},
                      "step_ms": 100, "values": [[0, 0, 1], [0, 0, 0]]})
         self.assertEqual(f.draw([0], rng=1), [None])
         np.testing.assert_allclose(f.amount().at([0, 100, 150, 200]), [0, 0, 0.5, 1])
         np.testing.assert_allclose(f.peak().at([0, 200]), [4800, 4800])   # held from the first full column
 
     def test_log_axis(self):
-        f = M.parse({"name": "hz", "axis": {"name": "frequency", "unit": "hz", "low": 100, "high": 10000, "log": True},
+        f = M.parse({"name": "hz", "y_axis": {"name": "frequency", "unit": "hz", "low": 100, "high": 10000, "log": True},
                      "step_ms": 100, "values": [[0], [1], [0]]})
         self.assertAlmostEqual(float(f.peak().at([0])[0]), 1000.0)
 
@@ -372,6 +421,97 @@ class Scores(unittest.TestCase):
         self.assertEqual(m.notes()[-1], {"onset": 1000, "dur": 1000, "pitch": 6700, "vel": 80, "voice": 1})
 
 
+def _bachjson():
+    """A bachjson score as [bachmcp.translate] gives it: header with voice names, a muted note, a glissando."""
+    return {"header": {"voicenames": [["violin"], ["cello"]], "clefs": ["G", "F"]}, "voices": [
+        {"chords": [{"onset": 0, "notes": [{"pitch": 7200, "dur": 500, "vel": 100}, {"pitch": 7600, "dur": 500}]},
+                    {"onset": 500, "notes": [{"pitch": 7400, "dur": 250, "vel": 64, "flag": 2}]},   # muted
+                    {"onset": 1000, "notes": [{"pitch": 7100, "dur": 1000, "vel": 127,
+                                               "breakpoints": [[0, 0, 0], [1, 200, 0]]}]}]},
+        {"chords": [{"onset": 250, "notes": [{"pitch": 4800, "dur": 1500, "vel": 80}]}]}]}
+
+
+class ScoreMasks(unittest.TestCase):
+    """A bachjson score under its dictionary key is a mask; what it controls the prompt says, so each aspect
+    has its own call."""
+
+    def tearDown(self):
+        M.set_masks(None)
+
+    def test_the_score_itself_under_its_name(self):
+        M.set_masks({"guide": _bachjson()})
+        m = ac.mask("guide")
+        self.assertEqual(m.kind, "score")
+        self.assertEqual(m.voices, ["violin", "cello"])
+        self.assertEqual(m.span_ms, 2000)
+        self.assertEqual(M.length_ms(), 2000, "the score gives the run its length")
+        self.assertEqual(m.pitches(), [7200, 7600, 4800, 7100], "muted left out, in the score's order")
+        self.assertEqual(m.onsets("violin"), [0, 1000])
+        self.assertEqual(m.pitches(2), [4800])
+        self.assertIn("breakpoints", m.notes("violin")[-1])
+        self.assertEqual(m.chords("violin")[0]["pitches"], [7200, 7600])
+        with self.assertRaises(M.MaskError):
+            m.onsets("viola")
+        self.assertEqual(M.kind_of({"voices": []}), "score")
+
+    def test_solo_alone(self):
+        d = _bachjson()
+        d["voices"][1]["chords"][0]["notes"][0]["flag"] = 4
+        self.assertEqual(M.parse(d, "g").pitches(), [4800])
+
+    def test_each_aspect_alone(self):
+        m = M.parse(_bachjson(), "guide")
+        self.assertEqual(m.in_order(6, "pitch", voice=1), [7200, 7600, 7100, 7200, 7600, 7100])
+        self.assertEqual(m.in_order(2, "dur", voice=2), [1500, 1500])
+        line = m.line("pitch", voice="violin")
+        np.testing.assert_allclose(line.at([0, 400, 700, 1500, 5000]), [7600, 7600, 7600, 7100, 7100])
+        np.testing.assert_allclose(m.line("pitch", voice=1, choose="low").at([100]), [7200])
+        np.testing.assert_allclose(m.density(1000).at([0]), [2.0])   # onsets 0 and 250 within +-500 ms
+
+    def test_events_from_the_notes_or_the_onsets(self):
+        M.set_masks({"guide": _bachjson()})
+        canvas = C.Canvas(SR, length_ms=2000)
+        whole = canvas.events(times=ac.mask("guide"))
+        self.assertEqual([e["at_ms"] for e in whole], [0, 0, 250, 1000])
+        self.assertEqual(whole[2]["pitch"], 4800)
+        self.assertEqual(whole[2]["length_ms"], 1500)
+        self.assertEqual(whole[3]["gain_db"], 0.0)
+        self.assertEqual(whole[2]["voice"], 2)
+        only_times = canvas.events(times=ac.mask("guide").onsets())
+        self.assertNotIn("pitch", only_times[0])
+        own = canvas.events(times=[100, 1200]).set("pitch", ac.mask("guide").line(voice=1))
+        self.assertEqual([e["pitch"] for e in own], [7600, 7100])
+
+    def test_an_event_pitch_tunes_its_sound(self):
+        import audio_events
+        t = np.arange(int(SR * 0.6)) / SR
+        tone = sum(np.sin(2 * np.pi * 440 * k * t) / k for k in range(1, 4)) * 0.3
+        tone = np.stack([tone, tone], axis=1).astype(np.float32)
+        self.assertAlmostEqual(audio_events.measure(tone, SR)["pitch"], 6900, delta=30)
+        noise = np.random.default_rng(1).normal(0, 0.2, (SR // 2, 2)).astype(np.float32)
+        canvas = C.Canvas(SR, length_ms=2000)
+        ev = canvas.events(times=[0, 500]).set("pitch", [7200, 6600])
+        played = canvas.play(ev, C.voice([C.Sound(tone, SR)], vary=0.0, pitch_spread=0.0))
+        self.assertAlmostEqual(played[0]["cents"], 300, delta=30)
+        self.assertAlmostEqual(played[1]["cents"], -300, delta=30)
+        C.start_run()
+        canvas.play(canvas.events(times=[0]).set("pitch", 7200), C.voice([C.Sound(noise, SR)], vary=0.0))
+        self.assertTrue(any("asked for a pitch" in n for n in C.measure_notes()), C.measure_notes())
+
+    def test_described_for_the_prompt(self):
+        from bach_mcp.audio_processing import worker
+        try:
+            text = worker.masks({"scope": {"masks": {"guide": {**_bachjson(), "name": "guide"}}}})["text"]
+        finally:
+            worker.RUN_LENGTH[0] = None
+        self.assertIn("a score is notes, and the prompt says what of it to take", text)
+        self.assertNotIn("values 0..1", text, "no painted masks: nothing about painting")
+        self.assertIn("voice 1 (violin): 3 notes in 2 chords (1 of several notes)", text)
+        self.assertIn("pitch 4800..4800 mc", text)
+        self.assertIn("[0, 7200/7600]", text)
+        self.assertIn("1 glissandi", text)
+
+
 class Refusals(unittest.TestCase):
     def test_what_is_wrong_is_said(self):
         cases = [
@@ -380,9 +520,9 @@ class Refusals(unittest.TestCase):
             ({"name": "x", "points": [[0, "a"]]}, "not a number"),
             ({"name": "x", "kind": "field", "points": [[0, 1]]}, "its keys make it a lane"),
             ({"name": "x", "points": [[0, 1]], "range": [0, 10], "log": True}, "log needs"),
-            ({"name": "x", "axis": {"name": "a", "unit": "mc", "low": 0, "high": 1}, "step_ms": 10,
+            ({"name": "x", "y_axis": {"name": "a", "unit": "mc", "low": 0, "high": 1}, "step_ms": 10,
               "values": [[1, 2], [3]]}, "rows of numbers"),
-            ({"name": "x", "axis": {"name": "a", "unit": "parsecs", "low": 0, "high": 1}, "step_ms": 10,
+            ({"name": "x", "y_axis": {"name": "a", "unit": "parsecs", "low": 0, "high": 1}, "step_ms": 10,
               "values": [[1]]}, "unit"),
             ({"name": "x", "score": {"voices": [{"chords": [{"onset": 0, "notes": [{"pitch": 6000}]}]}]}}, "dur"),
             ({"points": [[0, 1]]}, "needs a name"),
@@ -410,7 +550,7 @@ class Describe(unittest.TestCase):
         values = [[float(i % 7) for i in range(400)] for _ in range(32)]
         text = M.describe({
             "density": {"points": [[0, 0], [30000, 1]], "range": [2, 40], "about": "a swell"},
-            "space": {"axis": {"name": "azimuth", "unit": "deg", "low": -180, "high": 180}, "step_ms": 50,
+            "space": {"y_axis": {"name": "azimuth", "unit": "deg", "low": -180, "high": 180}, "step_ms": 50,
                       "values": values}})
         self.assertIn('"a swell"', text)
         self.assertNotIn("drives", text)
@@ -538,6 +678,17 @@ class Runner(unittest.TestCase):
         self.shm.write({"violin": lane})
         self.assertEqual(sorted(self.scope()["masks"]), ["violin"], "as the memory is now")
 
+    def test_a_score_sent_with_the_painted_ones(self):
+        self.shm.write({"violin": {"kind": "lane", "span_ms": 1000, "step_ms": 500, "values": [0, 0.5, 1]},
+                        "guide": _bachjson()})
+        masks = self.scope()["masks"]
+        M.set_masks(masks)
+        try:
+            self.assertEqual(ac.mask("guide").kind, "score")
+            self.assertEqual(M.length_ms(), 2000, "the longest: the score")
+        finally:
+            M.set_masks(None)
+
     def test_no_shmdict_no_masks(self):
         self.assertNotIn("masks", self.scope("nomasks_here"))
         self.assertNotIn("masks", self.scope("a_name_far_too_long_for_a_shmdict"))
@@ -587,6 +738,37 @@ class RunLength(unittest.TestCase):
         self.assertEqual(w.run_length({"masks": {"a": {}}}), 30000.0)
         self.assertEqual(w.run_length({"masks": {"a": {}}, "length_ms": 12000}), 12000.0, "the setting wins")
         self.assertEqual(w.run_length({"length_ms": 5000}), 5000.0)
+
+    def test_a_new_mask_resets_the_length(self):
+        """Each run's length is its own masks': a shorter mask sent after a longer one shortens the run,
+        in the worker and in the recipe's .json (the sent masks replace the stored ones)."""
+        w = self.worker
+
+        def score(last_onset):
+            return {"voices": [{"chords": [{"onset": 0, "notes": [{"pitch": 6000, "dur": 1000}]},
+                                           {"onset": last_onset, "notes": [{"pitch": 6400, "dur": 1000}]}]}]}
+
+        w.set_scope({"scope": {"masks": {"score": score(21000)}}})
+        self.assertEqual(w.RUN_LENGTH[0], 22000.0)
+        w.set_scope({"scope": {"masks": {"score": score(4000)}}})
+        self.assertEqual(w.RUN_LENGTH[0], 5000.0, "the new mask's length, not the old one's")
+        self.assertEqual(M.names(), ["score"])
+        w.set_scope({"scope": {"masks": {"other": score(2000)}}})
+        self.assertEqual((w.RUN_LENGTH[0], M.names()), (3000.0, ["other"]), "a renamed mask: the old one gone")
+        w.set_scope({"scope": {}})
+        self.assertIsNone(w.RUN_LENGTH[0], "no masks: the recipe's length")
+
+        from unittest import mock
+        from bach_mcp.audio_processing import runner
+        with tempfile.TemporaryDirectory() as play:
+            os.makedirs(os.path.join(play, "recipes"))
+            path = os.path.join(play, "recipes", "drone.json")
+            with open(path, "w") as f:
+                json.dump({"description": "d", "masks": {"score": score(21000)}}, f)
+            with mock.patch.object(runner, "instance_masks", return_value={"score": score(4000)}):
+                self.assertEqual(runner.recipe_masks("drone", play), {"score": score(4000)})
+            with open(path) as f:
+                self.assertEqual(json.load(f)["masks"], {"score": score(4000)}, "the sent mask is the recipe's now")
 
     def test_a_wrong_mask_stops_the_run(self):
         w = self.worker

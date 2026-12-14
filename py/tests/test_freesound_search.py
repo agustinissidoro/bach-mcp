@@ -113,9 +113,10 @@ class StoreTests(unittest.TestCase):
         db = os.path.join(self.root, "databases", "freesound.db")
         files = sqlite3.connect(db).execute("SELECT path FROM files").fetchall()
         self.assertEqual([os.path.basename(p) for (p,) in files], ["1.mp3"])
-        gone = fsmod.trim(self.store, limit_mb=0)                            # the cache emptied: out of the db too
-        self.assertEqual(len(gone), 1)
-        self.assertEqual(sqlite3.connect(db).execute("SELECT count(*) FROM files").fetchone()[0], 0)
+        gone = fsmod.trim(self.store, limit_mb=0)                            # analysed: never trimmed, stays in the db
+        self.assertEqual(gone, [])
+        self.assertTrue(os.path.isfile(done[0]["path"]))
+        self.assertEqual(sqlite3.connect(db).execute("SELECT count(*) FROM files").fetchone()[0], 1)
 
 
 if __name__ == "__main__":

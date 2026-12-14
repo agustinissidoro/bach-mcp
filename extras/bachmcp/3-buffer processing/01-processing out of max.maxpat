@@ -9,7 +9,7 @@
             "modernui": 1
         },
         "classnamespace": "box",
-        "rect": [ 531.0, 120.0, 1000.0, 759.0 ],
+        "rect": [ 313.0, 141.0, 1000.0, 759.0 ],
         "boxes": [
             {
                 "box": {
@@ -541,8 +541,8 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 63.0, 966.0, 204.4, 22.0 ],
-                    "text": "replace notes 6000 6400 6700"
+                    "patching_rect": [ 63.0, 966.0, 204.0, 22.0 ],
+                    "text": "replace notes 6000 6400 6700, bang"
                 }
             },
             {
@@ -773,27 +773,6 @@
                     "patching_rect": [ 17.0, 1226.0, 687.0, 20.0 ],
                     "text": "In Python:  d = ShmDict(\"tutodict\");  d.read();  d[\"key\"] = value;  d.write(data);  d.wait().  (py/bach_mcp/utilities/shmdict.py)"
                 }
-            },
-            {
-                "box": {
-                    "id": "obj-115",
-                    "maxclass": "button",
-                    "numinlets": 1,
-                    "numoutlets": 1,
-                    "outlettype": [ "bang" ],
-                    "parameter_enable": 0,
-                    "patching_rect": [ 250.0, 1001.0, 24.0, 24.0 ]
-                }
-            },
-            {
-                "box": {
-                    "id": "obj-116",
-                    "maxclass": "comment",
-                    "numinlets": 1,
-                    "numoutlets": 0,
-                    "patching_rect": [ 278.0, 1003.0, 150.0, 20.0 ],
-                    "text": "bang: dict into memory"
-                }
             }
         ],
         "lines": [
@@ -855,12 +834,6 @@
                 "patchline": {
                     "destination": [ "obj-20", 0 ],
                     "source": [ "obj-11", 0 ]
-                }
-            },
-            {
-                "patchline": {
-                    "destination": [ "obj-104", 0 ],
-                    "source": [ "obj-115", 0 ]
                 }
             },
             {

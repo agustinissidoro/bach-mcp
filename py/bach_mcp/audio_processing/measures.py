@@ -133,6 +133,7 @@ def sheet_rows(paths: Sequence[Tuple[str, str]]) -> List[str]:
 
 def default_database(playground: str = "") -> str:
     """The database of bachmcp.toml as the worker finds it (audio_corpus.database_path), "" when none is found."""
+    from .outside import made   # an instance's database of outside sounds is never the default
     named = os.environ.get("BACHMCP_DATABASE", "")
     if not named:
         try:
@@ -145,8 +146,8 @@ def default_database(playground: str = "") -> str:
         return named if os.path.isabs(named) else os.path.join(repo, named)
     for folder in ([os.path.join(playground, "databases")] if playground else []) + [
             os.path.join(repo, "playground", "databases"), os.path.join(repo, "databases")]:
-        found = sorted(f for f in os.listdir(folder) if f.endswith(".db") and f != "freesound.db") \
-            if os.path.isdir(folder) else []
+        found = sorted(f for f in os.listdir(folder) if f.endswith(".db") and f != "freesound.db"
+                       and not made(os.path.join(folder, f))) if os.path.isdir(folder) else []
         if len(found) == 1:
             return os.path.join(folder, found[0])
     return ""

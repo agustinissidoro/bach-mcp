@@ -33,8 +33,9 @@ never a loop drawing times, gains and pans.
    granulated, a distorted sound striking a resonator, two treated sounds
    morphed); drive and dynamics usually come before space. Fixed: the mix
    ends with `ae.finish` once, by itself (see Mix), nothing after it; one of
-   a kind per sound (one room, one lowpass); space is small, wet up to 0.35
-   (a sound that is only room is a quieter layer of its own).
+   a kind per sound (one room, one lowpass); space is small, wet up to 0.35,
+   unless the request asks for a huge, distant or drowned space (a sound
+   that is only room is a quieter layer of its own).
 5. **One send of the file.** No questions: decide and say what you decided.
    `ERROR`: fix exactly what it names and send **only the functions you
    change**, each whole under its own name (and a new import or constant):
@@ -109,11 +110,54 @@ clear pitch, a steady one, a register, brightness, few onsets, a long
 sustain) is measured, and the role says it: `"where"` bounds (`{"pitched":
 [0.7, null]}`: the others are never found) and `"rank"` what comes first
 (`{"pitched": 1, "pitch_std": -0.5, "match": 0.5}`: > 0 more, < 0 less,
-`{"near": 7200}` close to a value, `"match"` the words, 0.5 when not named).
+`{"pitch": {"near": 7200}}` close to a value, `"match"` the words, 0.5 when
+not named).
 Decide them from the request for every role whose sounds must have a
 quality, on the scales of the **Measures** line of the settings (a bound
 every unit passes is none). The words keep what is close to them; the
-measures only order those.
+measures only order those. Where the pitch matters, `"pitch_range": [low,
+high]` (mc) hears it only where the material plays (an instrument's range,
+birds ~[8400, 12000]): a hum, a drone or a wrong octave outside it no longer
+sets the pitch the where, the rank and the tuning read.
+
+**What it becomes: the treatment.** Where the piece transforms a sound
+into another (cutlery into a shimmering bell, a voice into metal), the
+best material is the one the treatment makes most of, not the one that
+already sounds like the result: the role's `text` says what it is,
+`"becomes"` what it is made into (another sound, never the same in other
+words), and the code gives the treatment: `material(p, "<role>",
+becomes=lambda s: <the chain that transforms it>)`. Its candidates are run
+through it and those whose result comes closest are kept; place
+`unit.become(sr)`, the unit already treated. Words alone try nothing, and
+neither does code alone (nothing to measure what it makes against): a role
+heard as found has no `becomes`.
+
+**Which kind: the classes.** Where the piece needs a kind the words cannot
+tell apart (an "ah" from an "oh", a snare from a tom, one wood from
+another), the role measures it: `"classes": {"by": "timbre"` (colour and
+how it moves; `"colour"` alone), `"of":
+{"snare": "a snare drum hit", "tom": {"name": "tom"}}}` (examples by words,
+by a word in the file names, or unit keys from a look), or `{"by":
+"formants"}` (the vowels a e i o u, built in; `"of": ["a", "i"]` some):
+English vowels, one each, a as in father, e day, i see, o go, u food;
+other vowels (cup, cat, bed, sit) are none of them (`class` None).
+Each candidate then has `class` (the nearest), `class_<name>` (0..1, how
+like it) and `class_clarity` (0..1, how far ahead of the next), as any
+measure: `"where": {"class": "snare"}`, `"rank": {"class_clarity": 1}`;
+formants also give `formant_f1`, `formant_f2` (Hz). The look shows each
+class's examples and its **check** (each example classified by the
+others: `snare 9/10, tom 5/8 (3 as snare)`): a weak class gets other
+examples (unit keys from the look) or merges with the one it falls into.
+Kinds nobody has a word for are found: `"of": {"auto": 4}` groups what the
+role finds into kind1..kind4 (the look lists their members: name them by
+giving those keys as examples, or keep the one the piece needs, `"where":
+{"class": "kind2"}`). A role whose sounds are split by class (a pool per vowel, per drum) gives
+`"each": <n>`: every class gets at least n, searched for (the look says
+how many each has); otherwise a rare class is a few sounds played over and
+over. Classes that check well are kept for any later
+recipe: `"save": "<a name>"`; the settings list the saved ones, used by
+`"use": "<name>"`. `audio_compose.classify(sounds, <the same spec>)`
+measures slices the code cut (the vowel of each).
 
 **Look**: `send_buffer_process` with `materials` alone (code empty): each
 role's first candidates come back numbered, with their key, closeness to the
@@ -130,6 +174,40 @@ search choose. A role whose candidates miss what the piece needs (no steady
 pitch, all noisy, the wrong register): **one** refined search, with other
 words, a bound or a rank, never a third. Say in your answer what you chose
 and why.
+
+**Repetition.** How sounds come back shapes the piece as much as the
+material. Two gradients, your decision for each role from what the request
+means, not from its words alone ("50 files" may be a count or a way of
+saying "many"; a granular cloud of one recording is always-new grains of
+one file; a piece can repeat its motif and never its texture). Write them
+and the code holds them: `"sources": {"repeat": 0..1, "consecutive": 0..1,
+"count": <n> or [<at least>, <at most>] (null: no bound), "wider": [<other
+words>]}`. Different sounds are always different files: two slices of one
+file are one sound.
+- `repeat`: how many different sounds the events use. 0 every event a
+  sound not heard before (the pool grows with the events), 1 as few as fit
+  (one sound, or two that alternate); between, events^(1-repeat) (400
+  events at 0.5: 20 sounds, each ~20 times).
+- `consecutive`: the chance the next event keeps the sound before it. 0
+  never twice in a row, 1 each sound plays its whole share in one run (a
+  loop, a stutter); between, runs of 1/(1-consecutive) on average. repeat 1
+  and consecutive 0: a few sounds alternating; both 1: one sound looping.
+A role with no "sources" is chosen as before; give it where repetition
+matters to the piece, asked or not. With a count, `material()` gives at
+least / at most that many (asked for more than the most, its own sounds
+come back in turn); too few found, the search widens by itself (wider, the
+gate lowered, per_author relaxed, the `wider` words) before anything
+repeats, and Freesound may pass freesound_candidates for it. When the user
+set material_repeat or repeat_consecutive (your settings say so), that value
+holds every role whatever you write: compose for it. Every recipe
+with material gets two panel dials, `repetition` and `consecutivity` (0.5
+as you wrote, toward 0 or 1 moves every role): the user changes them later
+without new code, so never read them yourself. The answer's `sources:` line
+says what was asked, placed and widened, and SHORT where it fell short: say
+it to the user. Every pool goes to the events whole (a voice of all the
+role's sounds); the number of different sounds heard is at most the
+number of events: say it when the length and density cannot hold what is
+asked (30 s at 3 onsets a second is 90 sounds, not thousands).
 
 **Measures in the code**, where a step depends on what each unit has:
 `audio_compose.order_by(units, "pitch")` (`"-pitch"` highest first, or a
@@ -308,7 +386,9 @@ layer.play(ev, v, steady=1, pan=0.8, room=0.3)             # space: where, one r
   any again), `"random"`, `"order"`, `"position"` (events' `position` 0..1
   along the list, a true morph between neighbours: a route becomes a
   continuous change), `"hybrid"` (`hybrids` morphs of random pairs, each
-  within `blend=[low, high]`: sounds no recording has). `vary` 0.2-0.4:
+  within `blend=[low, high]`: sounds no recording has; a blend is
+  resynthesised, artificial on voices and natural sounds: `morph="mix"`
+  keeps both recordings, balanced). `vary` 0.2-0.4:
   `variants` round-robin (speed, colour, attack, length, level).
   `treat=lambda s: <calls>` once on every sound of the pool (one family).
   `fx={"ring": lambda s: <calls>, ...}`: effects only some events have,
@@ -422,7 +502,7 @@ reason for a parameter.
 **Roles**: declare each in `materials`, take it with
 `audio_compose.material(p, "<role>")` (one unit) or `material(p, "<role>",
 6)` (different sounds); `unit.sound(sr)` its Sound, `unit.become(sr)` through
-its `becomes`.
+its `becomes` (What it becomes, above).
 
 **Searching yourself**: `corpus = audio_corpus.corpus()`, `units =
 corpus.find(text="<one sound, as a caption>", level="attack", where={"duration_ms":
@@ -476,11 +556,10 @@ The tool description gives the shapes. What they mean:
   <much lower>], [1, <lowest>]]`).
 - **layers**: `text` what it sounds like alone, as a caption; `"<a
   layer>/<a part>"` a part. Place every sound on its layer.
-- **materials**: `find`'s arguments plus `becomes` (words: also found by
-  them, and `unit.become(sr)` takes the sound toward them; `material(p,
-  role, becomes=lambda s: <your treatment>)`: candidates run through your
-  treatment, the better half of what it makes kept; without `becomes` the
-  role's units are chosen as found); `unwanted` (what a negative term looks like in measures: `{"pitched":
+- **materials**: `find`'s arguments plus `becomes` (what the sound is made
+  into, with `material(p, role, becomes=lambda s: <your treatment>)`:
+  candidates run through it, the better half of what it makes kept;
+  without the code the role's units are chosen as found); `unwanted` (what a negative term looks like in measures: `{"pitched":
   [null, 0.3]}`, a sound inside all ranges goes last in the rank; only for what
   measures can tell); `not` (words to rank away from, never
   "no X" in `text`; a candidate far from the role's own `text` as found is
@@ -548,12 +627,19 @@ the layers meet (which sets off, covers or becomes which).
   the end; a hit: choked at 300 ms, or left to ring 9 s), not its start or
   the piece's span alone. Register and time may be alike where the request
   fixes them (the hit at the start); they are not checked.
+- **Material where the request fixes the source** ("made of violin", "only
+  voices"): each plan takes another kind of that source for the layer, and
+  its material words say which (bowed long notes / pizzicato / harmonics;
+  sung vowels / spoken syllables / whispers), never the same words with
+  "from many recordings". A layer made of the others (a shared room, a
+  return: its chain all `bus ...`) is not checked for material; its
+  technique is.
 - **Checked as code**: each plan its own function, never rows of numbers in
   one table run by one function; two plans calling mostly the same ways are
   refused, a call's way counted apart (`morph` model and frames are two).
-  Before the call, set the plans side by side, layer by layer: no technique
-  in more than half of them, and no two plans sharing three quarters of their
-  calls.
+  Before the call, set the plans side by side, layer by layer: no material
+  and no technique in more than half of them, and no two plans sharing three
+  quarters of their calls.
 - **Send the plans alone first**: call `send_buffer_process` with `code`
   empty and `plans`, `layers` and `materials` (and `params` and `qualities`
   once you have them). Nothing is loaded; it answers PLANS OK or every
@@ -677,6 +763,37 @@ it does not name is not used.
 - Read masks, never copy their values: `ac.mask("<name>")` in the code, so
   a repainted mask renders with the same recipe.
 - How strictly: as the prompt says ("loosely": `m.guide(own, 0.4)`).
+- A field with labels (vowels, kinds) chooses each event's label:
+  `ev.set("sound", field.draw(ev, rng, focus=4))` with a voice of pools by
+  label (`voice({"A": [...], "E": [...]})`). focus: 1 as painted (a wide
+  stroke mixes every label it covers), 4 the strongest label unless
+  another is painted near it (a transition: both), `"peak"` always the
+  strongest. A painted label is heard as that label: never fill an empty
+  pool with another label's sounds; say which labels found too few. Vowel
+  labels A E I O U are the English vowels of the formant classes (father,
+  day, see, go, food): pool each by its `class`.
+
+**A score mask** is notes, not a painting (a bach score: onsets, pitches,
+durations, velocities, voices). What it controls is **only what the prompt
+says**, and that is the most important thing to get right: "take the
+pitches, ignore the onsets" keeps the pitches and gives the times to your
+own events; "keep everything" plays the score itself. Take nothing the
+prompt leaves out; when it says nothing of it, keep everything.
+
+- everything: `canvas.events(times=s)`, each note an event with its
+  `pitch`, `length_ms`, `gain_db` (from vel), `vel`, `voice`
+- the rhythm only: `canvas.events(times=s.onsets())`; its pace only:
+  `canvas.events(density=s.density())`
+- the pitches with their times, onsets your own: `ev.set("pitch",
+  s.line("pitch"))` (the note sounding there); the pitch sequence, times
+  free: `ev.set("pitch", s.in_order(len(ev), "pitch"))`; the harmony:
+  `s.sounding(ms)`, `s.chords()`
+- durations or velocities alone: `s.line("dur")`, `s.in_order(n, "vel")`
+- a voice of it: `voice=2` or its name (`voice="violin"`) in every call
+
+An event's `pitch` (midicents) moves its sound so that the sound's own
+pitch lands there: the material must have a pitch (rank the role for
+`"pitched"`); the run says which events had none.
 
 ```python
 v = ac.mask("violin")                     # "the violin mask guides the violin's events"

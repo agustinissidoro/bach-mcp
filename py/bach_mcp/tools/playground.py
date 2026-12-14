@@ -10,6 +10,8 @@ patch with `set_playground <path>`. It always has these folders:
     <path>/gen
     <path>/recipes            <name>.py and <name>.json, the code of each buffer instance
     <path>/databases          <name>.db, the sound databases a buffer instance names (database <name>)
+    <path>/extensions         <name>.py (or <name>/extension.py), the user's extensions: found when the
+                              server starts (audio_processing/extensions.py), nothing to plug
     <path>/context            everything the model reads (prompt/skills.py):
     <path>/context/skills     <name>.md, the skill files the model's skill is built from
     <path>/context/docs       reference docs, in folders (prompt/docs.py)
@@ -30,6 +32,9 @@ and these files, made when missing:
     <path>/context/profiles/minimal-algorithmic-composer.json  {"skills": ["core-algorithmic"], "docs": ["instruments"]}
     <path>/context/profiles/minimal-electronic-composer.json   {"skills": ["core-electronic"], "docs": []}
     <path>/context/profiles/minimal-sound-designer.json        {"skills": ["core-sound-design"], "docs": []}
+    <path>/extensions/_template.py               a copy of the package's extension template
+                                                 (py/bach_mcp/extensions/_template.py): a working extension
+                                                 to copy under another name (a name with _ is never used)
 
 A copy of a package file stays in step with the package as long as the user has not
 edited it: <path>/context/.copied.json keeps a hash of each copy as it was made (by its
@@ -62,7 +67,10 @@ from ..prompt.docs import DOCS_DIR, doc_paths
 from ..prompt.skill import BUFFER_SKILL_PATH, GEN_SKILL_PATH, QUANTIZER_SKILL_PATH, SKILL_PATH
 from ..prompt.skills import CONTEXT, COPIED, DOCS, PROFILES, SKILLS
 
-FOLDERS = ("algorithms", "scores", "prompts", "gen", "recipes", "databases", CONTEXT, SKILLS, DOCS, PROFILES)
+EXTENSIONS = "extensions"
+FOLDERS = ("algorithms", "scores", "prompts", "gen", "recipes", "databases", EXTENSIONS, CONTEXT, SKILLS, DOCS, PROFILES)
+EXTENSION_TEMPLATE_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "extensions", "_template.py"))
+EXTENSION_TEMPLATE = os.path.join(EXTENSIONS, "_template.py")
 CORE = os.path.join(SKILLS, "core-algorithmic.md")
 GEN_CORE = os.path.join(SKILLS, "core-electronic.md")
 QUANTIZER = os.path.join(SKILLS, "quantizer.md")
@@ -87,9 +95,11 @@ def local_path(path: str) -> str:
 
 
 def copies() -> List[Tuple[str, str]]:
-    """(the package's file, its copy inside the playground): the core skills, then every doc."""
+    """(the package's file, its copy inside the playground): the core skills, the extension template, then
+    every doc. Each is recorded in context/.copied.json by its path from context (the template's
+    "../extensions/_template.py")."""
     out = [(SKILL_PATH, CORE), (GEN_SKILL_PATH, GEN_CORE), (QUANTIZER_SKILL_PATH, QUANTIZER),
-           (BUFFER_SKILL_PATH, BUFFER_CORE)]
+           (BUFFER_SKILL_PATH, BUFFER_CORE), (EXTENSION_TEMPLATE_PATH, EXTENSION_TEMPLATE)]
     out += [(path, os.path.join(DOCS, *key.split("/")) + ".md") for key, path in doc_paths(DOCS_DIR)]
     return out
 
@@ -220,5 +230,5 @@ def _copy_files(root: str) -> None:
             raise ValueError(f"cannot write {record_path}: {exc.strerror}") from None
 
 
-__all__ = ["FOLDERS", "CORE", "COPIED", "PROFILE", "GEN_CORE", "GEN_PROFILE", "BUFFER_PROFILE", "QUANTIZER",
+__all__ = ["FOLDERS", "EXTENSIONS", "EXTENSION_TEMPLATE", "CORE", "COPIED", "PROFILE", "GEN_CORE", "GEN_PROFILE", "BUFFER_PROFILE", "QUANTIZER",
            "BUFFER_CORE", "copies", "local_path", "prepare"]

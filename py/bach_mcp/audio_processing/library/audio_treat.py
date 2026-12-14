@@ -1389,8 +1389,13 @@ ONSET_FLOOR_DB = -40.0  # ... and within this much of the loudest moment
 
 def onsets_ms(x, sr: float, refractory_ms: float = 25.0) -> np.ndarray:
     """Where x's attacks begin, in ms: the level of a ms ONSET_RISE_DB above the 30 ms before it and
-    within ONSET_FLOOR_DB of the loudest; one at most every refractory_ms."""
+    within ONSET_FLOOR_DB of the loudest; one at most every refractory_ms. A user's extension that
+    REPLACES "onsets" (audio_ext) finds them instead, when there is one."""
     x = _f32(x)
+    import audio_ext
+    got = audio_ext.replaced("onsets", x, sr, refractory_ms=refractory_ms)
+    if got is not audio_ext.CORE:
+        return np.unique(np.array([s["start_ms"] for s in got], dtype=np.float64))
     step = max(1, ac.ms(sr, 1.0))
     count = len(x) // step
     if count < 2:

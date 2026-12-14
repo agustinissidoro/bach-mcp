@@ -40,6 +40,9 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
+import threading
+from collections import OrderedDict
 import weakref
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -69,6 +72,9 @@ _pins: Dict[str, List[Any]] = {}         # the units chosen for a role, by their
 _batch: Dict[str, Any] = {"option": 1, "options": 1, "variety": 1.0, "base": None, "kept": None}
 _apart: Dict[tuple, list] = {}           # a batch's units far apart, by role: the same for each of its options
 _taken: Dict[str, List[Any]] = {}        # the units material() gave this run, by role, in the order it gave them
+_given_units: Dict[str, List[Any]] = {}  # ... the units themselves (a role at its "sources" count gives them again)
+_last_p: Dict[str, Any] = {}             # the p each role's material() was last called with (a voice asks for more)
+_sources_said: Dict[str, Dict[str, Any]] = {}   # a role with "sources": how its search widened, what fell short
 ROLE_LIMIT = 40     # a role that names no limit: so many matches (the better half of them picked from)
 ROLE_PER_FILE = 2   # a role that names no per_file: at most so many units of one file (a file's sections
                     # and attacks sound alike: without it a few files fill the whole pool)
@@ -219,12 +225,23 @@ def batch() -> Dict[str, Any]:
     return dict(_batch)
 
 
-def set_materials(roles: Optional[Dict[str, Any]], pins: Optional[Dict[str, Any]] = None) -> None:
-    """The recipe's roles and the units chosen for them (the worker and recompose set them before a run)."""
+_unit_places: Dict[str, Dict[str, Dict[str, Any]]] = {}   # role -> unit key -> where it is (the recipe's "unit_places")
+
+
+def set_materials(roles: Optional[Dict[str, Any]], pins: Optional[Dict[str, Any]] = None,
+                  places: Optional[Dict[str, Any]] = None) -> None:
+    """The recipe's roles and the units chosen for them (the worker and recompose set them before a run).
+    places: where each of a role's "units" is ({role: {key: place}}, the runner keeps them in the recipe's
+    .json): a unit is found there again whatever its id now (a preview the cache let go, fetched again)."""
     _roles.clear()
     _roles.update(roles or {})
+    _unit_places.clear()
+    _unit_places.update({str(r): dict(v) for r, v in (places or {}).items() if isinstance(v, dict)})
     _pins.clear()
     _taken.clear()
+    _given_units.clear()
+    _last_p.clear()
+    _sources_said.clear()
     _selection.clear()
     for role, ids in (pins or {}).items():
         _pins[role] = [unit_key(i) for i in (ids if isinstance(ids, (list, tuple)) else [ids])]
@@ -234,6 +251,9 @@ def start_run() -> None:
     """A run begins (the worker, before the recipe's code): material() starts each role from its first
     unit again, as the run before did; nothing placed yet (placed_time_limit)."""
     _taken.clear()
+    _given_units.clear()
+    _last_p.clear()
+    _sources_said.clear()
     _selection.clear()
     _measure_notes.clear()
     _placed_time["seconds"] = 0.0
@@ -271,22 +291,61 @@ def _role(name: str) -> Dict[str, Any]:
 
 
 def candidates(name: str, corpus=None, fields=None, limit: Optional[int] = None, text: Optional[str] = None,
-               own_only: bool = True) -> list:
+               own_only: bool = True, spec: Optional[Dict[str, Any]] = None) -> list:
     """The units the role's search finds, best first (audio_corpus's find with the role's keys) in every
     database the instance may use (or only those of the role's "from"; corpus: only that one), ranked
     together (audio_corpus.find_all); limit: as many as that instead of the role's own limit; text:
     these words instead of the role's own. When the user chose files for the role's layer (use_only_layer,
-    the panel's use only tab), only those (own_only False: as if none were chosen)."""
+    the panel's use only tab), only those (own_only False: as if none were chosen). spec: the role so (a
+    widened search, _widen), not as the recipe says it. A role with "sources" (audio_sources) finds one unit
+    a file (different sounds are different files) and enough for its count."""
     import audio_corpus
-    role = _role(name)
+    role = _sourced(spec if spec is not None else _role(name))
     if role.get("units"):   # the units the model chose from a look: the role's whole pool, in its order
         return chosen_units(name, role, fields)
     chosen = audio_corpus.only_for(role.get("layer"), name) if own_only else None
     if chosen is not None:
         with audio_corpus.only_paths(chosen):
-            return candidates(name, corpus, fields, limit, text, own_only=False)
+            return candidates(name, corpus, fields, limit, text, own_only=False, spec=spec)
     query = {k: v for k, v in role.items() if k in FIND_KEYS}
     query["limit"] = _role_limit(role)
+    classes = role.get("classes")
+    class_where: Dict[str, Any] = {}
+    if classes:   # the class measures are made here, after the search: never asked of the database
+        import audio_classes
+        made_keys = set(audio_classes.keys(classes))
+        class_where = {k: v for k, v in (role.get("where") or {}).items() if k in made_keys}
+        if role.get("where"):
+            query["where"] = {k: v for k, v in role["where"].items() if k not in made_keys}
+        if role.get("rank"):
+            query["rank"] = {k: v for k, v in role["rank"].items() if k not in made_keys} or None
+            if query["rank"] is None:
+                del query["rank"]
+    import audio_ext
+    ext_keys = [str(k) for k in list(role.get("where") or {}) + list(role.get("rank") or {})
+                if audio_ext.is_measure(str(k))]
+    ext_where: Dict[str, Any] = {}
+    if ext_keys:   # a user's extension's measures (audio_ext): made after the search, as the class measures
+        ext_where = {k: v for k, v in (role.get("where") or {}).items() if k in ext_keys}
+        if query.get("where"):
+            query["where"] = {k: v for k, v in query["where"].items() if k not in ext_keys}
+        if query.get("rank"):
+            query["rank"] = {k: v for k, v in query["rank"].items() if k not in ext_keys} or None
+            if query["rank"] is None:
+                del query["rank"]
+    prange = pitch_range_of(role)
+    pitch_where: Dict[str, Any] = {}
+    if prange is not None:   # the pitch heard only in the range: re-read after the search (_pitch_ranged)
+        pitch_where = {k: v for k, v in (query.get("where") or {}).items() if k in PITCH_KEYS}
+        if query.get("where"):
+            query["where"] = {k: v for k, v in query["where"].items() if k not in PITCH_KEYS} or None
+            if query["where"] is None:
+                del query["where"]
+        if query.get("rank"):
+            query["rank"] = {k: v for k, v in query["rank"].items() if k not in PITCH_KEYS} or None
+            if query["rank"] is None:
+                del query["rank"]
+        query["fields"] = list(dict.fromkeys(list(query.get("fields") or []) + ["pitch_curve", *PITCH_KEYS]))
     if "per_file" not in role:   # "per_file": null or 0 in the role: as many of a file as match
         query["per_file"] = ROLE_PER_FILE
     if fields:
@@ -294,13 +353,29 @@ def candidates(name: str, corpus=None, fields=None, limit: Optional[int] = None,
     if limit is not None:
         query["limit"] = int(limit)
     wanted = int(query.get("limit") or ROLE_LIMIT)
+    if classes and (class_where or any(k in made_keys for k in (role.get("rank") or {}))):
+        query["limit"] = wanted * CLASS_POOL   # so many more found that the class kept still fills it
+    if ext_keys:
+        query["limit"] = max(int(query["limit"]), wanted * CLASS_POOL)   # what the extension's where keeps still fills it
+    if prange is not None and (pitch_where or any(k in PITCH_KEYS for k in (role.get("rank") or {}))):
+        query["limit"] = max(int(query["limit"]), wanted * CLASS_POOL)   # what the re-read pitch keeps still fills it
+    each = int(classes.get("each") or 0) if classes else 0
+    if each:   # every class filled: searched far enough that the rarest class has its share too
+        kinds = len(audio_classes.names(classes)) or 1
+        wanted = max(wanted, each * kinds)
+        query["limit"] = min(EACH_POOL_MAX, max(int(query["limit"]), wanted * EACH_POOL))
     checked = audio_corpus.sanity_on() and role.get("sanity", True) not in (False, 0)
     if role.get("unwanted"):   # the measures that look like the negative: read along
         query["fields"] = list(dict.fromkeys(list(query.get("fields") or []) + list(role["unwanted"])))
+    if role.get("per_author"):   # found beyond the limit: what a crowded author leaves out is replaced
+        query["limit"] = max(int(query["limit"]), wanted * PER_AUTHOR_POOL)
     if role.get("unwanted") or checked:   # found beyond the limit, so that what is left after the last still fills it
-        query["limit"] = wanted * UNWANTED_POOL
+        query["limit"] = max(int(query["limit"]), wanted * UNWANTED_POOL)
     if text is not None:
         query["text"] = text
+    heard_on = bool(query.get("text")) and role.get("heard", True) not in (False, 0)
+    if heard_on:   # found beyond the limit: what the tagger leaves out is replaced
+        query["limit"] = max(int(query["limit"]), wanted * HEARD_POOL)
     if role.get("not"):   # what the role must not find, with the instance's negative prompt
         query["avoid"] = role["not"]
     reference = None
@@ -325,11 +400,505 @@ def candidates(name: str, corpus=None, fields=None, limit: Optional[int] = None,
         raise audio_corpus.CorpusError(f"material {name}: {exc}") from None
     if reference is not None:
         found = reference.rank(found, outside=True)[:want]
+    if classes:
+        found = _classified(name, role, found, class_where, None if corpus is None else [corpus])
+    if ext_keys:
+        found = _extension_measured(role, found, ext_where, ext_keys)
+    if prange is not None:
+        found = _pitch_ranged(role, found, pitch_where, prange)
+    found = _distinct(name, found)
+    if role.get("per_author"):
+        found = _per_author(name, found, int(role["per_author"]), wanted)
+    if heard_on:
+        found = _heard(name, role, query.get("text") or "", found, sources if corpus is None else [corpus])
     if role.get("unwanted"):
         found = _unwanted_last(found, role)
     if checked:
         found = _insane_last(found)
-    return found[:wanted] if role.get("unwanted") or checked else found
+    if each:
+        found = _each(name, found, classes, each, wanted)
+    return found[:wanted] if role.get("unwanted") or checked or classes or heard_on or prange is not None else found
+
+
+PER_AUTHOR_POOL = 4    # a role with "per_author" searches this many times its limit
+_per_author_said: Dict[str, str] = {}
+
+
+def authors(units: list) -> List[str]:
+    """Who each unit comes from: its Freesound uploader (freesound/search.db), else the folder of its file
+    (a database of your own: a folder is usually one session, one speaker, one instrument)."""
+    import sqlite3
+    import audio_corpus
+    ids: Dict[int, int] = {}
+    for k, u in enumerate(units):
+        path = str(getattr(u, "path", "") or "")
+        m = re.match(r"(\d+)(?:[-.]|$)", os.path.basename(path))
+        if m and "freesound" in path:
+            ids[k] = int(m.group(1))
+    names: Dict[int, str] = {}
+    store = os.path.join(audio_corpus._playground_folder() or "", "freesound", "search.db")
+    if ids and os.path.isfile(store):
+        db = sqlite3.connect(f"file:{store}?mode=rw", uri=True)
+        try:
+            db.execute("PRAGMA query_only = 1")
+            wanted = sorted(set(ids.values()))
+            for i in range(0, len(wanted), 500):
+                part = wanted[i:i + 500]
+                for sid, user in db.execute(f"SELECT id, username FROM sounds WHERE id IN ({','.join('?' * len(part))})",
+                                            part):
+                    names[int(sid)] = str(user or "")
+        finally:
+            db.close()
+    out = []
+    for k, u in enumerate(units):
+        who = names.get(ids[k], "") if k in ids else ""
+        out.append("freesound:" + who if who else os.path.dirname(str(getattr(u, "path", "") or "")))
+    return out
+
+
+def _per_author(name: str, found: list, most: int, wanted: int) -> list:
+    """The found with at most `most` of each author (authors()), in their order; more of an author only
+    when the others cannot fill the `wanted` (said in _per_author_said). Left out, not put last: a rank
+    or a class fill after this would bring them back to the front."""
+    count: Dict[str, int] = {}
+    first, later = [], []
+    for u, who in zip(found, authors(found)):
+        count[who] = count.get(who, 0) + 1
+        (first if count[who] <= most else later).append(u)
+    extra = later[:max(0, int(wanted) - len(first))]
+    _per_author_said[name] = (f"{len(count)} authors among {len(found)} found; at most {most} each: {len(first)} units"
+                              + (f" (too few authors: {len(extra)} more of the same ones; other words or "
+                                 "a larger freesound_candidates find others)" if extra else ""))
+    return first + extra
+
+
+EACH_POOL = 6          # a role with classes "each" searches this many times what it holds ...
+EACH_POOL_MAX = 1500   # ... at most so many (each is classified: formants ~15 ms a unit)
+_each_said: Dict[str, str] = {}
+
+
+def _each(name: str, found: list, classes: Dict[str, Any], each: int, wanted: int) -> list:
+    """The found with `each` of every class first (in their order), then the rest: a class the search finds
+    rarely is not left with a few sounds played over and over. _each_said says how many each class has."""
+    import audio_classes
+    kinds = audio_classes.names(classes)
+    by: Dict[str, list] = {k: [] for k in kinds}
+    for u in found:
+        c = u.values.get("class") if isinstance(getattr(u, "values", None), dict) else None
+        if c in by:
+            by[c].append(u)
+    first = [u for k in kinds for u in by[k][:each]]
+    taken = {id(u) for u in first}
+    out = first + [u for u in found if id(u) not in taken]
+    short = [f"{k} {len(v)}" for k, v in by.items() if len(v) < each]
+    _each_said[name] = (f"each class at least {each} of {len(found)} found: " + ", ".join(f"{k} {min(len(v), each)}"
+                                                                                       for k, v in by.items())
+                        + (f" (too few in the databases: {', '.join(short)}; a wider search or other words for them)"
+                           if short else ""))
+    return out
+
+
+# ── Heard: is each found slice what the role's words name? ── #
+# The database's tagger labels a FILE, and every slice of it shares them: a glitch file with a voice somewhere
+# is "Speech" in all its slices, and a slice the words found by CLAP may be none of what they say. Here each
+# found unit below the file is tagged itself: alone, and with HEARD_CONTEXT_MS around it (a slice alone is
+# too short for the tagger: real speech slices heard as Speech 9 of 30 alone, 29 of 30 with 1 s around).
+# It is not heard as the words when its labels (text_labels) score under HEARD_MIN both ways, or when alone
+# it is heard as something else (top label HEARD_OTHER or more) with its labels under HEARD_MIN.
+# Only where the tagger hears the words in most of the pool (HEARD_SHARE): elsewhere (a kind it does not
+# know, glass 3 of 30) it decides nothing. Measured 2026-12-10: speech 29/30, snares 26/30, kicks 24/30
+# kept; daxophone, sine glitches, a processed noise file, a synth stutter left out.
+HEARD_CONTEXT_MS = 1000.0
+HEARD_MIN = 0.05
+HEARD_ALONE = 0.1      # a slice heard as the words this much on its own comes before those heard only with the second
+                       # around it: 2026-12-12, slices of bird field recordings that a bird sings beside (alone 0.00 -
+                       # 0.09: wind, a click, a theremin-like whistle, a heartbeat-like thump) passed by their context
+                       # and were placed as the bird; the bird's own phrases scored 0.2 - 0.7 alone
+HEARD_OTHER = 0.5
+HEARD_SHARE = 0.75     # ... and between HEARD_FIRST and it, those it hears come first (the others stay, after)
+HEARD_FIRST = 0.5
+HEARD_MIN_POOL = 8
+HEARD_POOL = 2         # a role checked by ear searches this many times its limit
+HEARD_SR = 16000
+_heard_cache: "OrderedDict[str, tuple]" = OrderedDict()
+_heard_said: Dict[str, str] = {}
+_heard_beside: Dict[str, str] = {}
+
+
+def _tagger(corpus):
+    """The tagger the database was analysed with (its labels' names on it), None when it is not here."""
+    try:
+        from bach_mcp.audio_processing import mirror
+    except ImportError:
+        return None
+    name = (corpus.analysis() or {}).get("tagger") if hasattr(corpus, "analysis") else None
+    if not name or name == "none":
+        return None
+    model = mirror._model("tagger", name, [])
+    return model if model is not None and getattr(model, "label_names", None) else None
+
+
+_heard_lock = threading.Lock()
+
+
+def _hear_at_once(slices: list, model) -> None:
+    """The tagger's scores of the slices not heard yet, on threads (the model's own work releases Python:
+    measured 2026-12-14, 240 slices 4.8 s alone, 1.3-1.7 s on 4-8 threads, the same scores): a recipe's first run
+    on a new worker (a patch reopened) heard ~1,500 slices one after another, 20 of its 27 s. As many threads as
+    the worker's share of the cores (a helper's OMP_NUM_THREADS), else the auditions' count (_workers)."""
+    with _heard_lock:
+        todo = [u for u in slices if str(getattr(u, "key", id(u))) not in _heard_cache]
+    own = os.environ.get("OMP_NUM_THREADS", "").strip()
+    threads = min(len(todo), int(own) if own.isdigit() and int(own) > 0 else _workers())
+    if threads < 2:
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        list(pool.map(lambda u: _heard_scores(u, model), todo))
+
+
+def _heard_scores(u, model) -> Optional[tuple]:
+    """(alone, around): the tagger's scores of the unit's own samples and of them with HEARD_CONTEXT_MS
+    around; None when it cannot be read."""
+    from bach_mcp.audio_processing import mirror
+    key = str(getattr(u, "key", id(u)))
+    with _heard_lock:
+        if key in _heard_cache:
+            _heard_cache.move_to_end(key)
+            return _heard_cache[key]
+    try:
+        before = min(HEARD_CONTEXT_MS, float(u.start_ms))
+        y = np.asarray(u.samples(HEARD_SR, before, HEARD_CONTEXT_MS), dtype=np.float32)
+    except Exception:  # noqa: BLE001 - a unit that cannot be read is not judged
+        return None
+    y = y.mean(axis=1) if y.ndim > 1 else y
+    a = int(round(before * HEARD_SR / 1000.0))
+    b = a + max(1, int(round((float(u.end_ms) - float(u.start_ms)) * HEARD_SR / 1000.0)))
+    alone = mirror._tag_scores(model, y[a:min(b, len(y))], HEARD_SR, 3)
+    around = mirror._tag_scores(model, y, HEARD_SR, 3)
+    got = None if alone is None or around is None else (alone, around)
+    with _heard_lock:
+        _heard_cache[key] = got
+        while len(_heard_cache) > 20000:
+            _heard_cache.popitem(last=False)
+    return got
+
+
+def _heard(name: str, role: Dict[str, Any], text: str, found: list, sources) -> list:
+    """The found units the tagger hears as the role's words (see HEARD_*), those heard in the slice itself before
+    those heard only with the second around it; _heard_said[name] says what it did."""
+    _heard_said.pop(name, None)
+    _heard_beside.pop(name, None)
+    slices = [u for u in found if getattr(u, "level", "file") != "file" and hasattr(u, "samples")]
+    if len(slices) < HEARD_MIN_POOL:
+        return found
+    corpus = next((c for c in (sources or []) if hasattr(c, "text_labels")), None)
+    model = _tagger(corpus) if corpus is not None else None
+    labels = corpus.text_labels(text) if corpus is not None else []
+    if model is None or not labels:
+        return found
+    labels = _with_heads(labels, model.label_names)
+    index = [model.label_names.index(l) for l in labels if l in model.label_names]
+    if not index:
+        return found
+    verdict, tier = {}, {}
+    _hear_at_once(slices, model)
+    for u in slices:
+        got = _heard_scores(u, model)
+        if got is None:
+            continue
+        tier[id(u)] = _heard_tier(got, index)
+        verdict[id(u)] = tier[id(u)] > 0
+    if len(verdict) < HEARD_MIN_POOL:
+        return found
+    share = sum(verdict.values()) / len(verdict)
+    words = " or ".join(labels)
+    trust = _heard_trust(labels, index, model, sources)
+    if trust is not None:   # how surely the tagger hears these labels in slices: from the database's own examples
+        share = trust
+        how = (f"the tagger hears {words} in {trust:.0%} of the slices of the files it labels so")
+    else:
+        how = f"no files labelled so to learn from: judged by the found, {share:.0%} heard"
+    if share < HEARD_FIRST:
+        _heard_said[name] = (f"{sum(verdict.values())} of {len(verdict)} found heard as {words}; {how}: "
+                             "too unsure to judge by, none left out")
+        return found
+    itself = [u for u in found if tier.get(id(u), 2) == 2]   # heard in the slice itself first, by context after
+    beside = [u for u in found if tier.get(id(u), 2) == 1]
+    out = itself + beside
+    gone = [u for u in found if not verdict.get(id(u), True)]
+    if beside and share >= HEARD_FIRST:
+        _heard_beside[name] = (f"{len(beside)} heard as {' or '.join(labels)} only with the second around them (it "
+                               "sounds beside the slice): after the slices heard so themselves")
+    else:
+        _heard_beside.pop(name, None)
+    if share < HEARD_SHARE:   # the tagger half sure of the kind: those it hears first, the others after them
+        _heard_said[name] = (f"{len(verdict) - len(gone)} of {len(verdict)} found heard as {words} (each slice, alone "
+                             f"and with 1 s around it; {how}): those first, the {len(gone)} others after them")
+        return out + gone
+    _heard_said[name] = (f"{len(verdict) - len(gone)} of {len(verdict)} found heard as {words} (each slice, alone and "
+                         f"with 1 s around it; {how}); {len(gone)} not, left out" +
+                         (": " + ", ".join(f"{getattr(u, 'key', '?')} {os.path.basename(str(getattr(u, 'path', '')))[:30]}"
+                                           for u in gone[:6]) + (" ..." if len(gone) > 6 else "") if gone else "") +
+                         ' (`"heard": false` in the role keeps them)')
+    return out
+
+
+HEARD_KNOWN = 0.6      # the files the tagger labels at least this much are the labels' known examples ...
+HEARD_KNOWN_FILES = 8  # ... learned from when there are this many (fewer: the found pool is judged by itself)
+HEARD_KNOWN_SLICES = 24
+_heard_trusts: Dict[str, Optional[float]] = {}
+
+
+def _is_heard(scores: tuple, index: List[int]) -> bool:
+    return _heard_tier(scores, index) > 0
+
+
+def _heard_tier(scores: tuple, index: List[int]) -> int:
+    """2: the slice itself is heard as the labels (HEARD_ALONE alone); 1: only with the second around it (what
+    it names sounds next to the slice, maybe not in it); 0: not heard as them."""
+    alone, around = scores
+    named_alone = float(max(alone[i] for i in index))
+    named_around = float(max(around[i] for i in index))
+    absent = named_alone < HEARD_MIN and named_around < HEARD_MIN
+    other = named_alone < HEARD_MIN and float(alone.max()) >= HEARD_OTHER
+    if absent or other:
+        return 0
+    return 2 if named_alone >= HEARD_ALONE else 1
+
+
+def _heard_trust(labels: List[str], index: List[int], model, sources) -> Optional[float]:
+    """How surely the tagger hears these labels in a slice: the share heard among slices (one a file, below the
+    file level) of the files it labels with them at HEARD_KNOWN or more, in the databases searched; None when
+    they hold fewer than HEARD_KNOWN_FILES such files. Measured once per databases and labels: a search full of
+    the wrong material does not make the tagger look unsure (2026-12-11: Speech 104 of 240 found, 29 of 30 of
+    real speech's slices)."""
+    paths = sorted(str(getattr(c, "path", c)) for c in sources or [])
+    mark = json.dumps([paths, sorted(labels)])
+    if mark in _heard_trusts:
+        return _heard_trusts[mark]
+    known: list = []
+    for c in sources or []:
+        if not hasattr(c, "find"):
+            continue
+        try:
+            levels = [l for l in getattr(c, "levels", []) if l in ("attack", "event", "section")]
+            known += c.find(where={"tag": list(labels), "tag_min": HEARD_KNOWN}, level=levels[:1] or None,
+                            limit=HEARD_KNOWN_SLICES, per_file=1, order="random")
+        except Exception:  # noqa: BLE001 - a database without tags: none from it
+            continue
+    known = [u for u in known if getattr(u, "level", "file") != "file"][:HEARD_KNOWN_SLICES]
+    trust = None
+    if len({getattr(u, "path", u.key) for u in known}) >= HEARD_KNOWN_FILES:
+        _hear_at_once(known, model)
+        got = [_heard_scores(u, model) for u in known]
+        got = [g for g in got if g is not None]
+        if len(got) >= HEARD_KNOWN_FILES:
+            trust = sum(_is_heard(g, index) for g in got) / len(got)
+    _heard_trusts[mark] = trust
+    return trust
+
+
+def _with_heads(labels: List[str], names: Sequence[str]) -> List[str]:
+    """The labels and the broader label each one's head word is ("Male speech, man speaking" → Speech, "Snare
+    drum" → Drum): the tagger often hears the kind more surely than the kind of kind."""
+    by_low = {n.lower(): n for n in names}
+    out = list(labels)
+    for l in labels:
+        head = l.split(",")[0].strip().split(" ")[-1].lower()
+        if head in by_low and by_low[head] not in out:
+            out.append(by_low[head])
+    return out
+
+
+_distinct_said: Dict[str, str] = {}
+
+
+def _distinct(name: str, found: list) -> list:
+    """The found without the copies: a unit of a file whose content another found file has (the same hash: a
+    file copied under another name) at the same place counts once, the first. Different names are not
+    different sounds (2026-12-11: five "different" units, one file copied five times)."""
+    _distinct_said.pop(name, None)
+    _each_said.pop(name, None)
+    _per_author_said.pop(name, None)
+    hashes: Dict[Any, Dict[int, str]] = {}
+    for c in {id(u.corpus): u.corpus for u in found if hasattr(u, "corpus")}.values():
+        try:
+            hashes[id(c)] = c.file_hashes([u.file for u in found if getattr(u, "corpus", None) is c])
+        except Exception:  # noqa: BLE001 - a database without hashes: its units all count
+            hashes[id(c)] = {}
+    seen, out, copies = set(), [], 0
+    for u in found:
+        h = hashes.get(id(getattr(u, "corpus", None)), {}).get(int(getattr(u, "file", -1)))
+        mark = (h, round(float(u.start_ms)), round(float(u.end_ms))) if h else None
+        if mark is not None and mark in seen:
+            copies += 1
+            continue
+        if mark is not None:
+            seen.add(mark)
+        out.append(u)
+    if copies:
+        _distinct_said[name] = f"{copies} of {len(found)} found were copies of another found (same content), left out"
+    return out
+
+
+def heard_said(name: str) -> Optional[str]:
+    """What the heard check did with the role's last search (the look shows it), None when it did nothing."""
+    said = [x for x in (_distinct_said.get(name), _heard_said.get(name), _heard_beside.get(name),
+                        _each_said.get(name)) if x]
+    return "; ".join(said) if said else None
+
+
+CLASS_POOL = 3   # a role choosing by its classes (a class in its where or rank) searches this many times its limit
+
+
+def _measured_as_found(name: str, role: Dict[str, Any], units: list) -> None:
+    """Units given by their key (pins, a run again with the units it chose, the model's "units") measured
+    as the role's search measures what it finds: their class measures (class, class_clarity ...), which
+    the database does not hold. Without them a recipe that sorts its units by class finds every pool
+    empty when an option is rendered again with its units pinned (2026-12-11: a quality dial, the
+    page's overview: four layers became one, six sounds, one of them played 30 times). Their pitch is read
+    again inside the role's "pitch_range", as found units' are."""
+    if units and pitch_range_of(role) is not None:
+        repitch(units, pitch_range_of(role))
+    if not units or not role.get("classes"):
+        return
+    import audio_classes
+    import audio_corpus
+    try:
+        audio_classes.classify(units, role["classes"], role.get("level"), audio_corpus.corpora(role.get("from")))
+    except audio_classes.ClassError as exc:
+        raise audio_corpus.CorpusError(f"material {name}: {exc}") from None
+
+
+def _classified(name: str, role: Dict[str, Any], found: list, where: Dict[str, Any], sources) -> list:
+    """The role's found units with their class measures (audio_classes), those its where on them keeps; a
+    rank naming them is applied again with them (the search ranked without)."""
+    import audio_classes
+    import audio_corpus
+    spec = role["classes"]
+    try:
+        audio_classes.classify(found, spec, role.get("level"), sources or audio_corpus.corpora(role.get("from")))
+    except audio_classes.ClassError as exc:
+        raise audio_corpus.CorpusError(f"material {name}: {exc}") from None
+    kept = [u for u in found if audio_classes.passes(u, where)] if where else list(found)
+    made_keys = set(audio_classes.keys(spec))
+    if role.get("rank") and any(k in made_keys for k in role["rank"]):
+        for u in kept:
+            u.rank_score = None
+        kept = audio_corpus.rank_units(kept, role["rank"])
+    if name in _selection:   # a run's material (not a look): the Selection says what the classes did
+        _selection[name]["classes"] = {**class_examples(name, role, found, sources), "found": len(found), "kept": len(kept)}
+    return kept
+
+
+# ── A role's pitch range: the pitch heard only there ── #
+# A unit's pitch is the median of every pitched moment of it, the database's one reading for all searches: a
+# hum under a birdsong, an octave the model heard wrong or a low drone under a flute pull it away. A role's
+# "pitch_range" [low, high] (mc, null open) reads each unit again from its pitch curve (CURVE points, each the
+# median of its moment's pitched values), the points inside the range only: its pitch, pitched (the stored share
+# times the share of its pitched points inside), pitch_std, pitch_p10, pitch_p90; the role's where and rank on
+# them then act on these, and tuning moves the sound from this pitch. The stored ones stay in "<key>_stored".
+# What a person does by ear: listen for the pitch where the instrument plays, not where the room hums.
+PITCH_KEYS = ("pitch", "pitched", "pitch_std", "pitch_p10", "pitch_p90")
+
+
+def pitch_range_of(role: Dict[str, Any]) -> Optional[Tuple[float, float]]:
+    r = role.get("pitch_range") if isinstance(role, dict) else None
+    if not isinstance(r, (list, tuple)) or len(r) != 2 or (r[0] is None and r[1] is None):
+        return None
+    return (float(r[0]) if r[0] is not None else -np.inf, float(r[1]) if r[1] is not None else np.inf)
+
+
+def repitch(units: Sequence[Any], prange: Tuple[float, float]) -> None:
+    """Each unit's pitch measures read again from its pitch curve inside prange (see PITCH_KEYS), in place."""
+    lo, hi = prange
+    for u in units:
+        values = getattr(u, "values", None)
+        if not isinstance(values, dict) or not hasattr(u, "get"):
+            continue
+        for k in PITCH_KEYS:   # the stored ones, read once: a second range reads from them, not from the first's
+            if k + "_stored" not in values:
+                values[k + "_stored"] = u.get(k)
+        stored_pitch, stored_share = values["pitch_stored"], values["pitched_stored"]
+        curve = u.get("pitch_curve")
+        points = np.asarray(curve, dtype=np.float64) if curve is not None else np.zeros(0)
+        points = points[np.isfinite(points) & (points > 0)]
+        if not len(points):   # no curve: the stored pitch, if it lies inside
+            inside = np.asarray([stored_pitch], dtype=np.float64) if stored_pitch is not None and lo <= float(stored_pitch) <= hi \
+                else np.zeros(0)
+            share = float(stored_share or 0.0) if len(inside) else 0.0
+        else:
+            inside = points[(points >= lo) & (points <= hi)]
+            share = float(stored_share or 0.0) * len(inside) / len(points)
+        if not len(inside):
+            values.update({"pitch": None, "pitched": 0.0, "pitch_std": None, "pitch_p10": None, "pitch_p90": None})
+            continue
+        values.update({"pitch": float(np.median(inside)), "pitched": share, "pitch_std": float(np.std(inside)),
+                       "pitch_p10": float(np.percentile(inside, 10)), "pitch_p90": float(np.percentile(inside, 90))})
+
+
+def _pitch_ranged(role: Dict[str, Any], found: list, where: Dict[str, Any], prange: Tuple[float, float]) -> list:
+    """The found units with their pitch read inside the role's range, those its where on pitch keys keeps,
+    ranked again when its rank names one."""
+    import audio_classes
+    import audio_corpus
+    repitch(found, prange)
+    kept = [u for u in found if audio_classes.passes(u, where)] if where else list(found)
+    if isinstance(role.get("rank"), dict) and any(k in PITCH_KEYS for k in role["rank"]):
+        for u in kept:
+            u.rank_score = None
+        kept = audio_corpus.rank_units(kept, role["rank"])
+    return kept
+
+
+def _extension_measured(role: Dict[str, Any], found: list, where: Dict[str, Any], keys: List[str]) -> list:
+    """The found units with the extensions' measures the role names (audio_ext: measured once per unit), those
+    its where on them keeps, ranked again when its rank names one."""
+    import audio_classes
+    import audio_corpus
+    for u in found:
+        for k in keys:
+            u[k]   # measured now, kept in u.values
+    kept = [u for u in found if audio_classes.passes(u, where)] if where else list(found)
+    if isinstance(role.get("rank"), dict) and any(k in keys for k in role["rank"]):
+        for u in kept:
+            u.rank_score = None
+        kept = audio_corpus.rank_units(kept, role["rank"])
+    return kept
+
+
+def class_keys(role: Dict[str, Any]) -> List[str]:
+    """The measures a role's "classes" makes ([] without)."""
+    import audio_classes
+    return audio_classes.keys(role.get("classes")) if role.get("classes") else []
+
+
+def class_examples(name: str, role: Dict[str, Any], found=None, sources=None) -> Dict[str, Any]:
+    """{"examples": {class: [key name, ...]}, "check": how well they separate} of a role's classes (the look
+    and the Selection show them), or {"error"}. found: what the role found (an "auto" spec's kinds are its)."""
+    import audio_classes
+    import audio_corpus
+    spec = role["classes"]
+    try:
+        c = audio_classes.made(spec, role.get("level"), sources or audio_corpus.corpora(role.get("from")),
+                               pool=list(found) if found is not None and audio_classes._auto(spec) else None)
+        return {"examples": c.about(), "check": c.check_words()}
+    except (audio_classes.ClassError, audio_corpus.CorpusError) as exc:
+        return {"error": str(exc)}
+
+
+def classify(items, spec: Dict[str, Any], level=None) -> List[Dict[str, Any]]:
+    """Which of several kinds each sound is, measured: database units or Sounds, by a "classes" spec as a
+    role's ({"by": "timbre" | "formants" | [measures], "of": {"<class>": <words, unit keys, {"name": ...}>}}).
+    Each item's {"class", "class_clarity", "class_<name>" ..., "formant_f1", "formant_f2"}; units get
+    them as measures too (unit["class"]). A slice cut from a unit can be classified again (its own vowel)."""
+    import audio_classes
+    import audio_corpus
+    try:
+        return audio_classes.classify(list(items), spec, level)
+    except audio_classes.ClassError as exc:
+        raise audio_corpus.CorpusError(str(exc)) from None
 
 
 UNWANTED_POOL = 2   # a role with "unwanted" is searched this many times its limit, so that what is left after the last still fills it
@@ -407,12 +976,37 @@ def chosen_units(name: str, role: Dict[str, Any], fields=None) -> list:
     (as a search would give it: the Selection shows it), ranked by the role's rank when it has one, else in
     the model's order. A key no database has is an error naming it."""
     import audio_corpus
-    out = []
+    out, gone = [], []
+    places = _unit_places.get(name) or {}
     for k in dict.fromkeys(role["units"]):
+        place = places.get(str(k))
+        if place:   # where the unit was when it was chosen: found there again, whatever its id now
+            u = audio_corpus.unit_at(place, fields)
+            if u is None:
+                gone.append(f"{k} ({os.path.basename(str(place.get('path') or ''))[:40]})")
+            else:
+                out.append(u)
+            continue
         try:
             out.append(audio_corpus.unit(unit_key(k), fields))
         except audio_corpus.CorpusError as exc:
-            raise audio_corpus.CorpusError(f"material {name}: units: no unit {k} ({exc}); take keys from the look") from None
+            if not _unit_places:   # a recipe the runner never placed (recompose, a test): the key is all there is
+                raise audio_corpus.CorpusError(f"material {name}: units: no unit {k} ({exc}); take keys from the look") from None
+            gone.append(str(k))
+    if gone:   # a recipe reloads: what is gone is said, the role plays what it still has, or searches its words
+        if not out and role.get("text"):
+            line = (f"material {name}: none of its chosen units is in the databases any more ({', '.join(gone[:6])}"
+                    f"{' ...' if len(gone) > 6 else ''}): searched by its words instead")
+            if line not in _measure_notes:
+                _measure_notes.append(line)
+            return candidates(name, fields=fields, spec={k: v for k, v in role.items() if k != "units"})
+        if not out:
+            raise audio_corpus.CorpusError(f"material {name}: units: none of them is in the databases any more "
+                                           f"({', '.join(gone)}) and the role has no words to search by")
+        line = (f"material {name}: {len(gone)} of its chosen units no longer in the databases ({', '.join(gone[:6])}"
+                f"{' ...' if len(gone) > 6 else ''}): it plays the {len(out)} it still has")
+        if line not in _measure_notes:
+            _measure_notes.append(line)
     if role.get("text"):
         try:
             vectors = audio_corpus.own_vectors(out)
@@ -424,6 +1018,7 @@ def chosen_units(name: str, role: Dict[str, Any], fields=None) -> list:
                         u.similarity = float(e @ w)
         except Exception:  # noqa: BLE001 - no embedding: the model's order, without a closeness
             pass
+    _measured_as_found(name, role, out)   # their class measures, before a rank that may name them
     return audio_corpus.rank_units(out, role.get("rank")) if role.get("rank") else out
 
 
@@ -446,24 +1041,31 @@ def _gate(units: list, start=None) -> list:
             or u.similarity >= floors[getattr(getattr(u, "corpus", None), "path", None)]]
 
 
-CLOSE_TO_BEST = 0.08   # a role's own sound (each option's) is within this of its database's best match (CLAP) ...
+CLOSE_TO_BEST = 0.08   # a role's own sound (each option's) is within this of its database's best matches (CLAP) ...
 CLOSE_FLOOR = 0.35     # ... and at least this close to the words (his call 2026-12-06: a pad at 0.30 was an option's
                        # "rain", 11th of 40, the best 0.43; the far-apart pick favours the gate's odd ones out)
+CLOSE_ANCHOR = 5       # "best": the 5th best match of the database (of a small pool, its best quarter's last), not
+                       # the single best: one outlier match kept 2 of 80 snares (2026-12-11, his database), so a
+                       # role's rank and the options' spread had nothing to choose from
 
 
 def _close(units: list, least: int = 1) -> list:
     """The units close enough to the words to be a role's sound (each option's): within CLOSE_TO_BEST of
-    the best match of their own database and at CLOSE_FLOOR or more; units without a similarity (a role
-    found by example) all are. Fewer than `least`: the closest of the others added, best first, so that
-    options still differ. In the units' order."""
+    the best matches of their own database (its CLOSE_ANCHOR-th best) and at CLOSE_FLOOR or more; units
+    without a similarity (a role found by example) all are. Fewer than `least`: the closest of the others
+    added, best first, so that options still differ. In the units' order."""
     sims = [u.similarity for u in units if getattr(u, "similarity", None) is not None]
     if not sims:
         return list(units)
-    best: Dict[Any, float] = {}
+    own: Dict[Any, List[float]] = {}
     for u in units:
         if getattr(u, "similarity", None) is not None:
-            path = getattr(getattr(u, "corpus", None), "path", None)
-            best[path] = max(best.get(path, -1.0), float(u.similarity))
+            own.setdefault(getattr(getattr(u, "corpus", None), "path", None), []).append(float(u.similarity))
+    best: Dict[Any, float] = {}
+    for path, values in own.items():
+        values.sort(reverse=True)
+        k = min(CLOSE_ANCHOR, max(1, len(values) // 4))
+        best[path] = values[k - 1]
 
     def ok(u) -> bool:
         if getattr(u, "similarity", None) is None:
@@ -609,6 +1211,148 @@ def _scope_mark() -> str:
     return json.dumps(parts, sort_keys=True, default=str)
 
 
+# ── Repetition: a role's "sources" (audio_sources) ── #
+SOURCES_POOL = 1.5          # a role with a count searches at least so many times its count's first
+WIDEN_FACTORS = (2, 4, 8, 16)   # too few for the count: searched again so many times wider ...
+WIDEN_MAX = 4000            # ... at most so many matches
+
+
+def contract_of(name: str) -> Optional[Dict[str, Any]]:
+    """The role's "sources" made plain (audio_sources.contract), None when it has none."""
+    import audio_sources
+    return audio_sources.contract(_roles.get(name))
+
+
+def _held(role: Dict[str, Any]) -> bool:
+    """Whether a role's material is held to a repetition contract: its own "sources", or the user's
+    material_repeat / repeat_consecutive settings (enforced on every role)."""
+    import audio_sources
+    return bool(role.get("sources")) or audio_sources.enforced()
+
+
+def _sourced(role: Dict[str, Any]) -> Dict[str, Any]:
+    """The role as its search runs: held to a contract (_held), one unit a file (different sounds are
+    different files) and found enough for its count (SOURCES_POOL)."""
+    import audio_sources
+    c = audio_sources.contract(role) if _held(role) else None   # the dials alone: chosen as before
+    if c is None:
+        return role
+    out = dict(role)
+    out["per_file"] = 1
+    if c["min"] is not None and not role.get("units"):
+        out["limit"] = max(_role_limit(role), int(np.ceil(c["min"] * SOURCES_POOL)))
+    return out
+
+
+def _files(units: list) -> list:
+    """Each unit's file: what makes it a different sound (two slices of one file are one sound)."""
+    return [os.path.realpath(str(getattr(u, "path", "") or u.key)) for u in units]
+
+
+def _widen(name: str, role: Dict[str, Any], c: Dict[str, Any], need: int, keys, dkeys) -> list:
+    """Up to `need` more units for a role whose count its search could not fill, none of `keys` nor of a
+    sound `dkeys` already has: searched wider (WIDEN_FACTORS, still gated by the words), then the gate
+    lowered (the search's tail), then per_author relaxed, then the role's "wider" words: always other files. Each step that gave some is said
+    (sources_notes); the steps stop as soon as there are enough."""
+    import audio_corpus
+    steps = _sources_said.setdefault(name, {}).setdefault("widened", [])
+    got: list = []
+    seen_k, seen_d = set(keys), set(dkeys)
+
+    def take(units: list, step: str) -> bool:
+        added = 0
+        for u, d in zip(units, _files(units)):
+            if len(got) >= need:
+                break
+            if u.key in seen_k or d in seen_d:
+                continue
+            seen_k.add(u.key)
+            seen_d.add(d)
+            got.append(u)
+            added += 1
+        if added:
+            steps.append(f"{step} +{added}")
+        return len(got) >= need
+
+    def search(**kw) -> list:
+        try:
+            return candidates(name, **kw)
+        except audio_corpus.CorpusError:
+            return []
+
+    base = {k: v for k, v in role.items() if k != "units"}   # the model's choice too few: searched by its words
+    limit = _role_limit(_sourced(base))
+    found: list = []
+    for factor in WIDEN_FACTORS:
+        wide = min(WIDEN_MAX, limit * factor)
+        found = search(limit=wide, spec=base)
+        if take(_gate(found) if found else [], f"search widened to {wide}"):
+            return got
+        if wide >= WIDEN_MAX:
+            break
+    limit = min(WIDEN_MAX, limit * WIDEN_FACTORS[-1])
+    if take(found, "the words' gate lowered"):
+        return got
+    if base.get("per_author"):
+        if take(search(limit=limit, spec={k: v for k, v in base.items() if k != "per_author"}), "per_author relaxed"):
+            return got
+    for words in c["wider"]:
+        if take(search(limit=limit, text=words, spec=base), f'by "{words}"'):
+            return got
+    return got
+
+
+def more(name: str, k: int) -> list:
+    """k more units of the role, none it gave before in this run (a voice whose "repeat" asks for more sounds than
+    it has): material() again with the p it was last called with, widened if need be."""
+    if name not in _roles or k <= 0:
+        return []
+    got = material(_last_p.get(name) or {}, name, n=int(k))
+    return list(got) if isinstance(got, list) else [got]
+
+
+def _placed_files(sources: list) -> int:
+    return len({os.path.realpath(str(s["path"])) for s in sources if s.get("path")})
+
+
+def sources_notes(manifest: Optional[Dict[str, Any]]) -> List[str]:
+    """One line for each role with "sources": what it asked, how many different sounds the run placed, how
+    its search widened, and what fell short (and why: the databases, or the code placing fewer than it took)."""
+    import audio_sources
+    out: List[str] = []
+    by_role: Dict[str, list] = {}
+    for p in (manifest or {}).get("placed") or []:
+        for src in p.get("sources") or []:
+            if src.get("role"):
+                by_role.setdefault(str(src["role"]), []).append(src)
+    for name, spec in _roles.items():
+        c = audio_sources.contract(spec) if isinstance(spec, dict) and _held(spec) else None
+        if c is None:
+            continue
+        if name not in _last_p:   # never asked this run (another plan's role): nothing to say of it (2026-12-13:
+            continue              # 36 false "SHORT by 60 ... only 0" notes, each option for the others' roles)
+        what = "files"
+        placed = _placed_files(by_role.get(name, []))
+        taken_n = len(set(_files(_given_units.get(name, []))))
+        said = _sources_said.get(name, {})
+        line = f"sources: {name}: asked {audio_sources.said(c)}; placed {placed} different {what}"
+        if said.get("widened"):
+            line += "; widened: " + ", ".join(said["widened"])
+        if said.get("held"):
+            line += "; " + said["held"]
+        if c["min"] is not None and placed < c["min"]:
+            if taken_n < c["min"]:
+                line += (f"; SHORT by {c['min'] - placed}: the databases have only {taken_n} under these words, "
+                         "even widened (other words in \"wider\", another database or Freesound give more)")
+            else:
+                line += (f"; SHORT by {c['min'] - placed}: material() gave {taken_n}, the code placed {placed}: "
+                         "place every one (a voice of all of them, enough events)")
+        if c["max"] is not None and placed > c["max"]:
+            line += f"; OVER by {placed - c['max']}: a sound of this role came from outside material()"
+        out.append(line)
+    return out
+
+
 def material(p, name: str, n: Optional[int] = None, becomes=None, prepare: Any = True):
     """The material of a role: one unit, or a list of n. The units chosen for the role come first;
     the rest are picked from the role's search by p's seed and variation, and by the role's own name,
@@ -627,12 +1371,14 @@ def material(p, name: str, n: Optional[int] = None, becomes=None, prepare: Any =
     gets the same unit whichever option shows it.
 
     becomes: what the sound is to become, words or the recipe's own treatment (a function of a
-    Sound that gives a Sound); else the role's "becomes". Then the role also finds by those words,
-    prepares each candidate and measures the best (AUDITION) against its own words as found (a floor:
-    what is not that material is left out); with code, each is also run through it and ranked by
-    what it is and what the code makes of it alike; with words only, by what it is (nothing run on
-    it). The unit's potential says how close it was as found, prepared and after; unit.become(sr)
-    is it treated (code, or toward the words with the role's "hold").
+    Sound that gives a Sound); else the role's "becomes". With code and the role's "becomes" words,
+    the role also finds by those words, prepares each candidate, measures the best
+    (AUDITION) against its own words as found (a floor: what is not that material is left out),
+    runs each through the code and keeps the better half by what it is and what the code makes of
+    it alike. Words alone measure nothing a sound can become, and code alone has nothing to be
+    measured against: either way the role is chosen as found, by its own text, as without becomes
+    (unit.become still treats). The unit's potential says how close it was as found, prepared and
+    after; unit.become(sr) is it treated (the code, or toward the words with the role's "hold").
     Every unit given comes prepared (unit.sound: preparation; raw=True as found): prepare=False, or
     "prepare": false in the role, takes them as found, a dict changes PREPARE's steps."""
     import zlib
@@ -641,12 +1387,28 @@ def material(p, name: str, n: Optional[int] = None, becomes=None, prepare: Any =
     name = plan_role(name, p)
     role = _role(name)
     want = 1 if n is None else max(0, int(n))
+    _last_p[name] = p
+    sources = contract_of(name) if _held(role) else None   # at least / at most so many different files
+    # (the panel's dials alone change only how a voice plays the role's sounds, not which are chosen)
+    asked = want
+    if sources is not None:
+        had = len(_given_units.get(name, []))
+        if sources["min"] is not None and n is not None:
+            want = max(want, sources["min"] - had)
+        if sources["max"] is not None:
+            want = min(want, max(0, sources["max"] - had))
     option, options, variety = _batch["option"], _batch["options"], _batch["variety"]
     how = _how(role, prepare)
     target, treatment = _becoming(role, becomes)
     hold = float(np.clip(float(role.get("hold", HOLD)), 0.0, 1.0))
     meant = treatment   # what unit.become does, tried or not
-    if treatment is not None and not _become["on"]:
+    if isinstance(treatment, str):   # words alone measure nothing a sound can become: chosen as found, by its
+        _selection.setdefault(name, {"plain": True, "words": treatment})   # own text (unit.become goes toward them)
+        treatment = target = None
+    elif callable(treatment) and not target:   # code with no "becomes" words: nothing to measure its result
+        _selection.setdefault(name, {"plain": True, "code only": True})   # against: chosen as found
+        treatment = None
+    elif treatment is not None and not _become["on"]:
         _selection.setdefault(name, {"target": target, "treatment": "the code" if callable(treatment) else "its words",
                                      "found": 0, "rows": [], "chosen": [], "not measured": "become_mode 0"})
         treatment = target = None
@@ -658,6 +1420,7 @@ def material(p, name: str, n: Optional[int] = None, becomes=None, prepare: Any =
     given = list(_taken.get(name, []))
     forced = _placed().get(name, [])   # the instance's use: always placed, after the user's pins
     pinned = [audio_corpus.unit(k, role.get("fields")) for k in list(dict.fromkeys(_pins.get(name, []) + forced))]
+    _measured_as_found(name, role, pinned)   # a pinned unit has what a found one has (its class): a run again is alike
     chosen = [u for u in pinned if u.key not in given][:want]
     order: list = []   # the role's units in the order this run gives them, after the pins
     if len(chosen) < want:
@@ -754,15 +1517,41 @@ def material(p, name: str, n: Optional[int] = None, becomes=None, prepare: Any =
             chosen.append(lead)   # the batch gave it this option (by the mix too): never another database's instead
             have.add(lead.key)
         fresh = [u for u in order if u.key not in given and u.key not in have]
+        if sources is not None:   # different sounds are different files, widened when too few
+            gone = set(_files(_given_units.get(name, []) + chosen))
+            kept: list = []
+            for u, d in zip(fresh, _files(fresh)):
+                if d not in gone:
+                    gone.add(d)
+                    kept.append(u)
+            fresh = kept
+            if len(fresh) < want - len(chosen):
+                fresh += _widen(name, role, sources, want - len(chosen) - len(fresh),
+                                {u.key for u in fresh} | set(given) | have, gone)
         if role.get("follow"):   # spread over the levels its mask reaches (the database_mix not held here)
             chosen += _along(name, role, fresh, want - len(chosen), chosen)
         else:
             chosen += _by_mix(fresh, want - len(chosen), chosen)
+        if len(chosen) < want and sources is not None and (chosen or _given_units.get(name)):
+            # held: never the same sound again to fill a count (the role's own come back in turn, below)
+            _sources_said.setdefault(name, {})["short"] = True
+            want = len(chosen)
         if len(chosen) < want:   # every match given already: from the start again
             have = {u.key for u in chosen}
             again = [u for u in pinned + order if u.key not in have]
             chosen += list({u.key: u for u in again}.values())[:want - len(chosen)]
     keys = _taken.setdefault(name, [])
+    if sources is not None:
+        mine = _given_units.setdefault(name, [])
+        mine += [u for u in chosen if u.key not in {g.key for g in mine}]
+        if len(chosen) < asked and mine:   # the count held: the role's own sounds again, in turn
+            if sources["max"] is not None and len(mine) >= sources["max"]:
+                _sources_said.setdefault(name, {})["held"] = (f"held at {sources['max']}: the recipe asked for more, "
+                                                              "its sounds come back")
+            turn = _sources_said.setdefault(name, {}).get("turn", 0)
+            extra = [mine[(turn + k) % len(mine)] for k in range(asked - len(chosen))]
+            _sources_said[name]["turn"] = turn + len(extra)
+            chosen = chosen + extra
     if role.get("follow"):   # each sound the mask level it stands for (ev.follow reads it)
         ranges = _follow_ranges.get(name) or along_ranges(role, chosen)
         for u in chosen:
@@ -782,12 +1571,58 @@ def material(p, name: str, n: Optional[int] = None, becomes=None, prepare: Any =
         for u in chosen:
             about.setdefault(str(u.key), describe_unit(u))
         _record_measures(record, role, chosen)
+        paths = record.setdefault("paths", [])
+        paths += [str(getattr(u, "path", u.key)) for u in chosen if str(getattr(u, "path", u.key)) not in paths]
+        record["files"] = len(paths)
+        if heard_said(name):
+            record["heard"] = heard_said(name)
+        if _per_author_said.get(name):
+            record["authors"] = _per_author_said[name]
     if not chosen and want:
         raise audio_corpus.CorpusError(f"the material {name} found nothing: widen its search in the recipe's .json")
     return chosen[0] if n is None else chosen
 
 
 PITCHED_HARDLY = 0.4   # pitched under this: a sound with hardly a pitch (Selection's line, tune_to)
+SCORE_SHORT = 0.5      # a note asked for a pitch and a length sounding under this share of its length ...
+SCORE_TAPE = 2.0       # ... its sound made this many times faster (and shorter) by the tuning, or ...
+SCORE_BLIP_MS = 120.0  # ... sounding less than this: heard as a missing note, not a short one
+SCORE_LEVEL_NOTE = "level: "   # worker.LEVEL_NOTE: send_buffer_process refuses a render on such notes (twice a prompt)
+
+
+def score_notes(events, played: List[Dict[str, Any]], label: str = "", voices: Optional[int] = None) -> List[str]:
+    """What of the events asked for a pitch and a length (a score's notes) did not sound as written, as level
+    notes (refused as "hardly heard where it should sound"): notes under SCORE_SHORT of their length that the tape
+    tuning made SCORE_TAPE times shorter or that last under SCORE_BLIP_MS (2026-12-12: bird slices of 0.5 s moved
+    +3697 cents played 71 ms of 2200, the row's notes heard as missing; a 300 ms pluck at its own speed is a
+    choice, not refused), and notes a voices= cap left out."""
+    out: List[str] = []
+    where = f"play{f' {label}' if label else ''}"
+    scored = [e for e in played if e.get("pitch") is not None and e.get("length_ms")]
+    cut = []
+    for e in scored:
+        n, want = float(e.get("duration_ms") or 0.0), float(e["length_ms"])
+        speed = 2.0 ** (float(e.get("cents") or 0.0) / 1200.0)
+        if n < SCORE_SHORT * want and (speed >= SCORE_TAPE or n < SCORE_BLIP_MS):
+            cut.append((e, n, want, speed))
+    if cut:
+        e, n, want, speed = min(cut, key=lambda c: c[1] / c[2])
+        shifts = [float(c[0].get("cents") or 0.0) for c in cut]
+        taped = [c for c in cut if c[3] >= SCORE_TAPE]
+        out.append(f"{SCORE_LEVEL_NOTE}{where}: {len(cut)} of {len(scored)} notes sound under "
+                   f"{SCORE_SHORT:.0%} of their length, heard as missing (the note at {float(e['at_ms']):.0f} ms: "
+                   f"{n:.0f} ms of {want:.0f})"
+                   + (f": {len(taped)} moved to their pitch as a tape, up to {max(shifts):+.0f} cents, so many times faster "
+                      "and shorter (at +1200 twice, at +3600 eight times): the sounds' own pitch is far under the notes'"
+                      if taped else ": their sounds are far shorter than the notes")
+                   + ". Choose material that lasts its notes and lies near their register (the role's where/rank on "
+                   "\"duration_ms\" and \"pitch\"; the measures' pitch reads up to ~10700 mc, 4 kHz), or move the notes' "
+                   "register toward the material, or make each sound last its note before it is tuned (s.hold, s.stretch)")
+    asked = [e for e in events if e.get("pitch") is not None]
+    if voices is not None and asked and len(scored) < len(asked):
+        out.append(f"{SCORE_LEVEL_NOTE}{where}: {len(asked) - len(scored)} of {len(asked)} notes of the score not played: "
+                   f"voices={int(voices)} at most at once left them out")
+    return out
 MEASURES_SHOWN = 4   # the Selection's measures line: at most so many descriptors of a role's chosen units
 NOT_MEASURES = {"start_ms", "end_ms", "duration_ms", "id", "file", "parent", "level", "path", "name", "tag", "tag_min"}
 
@@ -795,10 +1630,11 @@ NOT_MEASURES = {"start_ms", "end_ms", "duration_ms", "id", "file", "parent", "le
 def role_measures(role: Dict[str, Any]) -> List[str]:
     """The descriptors a role asks of its sounds (its rank's, then its where's), and pitched: what the
     Selection shows of each chosen unit, so the model reads whether the sounds are what the role wants."""
-    keys = [k for k in (role.get("rank") or {}) if k != "match"]
+    keys = ["class", "class_clarity"] if role.get("classes") else []   # which class each is, and how surely
+    keys += [k for k in (role.get("rank") or {}) if k != "match"]
     keys += [k for k in (role.get("where") or {}) if k not in NOT_MEASURES]
     keys += list(role.get("unwanted") or {})
-    return list(dict.fromkeys(keys + ["pitched"]))[:MEASURES_SHOWN]
+    return list(dict.fromkeys(keys + ["pitched"]))[:MEASURES_SHOWN + (2 if role.get("classes") else 0)]
 
 
 def _record_measures(record: Dict[str, Any], role: Dict[str, Any], chosen: list) -> None:
@@ -819,8 +1655,8 @@ def _record_measures(record: Dict[str, Any], role: Dict[str, Any], chosen: list)
             got = {k: u.get(k) for k in keys}
         except Exception:  # noqa: BLE001 - a database without one of them: left out
             got = {}
-        got = {k: (round(float(v), 3) if isinstance(v, (int, float)) and not isinstance(v, bool) else None)
-               for k, v in got.items()}
+        got = {k: (round(float(v), 3) if isinstance(v, (int, float)) and not isinstance(v, bool)
+                   else v if isinstance(v, str) else None) for k, v in got.items()}
         if role.get("rank") and getattr(u, "rank_score", None) is not None:
             got["rank"] = round(float(u.rank_score), 2)
         values[str(u.key)] = got
@@ -832,10 +1668,12 @@ def _measures_line(r: Dict[str, Any]) -> str:
     if not keys or not values:
         return ""
     ranked = any("rank" in v for v in values.values())
-    f = lambda v: "-" if v is None else (f"{v:.2f}" if abs(v) < 10 else f"{v:.0f}")   # noqa: E731
+    f = lambda v: "-" if v is None else v if isinstance(v, str) else (f"{v:.2f}" if abs(v) < 10 else f"{v:.0f}")   # noqa: E731
     parts = [f"{k} " + " ".join(f(v.get(c)) for c in keys) + (f" rank {v['rank']:.2f}" if ranked and "rank" in v else "")
              for k, v in values.items()]
-    out = f"  measures ({', '.join(keys)}{', rank 0..1' if ranked else ''}) of the {len(values)} chosen: " + "; ".join(parts)
+    files = r.get("files")
+    out = (f"  measures ({', '.join(keys)}{', rank 0..1' if ranked else ''}) of the {len(values)} chosen"
+           + (f" ({files} different files)" if files else "") + ": " + "; ".join(parts))
     if r.get("unwanted"):
         out += f" ({r['unwanted']}, among the chosen)"
     if r.get("sanity") and r.get("damaged"):   # said only when one is: the check being on is no news
@@ -844,6 +1682,16 @@ def _measures_line(r: Dict[str, Any]) -> str:
     low = [k for k, v in values.items() if (v.get("pitched") is not None and v["pitched"] < PITCHED_HARDLY)]
     if r.get("asks pitch") and low:
         out += f" ({len(low)} of them hardly pitched: pitched under {PITCHED_HARDLY:.2f})"
+    c = r.get("classes")
+    if c:   # what the classes were made of, and what they kept: wrong examples are given by key instead
+        out += (f"\n  classes: {c.get('kept', 0)} of {c.get('found', 0)} found kept; examples: "
+                + "; ".join(f"{n} from {', '.join(ex[:4])}{' ...' if len(ex) > 4 else ''}"
+                            for n, ex in (c.get("examples") or {}).items())
+                + (f"; check (each example by the others): {c['check']}" if c.get("check") else ""))
+    if r.get("heard"):
+        out += f"\n  heard: {r['heard']}"
+    if r.get("authors"):
+        out += f"\n  authors: {r['authors']}"
     return out
 
 
@@ -1347,6 +2195,18 @@ class Sound:
         import soxr
         return soxr.resample(self.samples, self.sr, sr, quality="HQ").astype(np.float32)
 
+    def _extension(self, name: str, params: Dict[str, Any]) -> Any:
+        """s.<name>(...) of a user's extension (audio_ext): a process gives a Sound, a segment the segments
+        (each with its "sound", the slice), a measure its dict. A failure gives what stands in for it."""
+        import audio_ext
+        entry = audio_ext.offered(name)
+        got = audio_ext.call(name, self.samples, self.sr, **params)
+        if entry["slot"] == "process":
+            return self._made(got, "extension " + name, dict(params), [])
+        if entry["slot"] == "segment":
+            return [{**seg, "sound": self.slice(seg["start_ms"], seg.get("end_ms"))} for seg in got]
+        return got
+
     def _made(self, samples, op: str, args: Dict[str, Any], others: Sequence["Sound"]) -> "Sound":
         sources = list(self.sources)
         for o in others:
@@ -1370,9 +2230,16 @@ class Sound:
                                  self.history + made.history[-1:])
                 return made
             return effect
+        import audio_ext
+        if audio_ext.offered(name) is not None:   # the user's extension of that name: its answer checked (audio_ext)
+            return lambda **params: self._extension(name, params)
         fn = (getattr(ae, name, None) if name in ae.__all__ else getattr(at, name, None) if name in at.__all__
               else getattr(ac, name, None) if name in ac.__all__ else None)   # the engines first
         if not callable(fn):
+            why = audio_ext.quarantined(name)
+            if why:   # the user's extension, not used in this run: say so, not that it does not exist
+                raise AttributeError(f"s.{name}: the extension {name} is quarantined: {why}; rescan_extensions "
+                                     "(or a change to its file) lifts it")
             raise AttributeError(f"a Sound has no {name}: not a function of audio_engines, audio_plugins, audio_treat "
                                  "or audio_core")
         params = list(inspect.signature(fn).parameters.values())
@@ -1471,13 +2338,15 @@ def declared_layers() -> Dict[str, Dict[str, Any]]:
 
 def voice(sounds, pick="shuffle", blend=True, vary: float = 0.3, variants: int = 6, pitch_spread: float = 0.0,
           gain_spread_db: float = 2.0, reverse: float = 0.0, length_ms=None, fade_ms=None, hybrids: int = 24,
-          treat=None, fx=None, fx_of=None):
+          treat=None, fx=None, fx_of=None, morph="model"):
     """What each event is: an instrument made of a pool of sounds (units, Sounds, or a list: many
     files, a route, one file's attacks: s.pieces() or unit.children("attack")), never sounding twice
     alike. pick "shuffle" (each before any again, never one twice in a row), "random", "order",
     "position" (the events' position 0..1 along the list; an event between two a true morph of
     them), "hybrid" (the pool becomes `hybrids` morphs of random pairs, each at an amount within
-    blend=[low, high]: every event a sound no recording has). vary 0..1: every sound exists as
+    blend=[low, high]: every event a sound no recording has). morph: what a blend of two is: "model"
+    (resynthesised between them: a sound neither has, artificial on voices and other natural sounds) or "mix"
+    (both recordings heard as they are, the blend their balance). vary 0..1: every sound exists as
     `variants` round-robin variants (speed, colour, attack, length, level; 0: the recording each
     time). treat=lambda s: <calls>: once on every sound of the pool (and every hybrid), before the
     variants. Per event: pitch_spread ±cents (as a tape), gain_spread_db, reverse (its chance),
@@ -1511,7 +2380,7 @@ def voice(sounds, pick="shuffle", blend=True, vary: float = 0.3, variants: int =
         if not isinstance(s, Sound) and not hasattr(s, "sound"):
             raise TypeError("voice: Sounds or units, so that their sources are kept")
     return audio_events.Voice(made, pick, blend, vary, variants, pitch_spread, gain_spread_db, reverse, length_ms,
-                              fade_ms, hybrids, treat, fx, fx_of, groups=groups)
+                              fade_ms, hybrids, treat, fx, fx_of, groups=groups, morph=morph)
 
 
 TAIL_DB = -60.0   # what goes past a fixed length louder than this is faded inside it, not cut
@@ -1675,6 +2544,21 @@ class Canvas:
             out += lay.placed
         return out
 
+    def sounds_placed(self) -> int:
+        """How many different sounds this canvas (a layer) and its layers place: every recording's part
+        once (a unit, a file's slice), however often it plays; a placement of no recording counts once.
+        What the panel says of a layer ("5 sounds" once said its 5 calls of 60 sounds, 2026-12-11)."""
+        seen, bare = set(), 0
+        for p in self.placed:
+            got = [(s.get("unit"), s.get("path"), s.get("start_ms"), s.get("end_ms")) for s in p.get("sources") or []]
+            seen.update(got)
+            bare += 0 if got else 1
+        return len(seen) + bare
+
+    def files_placed(self) -> int:
+        """How many different files this canvas (a layer) and its layers place."""
+        return len({s["path"] for p in self.placed for s in p.get("sources") or [] if s.get("path")})
+
     @property
     def end_ms(self) -> float:
         return max((p["at_ms"] + p["duration_ms"] for p in self.placed), default=0.0)
@@ -1815,7 +2699,7 @@ class Canvas:
         """The event list of a span (time, before any sound): density events a second (a curve:
         thickening, an accelerando, a stream dying away), regularity 0 chance .. 1 a grid, bursts
         events in a cluster ([3, 7]) with burst_ms between them; times=[ms ...] or another list's
-        events instead. edges: a mask (its sharp rises), its edges(), or ms: an event exactly at each,
+        events instead, or a score mask (ac.mask("<score>"): each note an event, its pitch, length and velocity). edges: a mask (its sharp rises), its edges(), or ms: an event exactly at each,
         its "edge" field the jump. From start_ms to end_ms (default: the canvas's length). Then
         events.set(field, value), events.thin(keep), events.every(n), and layer.play(events, voice)."""
         import audio_events
@@ -1862,6 +2746,16 @@ class Canvas:
             out[:len(y)] += y
             out[:len(wet)] += wet
             y = out
+        for line in score_notes(events, played, label, voices):
+            if line not in _measure_notes:
+                _measure_notes.append(line)
+        untuned = [e for e in played if e.get("untuned")]
+        if untuned:   # events asked for a pitch (a score's) their sound has none of: played as found
+            line = (f"play{f' {label}' if label else ''}: {len(untuned)} of {len(played)} events asked for a pitch, but "
+                    f"their sound has none (pitched under {PITCHED_HARDLY:.2f}): played untuned. Rank the role for "
+                    f"\"pitched\" when the pitches matter")
+            if line not in _measure_notes:
+                _measure_notes.append(line)
         sources: List[Dict[str, Any]] = []
         for i in used:
             sources += [x for x in voice.sources(i) if x not in sources]
@@ -2151,13 +3045,32 @@ class Canvas:
         if not hasattr(self, "rendered_ms"):
             self.render()
         layers = {lay.path: {**({"text": lay.text} if lay.text else {}), "gain_db": lay.gain_db, "pan": _plain(lay.pan),
-                             "sounds": len(lay._own), **({"master": list(lay.mastered)} if lay.mastered else {})}
+                             "sounds": lay.sounds_placed(), "files": lay.files_placed(),
+                             **({"master": list(lay.mastered)} if lay.mastered else {})}
                   for lay in self.all_layers()}
         return {"sr": self.sr, "channels": self.channels, "duration_ms": getattr(self, "rendered_ms", round(self.end_ms, 2)),
                 "trim_db": getattr(self, "trim_db", 0.0), "files": files, "placed": placed,
                 **({"layers": layers} if layers else {}), **({"master": list(self.mastered)} if self.mastered else {}),
                 **({"focus": self.focused} if getattr(self, "focused", None) else {}),
-                **({"buses": self._bus_manifest()} if self.buses else {})}
+                **({"buses": self._bus_manifest()} if self.buses else {}),
+                **({"repeats": self._repeats()} if self._repeats() else {})}
+
+    def _repeats(self) -> Dict[str, Dict[str, int]]:
+        """{layer: {"events", "sounds", "most"}}: how many events its play() calls made, from how many different
+        sounds of their voices, and how often the most played one came back (a blend counts as both)."""
+        out: Dict[str, Dict[str, int]] = {}
+        for c in [self] + self.all_layers():
+            counts: Dict[tuple, int] = {}
+            events = 0
+            for st in getattr(c, "streams", []):
+                for e in st.get("events") or []:
+                    events += 1
+                    for i in (e.get("sound"), e.get("with")):
+                        if isinstance(i, (int, np.integer)):
+                            counts[(id(st.get("voice")), int(i))] = counts.get((id(st.get("voice")), int(i)), 0) + 1
+            if events:
+                out[c.path or "(canvas)"] = {"events": events, "sounds": len(counts), "most": max(counts.values(), default=0)}
+        return out
 
     def _bus_manifest(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
@@ -2701,10 +3614,11 @@ def process(sound, spec, sr: Optional[float] = None, fit: bool = True, leash: Op
 
 # ── Becomes: material chosen for what it can be made into ───────────────── #
 # A sound designer does not take the sound that already is the result: a drawer of cutlery can become
-# a shimmering bell. A role says what its sound becomes ("becomes": words in the .json, or
-# material(p, role, becomes=<words or the recipe's own treatment>)); material then finds by both
-# the role's words and those, prepares each candidate (prepare), tries the best of them through the
-# treatment and ranks them by how close the result comes: as found -> prepared -> after.
+# a shimmering bell. A role says what its sound becomes ("becomes": words in the .json) and the
+# recipe gives the treatment that makes it (material(p, role, becomes=<the treatment as code>));
+# material then finds by both the role's words and those, prepares each candidate (prepare), tries
+# the best of them through the treatment and ranks them by how close the result comes: as found ->
+# prepared -> after. Words alone try nothing: the role is chosen as found.
 
 PREPARE = {"trim": True, "low_hz": 30.0, "parts": True, "dereverb": 0.0, "level": True}   # a role's "prepare" changes any
 LEVEL_LUFS = -23.0     # prepare: every unit at this loudness (its active part, BS.1770 gated), so a recipe's gain_db
@@ -2956,9 +3870,9 @@ def _trials(units: list, job, deadline: float, run: list) -> List[tuple]:
 def _audition(name: str, role: Dict[str, Any], units: list, target: str, treatment, p, how,
               count: int, hold: float) -> tuple:
     """(the candidates tried, best first; the others): see material's becomes. Each candidate is
-    measured as found against the role's own words (what it is: the floor) and, with the recipe's own
-    treatment (code), once after it; ranked by what it is and what the code makes of it alike. With
-    words only, by what it is alone: nothing is run on it (unit.become still goes toward the words).
+    measured as found against the role's own words (what it is: the floor) and once after the
+    recipe's own treatment (code); ranked by what it is and what the code makes of it alike (material
+    sends words alone around it: ranked by what each is, they chose nothing a plain search does not).
     Several at once (_workers); what was tried is remembered."""
     import time
     record: Dict[str, Any] = {"target": target, "treatment": "the code" if callable(treatment) else "its words",
@@ -2995,7 +3909,8 @@ def _audition(name: str, role: Dict[str, Any], units: list, target: str, treatme
                     _auditions.clear()
                 _auditions[key] = out[u.key] = r
         return out
-    pool = units[:count]
+    pool = _own_first(units, own, count) if own else units[:count]
+    record["screened"] = len(units[:count * OWN_SCREEN]) if own else 0
     results = tried(pool, started + AUDITION_SECONDS)
     if not results and errors and callable(treatment):
         raise errors[0]   # the treatment fails on every candidate: the recipe's code, not its material
@@ -3046,6 +3961,44 @@ def _audition(name: str, role: Dict[str, Any], units: list, target: str, treatme
     return [u for u, _ in scored], untried
 
 
+OWN_SCREEN = 4   # becomes: of so many times the audition's count, those close enough to the role's own words
+                 # (OWN_FLOOR, by their stored embedding: no rendering) are tried first. Without it half the
+                 # tries went to the becomes words' matches, which already sound like the result and fall
+                 # under the floor after the treatment ran on them (2026-12-11 review)
+
+
+def _stored_closeness(corpus, u, words: str) -> Optional[float]:
+    """_closeness of a unit as found to words, from its stored embedding (None: none kept here)."""
+    e = _stored_embedding(corpus, u) if corpus is not None else None
+    if e is None:
+        return None
+    try:
+        w = corpus._words(words)
+        files = _sorted_against(corpus, ("text", words), w)
+        return float(np.searchsorted(files, float(e @ w)) / max(len(files), 1))
+    except Exception:  # noqa: BLE001 - not measurable as stored: tried as before
+        return None
+
+
+def _own_first(units: list, own: str, count: int) -> list:
+    """The `count` candidates a becomes audition tries: among the first count x OWN_SCREEN, those at
+    OWN_FLOOR or more to the role's own words as found (or not measurable without rendering) in their
+    order, then the others closest first. Nothing stored to screen by: the first `count`, as before."""
+    corpus = _measurer()
+    head = units[:count * OWN_SCREEN]
+    scores = {}
+    for u in head:
+        v = _stored_closeness(corpus, u, own)
+        if v is not None:
+            scores[u.key] = v
+    if not scores:
+        return units[:count]
+    passing = [u for u in head if scores.get(u.key, OWN_FLOOR) >= OWN_FLOOR]
+    keys = {u.key for u in passing}
+    rest = sorted((u for u in head if u.key not in keys), key=lambda u: -scores.get(u.key, 0.0))
+    return (passing + rest)[:count]
+
+
 def _recall(name: str, role: Dict[str, Any], target: Optional[str], skip: set) -> list:
     """The role's candidates: found by its own search and, when its sound is to become something
     else, by those words too, taken in turn (the raw source and what is like the result)."""
@@ -3079,13 +4032,14 @@ def role_plans(role: Any) -> List[str]:
 
 def _becoming(role: Dict[str, Any], becomes) -> tuple:
     """(target words, treatment) of a role: material's becomes (words or code), else the role's
-    "becomes"; with code but no words, the role's own text. Never the layer's text: a role that says
-    nothing of what it becomes is chosen as found (every option of every plan pulled toward one
-    caption is what made options alike)."""
+    "becomes"; code with no words: (None, the code). Never the role's own text as the target: the
+    treatment's result measured against what the sound already is ranks first the candidates it
+    changes least. Never the layer's text: a role that says nothing of what it becomes is chosen as
+    found (every option of every plan pulled toward one caption is what made options alike)."""
     words = becomes if isinstance(becomes, str) else role.get("becomes") if isinstance(role.get("becomes"), str) else None
+    words = words or None
     fn = becomes if callable(becomes) else None
-    target = words or (role.get("text") if fn is not None else None)
-    return target, (fn or words if target else None)
+    return words, (fn if fn is not None else words)
 
 
 def become(unit, sr: float = 48000):
@@ -3119,7 +4073,13 @@ def selection_line() -> str:
         picked = list(r.get("chosen") or [])
         measures = _measures_line(r)
         if r.get("plain"):
-            lines.append(f"- {name}: chosen as found (no becomes: nothing tried)"
+            why = (f'becomes "{r["words"]}" in words: nothing tried, unit.become(sr) goes toward them; '
+                   "becomes=<the treatment as code> chooses for what it becomes" if r.get("words")
+                   else 'becomes=<code> but the role has no "becomes" words: nothing to measure what the code '
+                   'makes against, nothing tried (unit.become(sr) runs the code); give the role "becomes": '
+                   '"<what it is made into>" to choose for it' if r.get("code only")
+                   else "no becomes: nothing tried")
+            lines.append(f"- {name}: chosen as found ({why})"
                          + (": " + "; ".join(named(k) for k in picked[:4]) if picked else ""))
             if measures:
                 lines.append(measures)
@@ -3395,4 +4355,4 @@ __all__ = ["Sound", "Canvas", "rng", "source", "set_rng", "manifest_of", "materi
            "set_batch", "batch", "taken", "set_layers", "declared_layers", "closeness", "toward", "against", "WAYS",
            "prepare", "preparation", "apply_preparation", "become", "selection", "selection_line", "PREPARE",
            "set_become", "process", "process_tools", "plan_role", "PROCESS_LEASH", "PROCESS_FIT_MS",
-           "order_by", "pick_by", "scale_by", "tune_to"]
+           "order_by", "pick_by", "scale_by", "tune_to", "classify"]

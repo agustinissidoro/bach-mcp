@@ -636,7 +636,7 @@ Panel.prototype.place = function (width, compact, s, extra) {
   this.width = width;
   this.rows = [];
   var p = { autoDump: null, process: null, within: null, bypass: null, mute: null, capture: null, mode: null, only: null,
-    snap: null, reset: null, presets: [], sections: [] };
+    snap: null, reset: null, remove: null, presets: [], sections: [] };
   var audio = this.audio();
   this.places = p;
   var inner = width - 2 * m.pad;
@@ -652,6 +652,10 @@ Panel.prototype.place = function (width, compact, s, extra) {
   if (this.buffer() || (!this.knobs() && !this.autoDump)) {
     p.process = { x: left - v(4) - v(52), y: (k.title - k.button) / 2, w: v(52), h: k.button };
     left = p.process.x;
+  }
+  if (this.buffer()) {   // a buffer's: the instance removed ("remove")
+    p.remove = { x: left - v(4) - v(50), y: (k.title - k.button) / 2, w: v(50), h: k.button };
+    left = p.remove.x;
   }
   if (!this.items.length && !this.title && !this.type) return y + k.row + k.status;
   if (this.hasBypass()) {
@@ -875,7 +879,7 @@ Panel.prototype.paint = function (g, width, height) {
   box(g, 0, 0, width, k.title, THEME.header);
   box(g, 0, k.title - 1, width, 1, THEME.line);
   var kindText = this.title || this.type ? this.type || "generator" : "";  // a buffer's too: "buffer"
-  var titleLeftmost = p.mute || p.bypass || p.process || p.autoDump;
+  var titleLeftmost = p.mute || p.bypass || p.remove || p.process || p.autoDump;
   var titleRight = titleLeftmost ? titleLeftmost.x - v(6) : width - k.pad;
   if (kindText) {
     var kw = v(kindText.length * 6 + 14);
@@ -913,6 +917,7 @@ Panel.prototype.paint = function (g, width, height) {
   if (p.bypass) button(g, p.bypass, this.bypass ? "bypassed" : "bypass", this.bypass, this.hot(p.bypass), C);
   if (p.autoDump) button(g, p.autoDump, "auto dump", this.autoDump, this.hot(p.autoDump), C);
   if (p.process) button(g, p.process, "process", false, this.hot(p.process), C);
+  if (p.remove) button(g, p.remove, "remove", false, this.hot(p.remove), C);
   for (var q = 0; q < p.sections.length; q++) {
     var sec = p.sections[q];
     var text = sec.text.toUpperCase(), tc = THEME.faint;
@@ -1166,6 +1171,10 @@ Panel.prototype.mouseDown = function (x, y, mods) {
     if (mods.shift) return [["preset", n, "save"]];
     if (mods.alt) return held ? [["preset", n, "remove"]] : [];
     return held ? [["preset", n, "recall"]] : [];
+  }
+  if (p.remove && inside(p.remove, x, y)) {
+    this.press(p.remove);
+    return [["remove"]];
   }
   if (p.bypass && inside(p.bypass, x, y)) {
     this.press(p.bypass);

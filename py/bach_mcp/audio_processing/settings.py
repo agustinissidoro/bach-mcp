@@ -25,6 +25,10 @@ The settings of a buffer instance, set from Max one at a time:
     <name> buffer_settings rubber_band_model r2 | r3
     <name> buffer_settings placed_time_limit <seconds>
     <name> buffer_settings length_ms <ms>
+    <name> buffer_settings material_repeat -1 | <0..1>
+    <name> buffer_settings repeat_consecutive -1 | <0..1>
+    <name> buffer_settings extensions 1 | 0
+    <name> buffer_settings extension_use none | <job> core | <job> <extension> ...
     <name> buffer_settings use_only none | [add | remove] <unit, file or folder> ...
     <name> buffer_settings use none | [add | remove] <unit, file or folder> ...
     <name> buffer_settings database_mix none | <share> <share> ...
@@ -89,9 +93,10 @@ freesound           1: Freesound among the soundfile_sources (the same as naming
                     day's (Freesound allows 2000 a day).
 
 freesound_candidates  how many sounds a whole run may bring from the Freesound API (15 by default,
-                    1 to 150), shared by the roles it searches, the neediest first; sounds already
-                    in freesound.db do not count. The freesound tool's own search and similar take
-                    it as their size.
+                    1 to 1000), shared by the roles it searches, the neediest first; sounds already
+                    in freesound.db do not count. Over 150 a search is asked page by page (a request
+                    each). A role searched before for fewer is searched again. The freesound tool's
+                    own search and similar take it as their size, 150 at most.
 
 material_exclude    the sounds the material roles never draw: units by their key (12 in the
                     instance's own database, freesound:12 in another, as the panel names them; a
@@ -154,12 +159,12 @@ style_reference     the sounds whose style the results should have (audio_style)
                     "style": true draws the units closest to it. The same words as material_use
                     (add, remove, none). Saved with the recipe ("style_reference"). Default: none.
 
-become_mode         1 (the default): a material role that says what its sound becomes (its
-                    "becomes", the layer it feeds, material(..., becomes=...)) has its best
-                    candidates tried through that treatment and is chosen by the result
-                    (audio_compose: a few seconds per role the first time). 0: chosen as
-                    found, nothing tried: faster, but not for what the sound can become.
-                    unit.become(sr) still treats it. Saved with the instance's settings.
+become_mode         1 (the default): a material role whose recipe gives the treatment that
+                    transforms it (material(..., becomes=<code>)) has its best candidates tried
+                    through that treatment and is chosen by the result (audio_compose: a few
+                    seconds per role the first time); a "becomes" in words alone tries nothing.
+                    0: chosen as found, nothing tried: faster, but not for what the sound can
+                    become. unit.become(sr) still treats it. Saved with the instance's settings.
 
 listen              0 (the default): send_buffer_process renders every plan once (the options Max plays)
                     and refuses a plan that fails, is silent or clips; nothing else is measured, so
@@ -212,6 +217,26 @@ length_ms           how long every result lasts, in ms (0 by default: not set). 
                     is made that long whatever length the code gives it, and a result that is not a Canvas
                     is cut (faded) or filled with silence to it. Saved with the instance's settings.
 
+material_repeat     -1 (the default): the model decides how much each material role's sounds come back (its
+                    "sources" "repeat", audio_sources). 0..1: enforced on every role, whatever the recipe says:
+                    0 every event a sound not heard before (the search widens for more), 1 as few as fit
+                    (one sound, two that alternate). His call 2026-12-11. Saved with the instance's settings.
+
+repeat_consecutive  -1 (the default): the model decides ("sources" "consecutive"). 0..1: enforced on every
+                    role: the chance the next event keeps the sound before it, 0 never twice in a row, 1 each
+                    sound its whole share in one run (loops, stutters). Saved with the instance's settings.
+
+extensions          1 (the default): the user's extensions (<playground>/extensions, extensions.py) are on for
+                    this instance: the model is told of the ones it may call (with the settings, each
+                    prompt), the jobs they replace are theirs, their measures are measures. 0: none of it,
+                    the core alone, as if the folder were empty. Saved with the instance's settings.
+
+extension_use       none (the default): every core job a user's extension REPLACES (<playground>/extensions,
+                    extensions.py: formants, onsets) is done by that extension. <job> core: that job by the
+                    core's own code for this instance (to hear both, A/B); <job> <extension>: by that one
+                    (it must replace the job). Pairs may follow each other: formants core onsets core.
+                    Saved with the instance's settings.
+
 They shape what the model is told (prompt_block), what send_buffer_process's check refuses
 (buffer_process_tools.static_check), what the freesound tool refuses, and how the runner runs.
 No numpy here: the hub reads it.
@@ -237,7 +262,7 @@ KEYS = ("soundfile_sources", "soundfile_sources_exclude", "fx", "fx_exclude", "v
         "explore", "channels", "freesound", "freesound_candidates", "material_exclude", "negative_prompt", "style_reference",
         "become_mode", "use_only", "use_only_recursive", "use", "database_mix", "database_level", "allow_vst", "listen",
         "sanity_check", "freesound_write_with_preview", "rubber_band_model", "placed_time_limit",
-        "length_ms")
+        "length_ms", "material_repeat", "repeat_consecutive", "extensions", "extension_use")
 RUBBER_BAND_MODELS = ("r2", "r3")   # audio_treat.RUBBER_BAND_MODELS
 RUBBER_BAND_MODEL = "r2"   # his call 2026-12-08: the faster engine by default
 PLACED_TIME_LIMIT = 600.0   # seconds of sound placed in one option (audio_compose.PLACED_LIMIT); 0: no limit
@@ -245,7 +270,7 @@ LEVELS = ("file", "section", "attack", "event", "layer", "phase", "grid")   # au
 DEFAULT_DB = ""  # the database of bachmcp.toml, found by the worker (audio_corpus.database_path)
 MAX_VARIATIONS = 64
 FREESOUND_CANDIDATES = 15   # sounds per Freesound search, by default
-MAX_FREESOUND_CANDIDATES = 150   # Freesound's largest page
+MAX_FREESOUND_CANDIDATES = 1000   # freesound.MAX_RESULTS (more than a page of 150: asked page by page)
 VARIATIONS = 6       # a run's options, by default
 PLANS = 1            # plans a prompt pre-composes, by default (his call 2026-12-06: options differ by material)
 MAX_PLANS = 12       # recipe_spec.MOST_PLANS
@@ -306,6 +331,32 @@ def parse_source(word: str, playground: str = "") -> Source:
     return ("path", path, "")
 
 
+NEGATIONS = {"no", "not", "without", "never", "avoid", "less", "fewer", "nor", "don't", "dont", "isn't", "too"}
+
+
+def negative_in_prompt(terms: List[str], text: str) -> List[Tuple[str, str]]:
+    """[(term, the prompt's word)] for each negative term a word of which (4 letters or more, plural or
+    -ed/-ing/-y alike, not a GENERIC one) the prompt uses not right after a negation ("no", "without" ... within
+    3 words). Negated terms (NEGATED) are left out."""
+    words = re.findall(r"[a-z']+", str(text or "").lower())
+
+    def stem(w: str) -> str:
+        for end in ("ing", "ed", "es", "s", "y"):
+            if w.endswith(end) and len(w) - len(end) >= 4:
+                return w[:-len(end)]
+        return w
+    out = []
+    for t in terms:
+        if NEGATED.match(t):   # "non-pitched": the prompt's "pitch" asks for what the term keeps, not against it
+            continue
+        keys = {stem(w) for w in re.findall(r"[a-z]+", t.lower()) if len(w) >= 4 and w not in GENERIC}
+        for i, w in enumerate(words):
+            if stem(w) in keys and not NEGATIONS & set(words[max(0, i - 3):i]):
+                out.append((t, w))
+                break
+    return out
+
+
 def negative_terms(text: str) -> List[str]:
     """A negative prompt's terms: "delay, music; a dog barking" -> ["delay", "music", "a dog barking"]."""
     return [t.strip() for t in re.split(r"[,;\n]", text or "") if t.strip()]
@@ -337,10 +388,17 @@ for _word, _verbs in {"delay": {"echo"}, "echoes": {"echo"}, "flanger": {"modula
     RELATED[_word] = RELATED.get(_word, set()) | _verbs
 
 
+NEGATED = re.compile(r"^\s*(non|no|not|without|un|anti)\b[\s-]*", re.I)
+GENERIC = {"sound", "sounds", "noises", "recording", "recordings", "audio", "sample", "samples", "clip", "clips",
+           "type", "kind", "kinds", "like", "very", "much", "many", "effect", "effects", "make", "made"}
+
+
 def negative_calls(terms: List[str]) -> FrozenSet[str]:
     """The calls (lowercased) that make what the negative terms name: the words themselves (an audio_treat
-    function, a pedalboard plugin: delay -> Delay(...)), singular, and the treatments RELATED to them."""
-    words = {w for t in terms for w in re.findall(r"[a-z]+", t.lower())}
+    function, a pedalboard plugin: delay -> Delay(...)), singular, and the treatments RELATED to them. A negated
+    term ("non-pitched") names the opposite of its word, and generic words (sounds) no call: neither counts
+    (2026-12-12: "non-pitched" forbade every pitch treatment, "toy sounds" flagged canvas .sound())."""
+    words = {w for t in terms if not NEGATED.match(t) for w in re.findall(r"[a-z]+", t.lower())} - GENERIC
     words |= {w[:-1] for w in words if w.endswith("s")}
     for w in list(words):
         words |= RELATED.get(w, set())
@@ -407,6 +465,13 @@ class BufferSettings:
     rubber_band: str = RUBBER_BAND_MODEL                # rubber_band_model: r2 or r3
     placed_limit: float = PLACED_TIME_LIMIT             # placed_time_limit: seconds placed per option (0: none)
     length_ms: float = 0.0                              # length_ms: every result this long (0: the masks', or the recipe's)
+    repeat: float = -1.0                                # material_repeat: -1 the model's, 0..1 enforced on every role
+    consecutive: float = -1.0                           # repeat_consecutive: -1 the model's, 0..1 enforced
+    extensions: bool = True                             # extensions: the user's extensions on for this instance
+    extension_use: Dict[str, str] = field(default_factory=dict)   # extension_use: {job: "core" | extension}
+
+    outside: List[str] = field(default_factory=list)   # use / use_only paths no declared database holds (outside.py)
+    outside_db: str = ""                               # <playground>/databases/<instance>.db, where they are analysed
 
     # ── What the sources come to ── #
 
@@ -415,6 +480,16 @@ class BufferSettings:
         return ("freesound", "", "") in self.sources and ("freesound", "", "") not in self.exclude
 
     def databases(self) -> Dict[str, Dict[str, List[str]]]:
+        """declared(), with the instance's own database for what use / use_only name outside them."""
+        out = self.declared()
+        if self.outside and self.outside_db:
+            if self.outside_db not in out:
+                out[self.outside_db] = {"in": list(self.outside), "out": []}
+            elif out[self.outside_db]["in"]:
+                out[self.outside_db]["in"] += self.outside
+        return out
+
+    def declared(self) -> Dict[str, Dict[str, List[str]]]:
         """{database path (DEFAULT_DB: bachmcp.toml's): {"in": folders (none: all of it), "out": folders}}."""
         out: Dict[str, Dict[str, List[str]]] = {}
         whole_out = {p for k, p, f in self.exclude if k == "db" and not f}
@@ -447,19 +522,24 @@ class BufferSettings:
 
     def scope(self) -> Dict[str, Any]:
         """What the worker gives audio_corpus.set_scope."""
-        return {"databases": self.databases(), "freesound": self.freesound, "use": list(self.use),
+        databases = self.databases()
+        if self.outside_db and not os.path.isfile(self.outside_db):   # nothing analysed into it (yet)
+            databases.pop(self.outside_db, None)
+        return {"databases": databases, "freesound": self.freesound, "use": list(self.use),
                 "exclude": list(self.avoid), "negative": self.negative,
                 "reference": list(self.reference), "become": self.become,
                 "only": list(self.only), "only_recursive": self.only_recursive,
                 "only_layers": {k: list(v) for k, v in self.only_layers.items()},
                 "levels": None if self.levels is None else list(self.levels), "allow_vst": self.allow_vst,
                 "sanity": self.sanity, "place": list(self.place), "mix": self.mix_by_source(), "channels": self.channels,
-                "rubber_band": self.rubber_band, "placed_limit": self.placed_limit, "length_ms": self.length_ms}
+                "rubber_band": self.rubber_band, "placed_limit": self.placed_limit, "length_ms": self.length_ms,
+                "repeat": self.repeat, "consecutive": self.consecutive, "extensions": self.extensions,
+                "extension_use": dict(self.extension_use)}
 
     def mix_sources(self) -> List[str]:
         """The sources database_mix's numbers go to, in order: the databases of soundfile_sources as given
         (DEFAULT_DB: bachmcp.toml's), then "freesound" when it is on."""
-        return list(self.databases()) + (["freesound"] if self.freesound else [])
+        return list(self.declared()) + (["freesound"] if self.freesound else [])
 
     def mix_by_source(self) -> List[List[Any]]:
         """[[source, share], ...]: database_mix over mix_sources (extra numbers ignored, missing ones -1);
@@ -587,6 +667,15 @@ class BufferSettings:
                 return "placed_time_limit is a number of seconds (0: no limit)"
             self.placed_limit = v
             return None
+        if key in ("material_repeat", "repeat_consecutive"):
+            try:
+                v = float(words[0]) if len(words) == 1 else None
+            except ValueError:
+                v = None
+            if v is None or not (v == -1 or 0 <= v <= 1):
+                return f"{key} is -1 (the model decides) or a number 0..1 (enforced on every role)"
+            setattr(self, "repeat" if key == "material_repeat" else "consecutive", v)
+            return None
         if key == "length_ms":
             try:
                 v = float(words[0]) if len(words) == 1 else None
@@ -595,6 +684,19 @@ class BufferSettings:
             if v is None or not v >= 0 or v == float("inf"):
                 return "length_ms is a number of ms (0: not set, the masks' length or the recipe's)"
             self.length_ms = v
+            return None
+        if key == "extension_use":
+            if not words or low == ["none"]:
+                self.extension_use = {}
+                return None
+            if len(words) % 2:
+                return "extension_use is none, or pairs <job> core | <job> <extension> (formants core)"
+            made = {}
+            for job, who in zip(low[0::2], words[1::2]):
+                if not re.match(r"^[a-z_][a-z0-9_]*$", job) or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", who):
+                    return f"extension_use: {job} {who} is not <job> core | <job> <extension>"
+                made[job] = "core" if who.lower() == "core" else who
+            self.extension_use = made
             return None
         if key == "rubber_band_model":
             if len(low) != 1 or low[0] not in RUBBER_BAND_MODELS:
@@ -630,7 +732,7 @@ class BufferSettings:
             self.freesound_candidates = n
             return None
         if key in ("become_mode", "use_only_recursive", "allow_vst", "listen", "sanity_check",
-                   "freesound_write_with_preview"):
+                   "freesound_write_with_preview", "extensions"):
             if len(low) != 1 or low[0] not in ("1", "0", "1.", "0.", "on", "off"):
                 return f"{key} is 1 or 0"
             setattr(self, {"become_mode": "become", "use_only_recursive": "only_recursive",
@@ -753,6 +855,12 @@ class BufferSettings:
         out: set = set()
         for path, _ in self.database_paths(playground):
             out |= measures.columns(path)
+        if out and self.extensions:   # the user's extensions' measures (extensions.py): any unit has them, when asked
+            try:
+                from . import extensions
+                out |= set(extensions.current(playground, wait=False).measure_names())
+            except Exception:  # noqa: BLE001
+                pass
         return frozenset(out)
 
     def measures_rows(self, playground: str = "") -> List[str]:
@@ -760,9 +868,28 @@ class BufferSettings:
         from . import measures
         paths = self.database_paths(playground)
         try:
-            return measures.sheet_rows(paths)
+            rows = measures.sheet_rows(paths)
         except Exception:  # noqa: BLE001 - words only: a database that cannot be read says nothing
-            return []
+            rows = []
+        try:   # the class sets the model saved (playground/classes): said only when there are some
+            from .recipe_spec import audio_classes
+            rows += audio_classes().saved_rows(playground or None)
+        except Exception:  # noqa: BLE001 - words only
+            pass
+        return rows
+
+    def repeat_row(self) -> str:
+        """What the model is told of material_repeat / repeat_consecutive when the user set them ("" when not)."""
+        said = []
+        if self.repeat >= 0:
+            said.append(f"repeat {self.repeat:g} (0 every event a new sound, 1 as few as fit)")
+        if self.consecutive >= 0:
+            said.append(f"consecutive {self.consecutive:g} (0 never twice in a row, 1 loops and stutters)")
+        if not said:
+            return ""
+        return ("The user set how the material comes back, enforced on every role whatever the recipe says: "
+                + "; ".join(said) + ". Write the roles' \"sources\" for the rest (count, distinct, wider) and "
+                "compose for it: enough events, every role's sounds to its voice.")
 
     def is_default(self) -> bool:
         return self == BufferSettings()
@@ -800,7 +927,43 @@ class BufferSettings:
                 "allow_vst": int(self.allow_vst), "listen": int(self.listen), "sanity_check": int(self.sanity),
                 "freesound_write_with_preview": int(self.freesound_write_with_preview),
                 "rubber_band_model": self.rubber_band, "placed_time_limit": self.placed_limit,
-                "length_ms": self.length_ms}
+                "length_ms": self.length_ms, "material_repeat": self.repeat, "repeat_consecutive": self.consecutive,
+                "extensions": int(self.extensions), "extension_use": dict(self.extension_use),
+                "outside": list(self.outside), "outside_db": self.outside_db}
+
+    def as_words(self) -> Dict[str, List[Any]]:
+        """Each setting as the words that set it again (set(key, words) gives this value back): what
+        [bachmcp.gui.buffersettings] shows and sends. An empty list is its word for nothing (none, all)."""
+        def source(s: Source) -> str:
+            kind, place, folder = s
+            if kind == "freesound":
+                return "freesound"
+            if kind == "db":
+                base = "database" if place == DEFAULT_DB else place
+                return f"{base}/{folder}" if folder else base
+            return place
+        def listed(values: List[Any], empty: str = "none") -> List[Any]:
+            return list(values) if values else [empty]
+        return {"soundfile_sources": listed([source(s) for s in self.sources]),
+                "soundfile_sources_exclude": listed([source(s) for s in self.exclude]),
+                "freesound": [int(self.freesound)],
+                "fx": ["all"] if self.fx is None else listed(sorted(self.fx)),
+                "fx_exclude": listed(sorted(self.fx_exclude)),
+                "variations": [self.variations], "plans": [self.plans], "variety": [self.variety],
+                "explore": [self.explore], "channels": [self.channels],
+                "freesound_candidates": [self.freesound_candidates],
+                "material_exclude": listed(self.avoid), "style_reference": listed(self.reference),
+                "negative_prompt": [self.negative] if self.negative else ["none"],
+                "become_mode": [int(self.become)], "use_only": listed(list(self.only) + list(self.use)),
+                "use_only_recursive": [int(self.only_recursive)], "use": listed(self.place),
+                "database_mix": listed(self.mix),
+                "database_level": ["all"] if self.levels is None else listed(self.levels, "all"),
+                "allow_vst": [int(self.allow_vst)], "listen": [int(self.listen)], "sanity_check": [int(self.sanity)],
+                "freesound_write_with_preview": [int(self.freesound_write_with_preview)],
+                "rubber_band_model": [self.rubber_band], "placed_time_limit": [self.placed_limit],
+                "length_ms": [self.length_ms], "material_repeat": [self.repeat],
+                "repeat_consecutive": [self.consecutive], "extensions": [int(self.extensions)],
+                "extension_use": [w for pair in sorted(self.extension_use.items()) for w in pair] or ["none"]}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "BufferSettings":
@@ -863,11 +1026,23 @@ class BufferSettings:
                 out.placed_limit = float(d["placed_time_limit"])
         except (TypeError, ValueError):
             pass
+        for key, attr in (("material_repeat", "repeat"), ("repeat_consecutive", "consecutive")):
+            try:
+                if key in d and (float(d[key]) == -1 or 0 <= float(d[key]) <= 1):
+                    setattr(out, attr, float(d[key]))
+            except (TypeError, ValueError):
+                pass
         try:
             if "length_ms" in d and float(d["length_ms"]) >= 0:
                 out.length_ms = float(d["length_ms"])
         except (TypeError, ValueError):
             pass
+        if isinstance(d.get("outside"), list) and isinstance(d.get("outside_db"), str):
+            out.outside, out.outside_db = [str(p) for p in d["outside"]], d["outside_db"]
+        if d.get("extensions") in (0, 1, True, False):
+            out.extensions = bool(d["extensions"])
+        if isinstance(d.get("extension_use"), dict):
+            out.extension_use = {str(k): str(v) for k, v in d["extension_use"].items() if isinstance(v, str)}
         if str(d.get("rubber_band_model", "")).lower() in RUBBER_BAND_MODELS:
             out.rubber_band = str(d["rubber_band_model"]).lower()
         if d.get("use_only_recursive") in (0, 1, True, False):
@@ -905,11 +1080,26 @@ class BufferSettings:
         return None
 
     def prompt_block(self, text: str = "", playground: str = "") -> str:
-        """What the model is told of them, with each prompt ("" when all are at their defaults).
-        text: the prompt (allow_vst: the plugins its words call for are described too)."""
+        """What the model is told of them, with each prompt. text: the prompt (allow_vst: the plugins its
+        words call for are described too). With extensions 1, the user's extensions it may call close it."""
+        block = self._settings_block(text, playground)
+        if not self.extensions:
+            return block
+        try:   # the user's extensions found ready (extensions.py; none when the folder has none)
+            from . import extensions
+            made = extensions.sheet_lines(extensions.current(playground, wait=False) if playground else None)
+        except Exception:  # noqa: BLE001 - never a prompt lost for them
+            made = []
+        return block + "\n\n" + "\n".join(made) if made else block
+
+    def _settings_block(self, text: str, playground: str) -> str:
+        prompt = text
+        from .recipe_spec import library_module
+        repetition = (self.repeat_row() if self.repeat >= 0 or self.consecutive >= 0
+                      else library_module("audio_sources").prompt_row(prompt))
         if self.is_default():
             return "\n".join(x for x in ["[The settings of this buffer instance, set by the user in Max]",
-                                          self.placed_row(), *self.measures_rows(playground)] if x)
+                                          self.placed_row(), repetition, *self.measures_rows(playground)] if x)
         rows = []
         sources = []
         for path, rules in self.databases().items():
@@ -925,7 +1115,9 @@ class BufferSettings:
                            "and draws from Freesound and the databases together, " + ("by the database_mix below "
                            if self.mix_by_source() else "ranked together, the best first ") + 
                            "(\"from\": [\"database\"] keeps a role off it; audio_corpus.freesound() alone; "
-                           "audio_corpus.freesound_info(unit) gives author and license); the freesound tool for other searches")
+                           "audio_corpus.freesound_info(unit) gives author and license); the freesound tool for other searches. "
+                           f"A run brings at most {self.freesound_candidates} new sounds from Freesound, shared by all "
+                           "its roles (those found before, in freesound.db, do not count): many roles, few new ones each")
         if self.paths():
             text = "these files and folders, read with soundfile or librosa: " + ", ".join(self.paths())
             if self.excluded_paths():
@@ -969,6 +1161,14 @@ class BufferSettings:
                         + (f" (audio_treat.{', audio_treat.'.join(named)} would)" if named else "")
                         + ". Never write \"no ...\" in a role's text or a search: CLAP reads \"no music\" as music; "
                         "the negative is applied for you. The listen test says whether the result moved toward it.")
+            clash = negative_in_prompt(terms, prompt)
+            if clash:
+                rows.append("The prompt itself speaks of " + "; ".join(f'"{w}" ({t})' for t, w in clash) +
+                            ", which the negative_prompt setting excludes. Where the prompt asks for it, the two "
+                            "disagree: say so to the user in the answer's first lines, and follow the prompt (their "
+                            "words for this run) only there; elsewhere the setting holds.")
+        if repetition:
+            rows.append(repetition)
         if self.reference:
             rows.append("Style reference (the user's): " + ", ".join(map(str, self.reference)) + ". The results should "
                         "have its style. The listen test measures it (Style: how much of the database is farther from "
@@ -977,8 +1177,8 @@ class BufferSettings:
                         "to the reference) or by the processing (spectrum, envelope, effects).")
         if not self.become:
             rows.append("become_mode is 0: material roles are chosen as found, nothing is tried through what they "
-                        "become (faster). Still write \"becomes\" where a sound is transformed: it is used when the "
-                        "user turns become_mode on, and unit.become(sr) treats it either way.")
+                        "become (faster). Still give becomes=<the treatment> where a sound is transformed: it is tried "
+                        "when the user turns become_mode on, and unit.become(sr) treats it either way.")
         if self.channels != CHANNELS:
             rows.append(f"Every result has {self.channels} channel" + ("" if self.channels == 1 else "s")
                         + " (the user's channels setting): audio_compose.Canvas(sr) is made with "
@@ -1024,7 +1224,7 @@ class BufferSettings:
         if self.allow_vst and playground:
             try:
                 from bach_mcp.audio_processing import plugins
-                block += "\n\n" + plugins.prompt_block(text, playground)
+                block += "\n\n" + plugins.prompt_block(prompt, playground)
             except Exception as exc:  # noqa: BLE001 — never a failed prompt for the plugins
                 block += f"\n\n[Your plugins, allow_vst 1] not available now ({type(exc).__name__}): use the library."
         return block

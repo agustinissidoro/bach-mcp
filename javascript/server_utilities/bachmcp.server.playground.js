@@ -9,6 +9,8 @@ Node for Max ([node.script]): makes sure a playground folder is there, with
     <path>/gen
     <path>/recipes
     <path>/databases
+    <path>/extensions          the user's extensions (<name>.py or <name>/extension.py), found when
+                               the server starts (py/bach_mcp/audio_processing/extensions.py)
     <path>/context             everything the model reads:
     <path>/context/skills      the skill files the model's skill is built from (<name>.md)
     <path>/context/docs        reference docs, in folders (<folder>/.../<name>.md)
@@ -35,6 +37,9 @@ And these files, made when missing:
                                {"skills": ["core-sound-design"], "docs": []}
                                profiles are made only when missing; a minimal-algorithmic-composer.json
                                that is still the old default ({"skills": ["core-algorithmic"]}) gets its "docs"
+    <path>/extensions/_template.py
+                               a copy of the package's extension template (py/bach_mcp/extensions/_template.py),
+                               recorded in .copied.json as "../extensions/_template.py"
 
 A copy of a package file stays in step with the package as long as the user has not
 edited it: <path>/context/.copied.json keeps a sha256 of each copy as it was made (by its
@@ -75,7 +80,8 @@ const CONTEXT = "context";
 const SKILLS = path.join(CONTEXT, "skills");
 const DOCS = path.join(CONTEXT, "docs");
 const PROFILES_DIR = path.join(CONTEXT, "profiles");
-const FOLDERS = ["algorithms", "scores", "prompts", "gen", "recipes", "databases", CONTEXT, SKILLS, DOCS, PROFILES_DIR];
+const EXTENSIONS = "extensions";
+const FOLDERS = ["algorithms", "scores", "prompts", "gen", "recipes", "databases", EXTENSIONS, CONTEXT, SKILLS, DOCS, PROFILES_DIR];
 const PROMPT = path.join(__dirname, "..", "..", "py", "bach_mcp", "prompt");
 const PACKAGE_DOCS = path.join(PROMPT, "docs");
 // [the package's skill, its copy in the playground]; the docs are added by copies()
@@ -84,6 +90,7 @@ const CORES = [
     [path.join(PROMPT, "GEN_SKILL.md"), path.join(SKILLS, "core-electronic.md")],
     [path.join(PROMPT, "QUANTIZER_SKILL.md"), path.join(SKILLS, "quantizer.md")],
     [path.join(PROMPT, "BUFFER_SKILL.md"), path.join(SKILLS, "core-sound-design.md")],
+    [path.join(PROMPT, "..", "extensions", "_template.py"), path.join(EXTENSIONS, "_template.py")],
 ];
 const COPIED = path.join(CONTEXT, ".copied.json");  // {path inside context: sha256 of the copy as it was made}
 // [a profile, what it holds, its old default (brought up to date) or null]
@@ -150,7 +157,7 @@ function docPaths(root) {
     return found;
 }
 
-// [the package's file, its copy inside the playground]: the core skills, then every doc.
+// [the package's file, its copy inside the playground]: the core skills, the extension template, then every doc.
 function copies() {
     return [...CORES, ...docPaths(PACKAGE_DOCS).map(([key, file]) => [file, path.join(DOCS, ...key.split("/")) + ".md"])];
 }

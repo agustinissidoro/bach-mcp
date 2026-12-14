@@ -26,6 +26,9 @@ Into the hub:
                                               (none: none). Each builds context/.compiled.md
                                               (prompt/skills.py) and answers `server skills ...`
     get_skills                                build it again from the files and answer the same
+    rescan_extensions                         <playground>/extensions read and tested again (extensions.py;
+                                              also at set_playground): problems as server warning, the
+                                              skills built again so the model's sheet names the offered ones
     <name> set_profile [<name>]               the same for one instance: it reads only what it
     <name> set_skills [<name> ...]            chose (its own profile and skills), not the shared
     <name> get_skills                         ones; none of either: back to the shared ones.
@@ -43,7 +46,7 @@ Into the hub:
     instances <name> <type> ...               Max's answer to `server get_instances`: the whole map
     <name> prompt <text>                      to that instance's conversation
     <name> stop                               stop its answer (or its turn in the queue)
-    <name> new                                a new conversation (the old one stays in prompts/)
+    <name> new                                a new conversation (prompts/<name>.jsonl is deleted)
     <name> runner_settings <key> <value> ...  an algorithm runner's settings (bachmcp.runner.engine.js), told
                                               after every change; the algorithm's file last ("algorithm <file>",
                                               the rest of the line). Kept for the page's settings view
@@ -51,8 +54,8 @@ Into the hub:
                                               Max) when a generator, transformer or selector joins the map
     <name> remove                             forget everything the hub holds for it: its answer
                                               (stopped, not saved) and prompts waiting, its conversation,
-                                              its own profile and skills. Its prompts/<name>.jsonl is set
-                                              aside as with `new`: prompted later, it begins a new conversation
+                                              its own profile and skills. Its prompts/<name>.jsonl and its
+                                              recipes/<name>.py, .json and .manifest.json are erased
                                               (and its buffer process worker ends)
 
 The buffer_reference instances are written, whenever the map or the playground changes, to
@@ -154,8 +157,11 @@ message per line, and read again when the instance is next prompted.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
+import re
+import sys
 import threading
 import time
 from collections import deque
@@ -169,7 +175,7 @@ from ..prompt.skill import settings_skill, with_built_in, with_verbosity
 from ..prompt.docs import DocLibrary
 from ..prompt.skills import DOCS, SkillError, build, estimate_tokens, remove_compiled
 from ..tools.playground import prepare
-from ..tools.buffer_process_tools import serve_runner
+from ..tools.buffer_process_tools import load_held_render, serve_runner
 from ..tools.session import BUFFER_REFERENCE, READ_ONLY, RECEIVER, TYPES, NoTarget, Target, direct, serve_instances, serve_targets
 from .engine import Conversation
 
@@ -179,9 +185,10 @@ ALGORITHM_TYPES = ("generator", "transformer", "selector")  # run by bachmcp.run
 # the lines for the server object and the page's state line.
 MAP_CHANGES = ("set_playground", "clear_instance_names_map", "add_instance_names_map", "set_active_instance", "instances")
 RESERVED = ("set_playground", "set_profile", "set_skills", "get_skills", "clear_instance_names_map", "add_instance_names_map", "set_active_instance",
-            "instances", "server", "bach", "state")
+            "instances", "server", "bach", "state", "rescan_extensions")
 HISTORY_SHOWN = 400  # messages of a saved conversation sent to a page that connects
 INSTANCES_WAIT = 1.5  # seconds a tool waits for Max to answer server get_instances
+MASK_WORD = re.compile(r"\bmasks?\b", re.IGNORECASE)  # a buffer prompt that speaks of masks it does not have: warned
 
 
 @dataclass
@@ -327,6 +334,8 @@ class Hub:
         elif head == "get_skills":
             self._build_skill("")
             self._report_skills("")
+        elif head == "rescan_extensions":
+            self._scan_extensions(self.playground, again=True)
         elif head == "clear_instance_names_map":
             with self._lock:
                 self.instances.clear()
@@ -411,6 +420,7 @@ class Hub:
                 plugins.startup(root, self._plugin_scan)
             except Exception as exc:  # noqa: BLE001 — never a failed start for the plugins
                 self._warn(f"plugins: {type(exc).__name__}: {exc}")
+            self._scan_extensions(root, again=False)
         if moved:
             self._histories(names)
             if self.profile or self.skills:
@@ -419,6 +429,34 @@ class Hub:
             for name in list(self.own):
                 self._build_skill(name)
                 self._report_skills(name)
+
+    def _scan_extensions(self, root: str, again: bool) -> None:
+        """<playground>/extensions found and tested in the background (extensions.py); when done, problems
+        said as warnings, the ready and quarantined ones to the page and the log, and the skills built again when the
+        model's sheet changes (an offered extension)."""
+        if not root:
+            return
+        from bach_mcp.audio_processing import extensions
+        before = {e["name"] for e in (extensions.latest().offered() if extensions.latest() else [])}
+
+        def done(made) -> None:
+            for text in made.report():
+                if ": not used: " in text:   # quarantined too: the user must know (2026-12-13)
+                    self._warn(text)
+                else:   # the ready ones: the web page only, never the Max console
+                    self._send("server", "extensions", text, web_only=True)
+            if again or before != {e["name"] for e in made.offered()}:
+                with self._lock:
+                    own = list(self.own)
+                if self.profile or self.skills:
+                    self._build_skill("", warn=False)
+                for name in own:
+                    self._build_skill(name, warn=False)
+
+        try:
+            (extensions.rescan if again else extensions.start)(root, done)
+        except Exception as exc:  # noqa: BLE001 — never a failed start for the extensions
+            self._warn(f"extensions: {type(exc).__name__}: {exc}")
 
     # ── Settings, for the page ─────────────────────────────────────────── #
 
@@ -612,9 +650,7 @@ class Hub:
             return False
         self._conversations.pop(name, None)
         self._began_with.pop(name, None)
-        path = self._history_file(name)
-        if path and os.path.exists(path):
-            os.remove(path)
+        self._delete_history(name)
         return True
 
     def _add_instance(self, args: List[str], echo: bool) -> None:
@@ -816,8 +852,8 @@ class Hub:
         self._send(name, "new", to_max=echo)
 
     def _remove(self, name: str, echo: bool) -> None:
-        """Forget the instance's conversation and its own choice of skills. Its saved conversation
-        is set aside, so a later prompt begins a new one (and a new Claude Code session)."""
+        """Forget the instance's conversation and its own choice of skills, and erase its saved
+        conversation and its recipe: a later prompt under this name begins from nothing."""
         self._stop(name)  # its answer, or its prompts waiting
         self.processes.forget(name)
         with self._lock:
@@ -828,32 +864,41 @@ class Hub:
             self.own.pop(name, None)
             self._built.pop(name, None)
             self.runner_settings.pop(name, None)
-            self._set_aside(name)
+            self._erase(name)
         self._send(name, "remove", to_max=echo)
         self._send(name, "history", "[]", web_only=True)
+
+    def _erase(self, name: str) -> None:
+        """Delete prompts/<name>.jsonl and recipes/<name>.py, .json and .manifest.json. Call with
+        the lock held."""
+        if not self.playground:
+            return
+        recipes = os.path.join(self.playground, "recipes", name)
+        self._delete_history(name)
+        for path in (recipes + ".py", recipes + ".json", recipes + ".manifest.json"):
+            if os.path.isfile(path):
+                os.remove(path)
 
     def _busy(self, name: str) -> bool:
         """Being answered, or waiting for its turn. Call with the lock held."""
         return self._answering == name or any(item[0] == name for item in self._queue)
 
     def _start_over(self, name: str) -> None:
-        """The instance's next prompt starts a new conversation: the one in memory goes, and its
-        file is kept beside it with the time (prompts/<name>-<date>-<time>.jsonl). Also when the
-        instance changes type: a score instance's scores are no use to a generator, and Claude Code must
-        not resume a session made with the other type's skill. While the instance is answered
-        or waiting, only the conversation in memory goes: the answer still saves into its file.
-        Call with the lock held."""
+        """The instance's next prompt starts a new conversation: the one in memory goes and so does
+        its file (an instance has one conversation, no older versions). Also when the instance
+        changes type: a score instance's scores are no use to a generator, and Claude Code must not
+        resume a session made with the other type's skill; the answer then being written is not
+        saved. Call with the lock held."""
         self._conversations.pop(name, None)
         self._began_with.pop(name, None)
-        if not self._busy(name):
-            self._set_aside(name)
+        if self._answering == name:
+            self._removed.add(name)
+        self._delete_history(name)
 
-    def _set_aside(self, name: str) -> None:
-        """Keep the instance's saved conversation beside it with the time
-        (prompts/<name>-<date>-<time>.jsonl), so it is not read again."""
+    def _delete_history(self, name: str) -> None:
         path = self._history_file(name)
-        if path and os.path.exists(path):
-            os.replace(path, path[:-len(".jsonl")] + time.strftime("-%Y%m%d-%H%M%S.jsonl"))
+        if path and os.path.isfile(path):
+            os.remove(path)
 
     # ── The tools' instance ────────────────────────────────────────────── #
 
@@ -978,7 +1023,7 @@ class Hub:
             self._report(name, "stopped")
             return
         cut = {"length": "the answer reached the reply limit ([generation] max_tokens)",
-               "rounds": "stopped: more rounds of tools than [chat] max_tool_rounds"}.get(finish)
+               "rounds": "stopped: more rounds of tools than [chat] max_tool_rounds (max_tool_rounds_buffer for a buffer instance)"}.get(finish)
         if cut:
             self._send(name, "error", cut)
             self._report(name, "error", cut)
@@ -1015,6 +1060,12 @@ class Hub:
         masks = self.processes.prompt_masks(name)   # the instance's masks: none, no mask workflow at all
         if masks:
             text = f"{text}\n\n{masks}"
+        elif MASK_WORD.search(text):   # the prompt speaks of masks the instance does not have
+            missing = (f"{name}: the prompt speaks of masks, but none were sent to [bachmcp.shmdict {name}] "
+                       f"and recipes/{name}.json keeps none: send the masks, then prompt again")
+            self._warn(missing)
+            text = (f"{text}\n\n[No masks] The user's prompt speaks of masks, but none reached this instance: "
+                    "tell them so first, and do not stand dials in for them.")
         conditions = held.skill_conditions() | ({"masks"} if masks else set())
         parts = settings_skill(skill, "buffer", conditions, "buffer") if skill else ""
         if parts:
@@ -1063,6 +1114,8 @@ class Hub:
         if conversation is None:
             assert self.make is not None
             conversation = self.make(target.type)
+            if target.type == "buffer":   # rounds run out after a render refused for its level: it is loaded
+                conversation.on_spent = functools.partial(load_held_render, target.name)
             skill = self._build_skill(target.name, warn=False)
             if skill:
                 conversation.skill = skill  # read by instance_skill at each request (engine, headless)

@@ -47,6 +47,11 @@ MANIFEST_FORMAT = 1         # the newest manifest this reader knows (export_onnx
 PITCH_STEP_MS = 250.0       # a pitch value every so often (the externals' @step, the core's PITCH_STEP_SECONDS)
 PITCH_THRESHOLD = 0.1       # a value is pitched from this periodicity (@periodicity, PITCH_THRESHOLD)
 PITCH_SILENCE_DB = -60.0    # values of quieter steps are not counted (PITCH_SILENCE_DB)
+PITCH_HIGH_FACTOR = 4.0     # the second hearing, two octaves down: FCNF0++'s 31 Hz - 2 kHz becomes 124 Hz - 7.9 kHz
+PITCH_HIGH_APART = 1.5      # ... or where the first hearing says a pitch this many times lower
+PITCH_HIGH_FROM_HZ = 1000.0 # ... whose value a step takes from here up, where it is the clearer (PITCH_HIGH_*,
+                            # model.cpp). 2026-12-12: birdsong (2 - 8 kHz) read as 40 - 60 Hz hum or nothing, a
+                            # blackbird 3003 mc instead of ~10000; its phrases then tuned +37 semitones
 
 
 def _mono(x, sr: float, to_sr: int) -> np.ndarray:
@@ -271,7 +276,25 @@ class Pitch:
             hi = n if count == 1 else min(n, nearest((i + 1) * step * sr))
             power = float(np.sum(a[lo:hi].astype(np.float64) ** 2)) / (hi - lo) if hi > lo else 0.0
             level[i] = 10.0 * math.log10(max(power, 1e-12))
-        mono = _mono(a, sr, self.sr)
+        hz, periodicity = self._run(_mono(a, sr, self.sr), at)
+        # above the model's range (FCNF0++: 31 Hz - 2 kHz): the same samples read PITCH_HIGH_FACTOR times slower,
+        # every frequency that many times lower, heard at the same moments. A step takes that value when it lies
+        # at PITCH_HIGH_FROM_HZ or more and is pitched, at least half as clear as the first, and either the clearer
+        # or far above the first (PITCH_HIGH_APART): above its range the first hearing answers a wrong, lower pitch
+        # as clearly as a right one (2.5 kHz heard as 500 Hz, 0.52 against 0.58) (model.cpp: Model::pitch)
+        high_hz, high_periodicity = self._run(_mono(a, sr / PITCH_HIGH_FACTOR, self.sr), at * PITCH_HIGH_FACTOR)
+        high_hz = high_hz.astype(np.float64) * PITCH_HIGH_FACTOR
+        take = ((high_hz >= PITCH_HIGH_FROM_HZ) & (high_periodicity >= np.maximum(PITCH_THRESHOLD, 0.5 * periodicity))
+                & ((high_periodicity > periodicity) | (hz.astype(np.float64) * PITCH_HIGH_APART < high_hz)))
+        hz = np.where(take, high_hz, hz).astype(np.float32)
+        periodicity = np.where(take, high_periodicity, periodicity).astype(np.float32)
+        return {"step": step_ms, "at": at, "hz": hz, "periodicity": periodicity, "level": level}
+
+    def _run(self, mono: np.ndarray, at: np.ndarray) -> tuple:
+        """(hz, periodicity), a value for each time of `at` (seconds of `mono`, at the model's rate), each heard
+        in the window centred on it (zeros outside the sound)."""
+        nearest = lambda v: int(math.floor(v + 0.5))   # noqa: E731 - C's lround, for what is not negative
+        count = len(at)
         frames = np.zeros((count, self.window), dtype=np.float32)
         for i in range(count):
             start = nearest(at[i] * self.sr) - self.window // 2
@@ -283,7 +306,7 @@ class Pitch:
             found = self.session.run(self.outputs, {self.input: frames[first:first + 256]})
             hz.append(found[0])
             periodicity.append(found[1])
-        return {"step": step_ms, "at": at, "hz": np.concatenate(hz), "periodicity": np.concatenate(periodicity), "level": level}
+        return np.concatenate(hz), np.concatenate(periodicity)
 
     def describe(self, x, sr: float, step_ms: float = PITCH_STEP_MS, threshold: float = PITCH_THRESHOLD,
                  silence_db: float = PITCH_SILENCE_DB) -> Optional[Dict[str, Any]]:

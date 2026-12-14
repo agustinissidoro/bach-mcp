@@ -265,3 +265,63 @@ test("saved with the patch and restored, sending nothing; a one-mask save comes 
   old.send("restore", JSON.stringify({ name: "density", length: 30000, resolution: 50, cells: [500, 601] }));
   assert.deepEqual(old.ctx.masks.masks.map((s) => [s.name, s.cells[0]]), [["density", 0.5]]);
 });
+
+test("shift: + later, - earlier, wrap by default, cut and hold; less than a cell: offset, never averaged", () => {
+  const m = open(["d"]);
+  const k = () => boxOf(m).masks[0];
+  m.send("clear");
+  k().cells[10] = 1;                       // 500 ms
+  m.send("shift", 1000);
+  let d = last(m).d, v = d.values;
+  assert.deepEqual([v[10], v[30], d.offset_ms], [0, 1, undefined], "+ to the right, whole cells: no offset");
+  m.send("shift", -1000);
+  assert.equal(last(m).d.values[10], 1, "- to the left: back again");
+  m.send("shift", -1000);                  // 500 ms - 1000 ms: wraps to the end
+  assert.equal(last(m).d.values[591], 1, "wrapped round: 601 cells, 10 - 20 is 591");
+  m.send("shift", 1000);                   // back at 10
+  m.send("shift", 20);                     // less than a cell: the cells sit 20 ms later, as sharp
+  d = last(m).d;
+  assert.deepEqual([d.values[10], d.values.filter((u) => u !== 0).length, d.offset_ms, d.ends], [1, 1, 20, "wrap"]);
+  m.send("shift", 20);
+  m.send("shift", 20);                     // 60 ms: one cell and 10 ms
+  d = last(m).d;
+  assert.deepEqual([d.values[11], d.offset_ms], [1, 10]);
+  m.send("shift", -10);
+  d = last(m).d;
+  assert.deepEqual([d.values[11], d.offset_ms], [1, undefined], "back on the grid");
+  m.send("shift", -15);                    // earlier by less than a cell: one cell back, 35 ms later
+  d = last(m).d;
+  assert.deepEqual([d.values[10], d.offset_ms], [1, 35]);
+  m.send("shift", 15);
+  m.send("clear");
+  k().cells[10] = 1;
+  m.send("shift", -1000, "cut");
+  assert.ok(last(m).d.values.every((u) => u === 0), "cut: gone off the start");
+  m.send("fill", 0);
+  k().cells[0] = 1;
+  m.send("shift", 100, "hold");
+  v = last(m).d.values;
+  assert.deepEqual([v[0], v[1], v[2], v[3], v[600]], [1, 1, 1, 0, 0], "hold: the start cell comes in, nothing wraps");
+  m.send("fill", 1);
+  m.send("d", "shift", 37.5, "cut");
+  d = last(m).d;
+  assert.deepEqual([d.values[0], d.offset_ms, d.ends], [1, 37.5, "cut"], "the cells untouched, 0 before the first");
+  m.send("shift", 10, "loop");
+  assert.ok(m.posts.some((p) => /shift: loop\?/.test(p)));
+});
+
+test("resolution 300, shift 100: every cell 100 ms later; saved and restored", () => {
+  const m = open(["d"]);
+  m.send("resolution", 300);
+  m.send("clear");
+  boxOf(m).masks[0].cells[10] = 1;         // 3000 ms
+  m.send("shift", 100);
+  const d = last(m).d;
+  assert.deepEqual([d.step_ms, d.values[10], d.offset_ms], [300, 1, 100]);
+  assert.equal(boxOf(m).masks[0].frac, 1 / 3, "drawn a third of a cell later");
+  const again = open(["d"]);
+  again.send("restore", JSON.stringify(boxOf(m).snapshot()));
+  assert.deepEqual([again.ctx.masks.masks[0].offset, again.ctx.masks.masks[0].frac], [100, 1 / 3]);
+  m.send("resolution", 50);                // 100 ms is two cells of 50: the cells move, no offset
+  assert.equal(last(m).d.offset_ms, undefined);
+});

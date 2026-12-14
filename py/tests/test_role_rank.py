@@ -169,7 +169,7 @@ class FreesoundProxies(unittest.TestCase):
                 "lufs": {"key": "loudness", "rho": 0.97, "pairs": np.stack([-40 + 30 * ours, -40 + 30 * ours], 1)}}
 
     def test_bounds_keep_most_of_what_passes_ours(self):
-        b = F.proxy_bounds({"where": {"pitched": [0.6, 1]}}, self.cal())
+        b = F.proxy_bounds({"level": "file", "where": {"pitched": [0.6, 1]}}, self.cal())
         self.assertEqual(len(b), 1)
         key, low, high = b[0]
         self.assertEqual(key, "pitch_confidence")
@@ -184,7 +184,7 @@ class FreesoundProxies(unittest.TestCase):
     def test_rank_signs(self):
         cal = self.cal()
         cal["pitched"]["rho"] = -0.7
-        self.assertEqual(F.proxy_rank({"rank": {"pitched": 1, "match": 0.5}}, cal),
+        self.assertEqual(F.proxy_rank({"level": "file", "rank": {"pitched": 1, "match": 0.5}}, cal),
                          {"pitch_confidence": -1.0, "match": 0.5})
         self.assertEqual(F.proxy_rank({"rank": {"match": 1}}, cal), {})
 

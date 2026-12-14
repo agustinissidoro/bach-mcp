@@ -15,12 +15,13 @@ from typing import List
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Tracked, but not for testers: tests and development leftovers, the C++ sources, and this folder.
-EXCLUDED_PREFIXES = ("py/tests/", "deprecated/", "clippings/", "sources/", "packaging/", ".github/")
+EXCLUDED_PREFIXES = ("py/tests/", "deprecated/", "sources/", "packaging/", ".github/", "maquettes")
 EXCLUDED_NAMES = (".gitattributes", ".gitignore", ".gitkeep")
 
 # Never in the payload, whatever git says.
 FORBIDDEN = ("freesound_token.json", "bachmcp.local.toml", "buffer.json", "buffer.txt")
-FORBIDDEN_PREFIXES = (".venv/", "models/", "logs/", "databases/", "support/python/")
+FORBIDDEN_PREFIXES = (".venv/", "models/", "logs/", "databases/", "support/python/",
+                      "maquettes/", "playground/maquettes/", "py/maquettes/")
 # Files of models/ that are the package's own.
 KEEP = ("models/catalog.toml",)
 

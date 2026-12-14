@@ -41,24 +41,59 @@ test("mask <name> [<axis>]: pitch by default; a field leaves in the dictionary",
   m.send("mask", "space", "azimuth", "air", "frequency");
   const d = last(m);
   assert.deepEqual(Object.keys(d), ["melody", "space", "air"]);
-  assert.deepEqual(d.melody.axis, { name: "pitch", unit: "mc", low: 3600, high: 9600 });
+  assert.deepEqual(d.melody.y_axis, { name: "pitch", unit: "mc", low: 3600, high: 9600 });
   assert.equal(d.melody.kind, "field");
   assert.deepEqual([d.melody.values.length, d.melody.values[0].length, d.melody.step_ms, d.melody.span_ms], [61, 601, 50, 30000]);
-  assert.deepEqual(d.space.axis, { name: "azimuth", unit: "deg", low: -180, high: 180 });
-  assert.deepEqual([d.air.axis.log, d.air.values.length], [true, 121]);
+  assert.deepEqual(d.space.y_axis, { name: "azimuth", unit: "deg", low: -180, high: 180 });
+  assert.deepEqual([d.air.y_axis.log, d.air.values.length], [true, 121]);
 });
 
 test("axis: a preset or your own; range and log are the 1d box's", () => {
   const m = open(["a"]);
-  m.send("a", "axis", "elevation");
+  m.send("a", "y_axis", "elevation");
   assert.equal(last(m).a.values.length, 37);
-  m.send("a", "axis", "height", "m", 0, 10);
-  assert.deepEqual(last(m).a.axis, { name: "height", unit: "m", low: 0, high: 10 });
+  m.send("a", "y_axis", "height", "m", 0, 10);
+  assert.deepEqual(last(m).a.y_axis, { name: "height", unit: "m", low: 0, high: 10 });
   assert.equal(last(m).a.values.length, 37, "your own axis keeps the rows");
   m.send("a", "range", 1, 2);
-  m.send("a", "axis", "x", "parsec", 0, 1);
-  assert.match(m.posts[0], /an axis, not a range/);
-  assert.match(m.posts[1], /axis unit/);
+  m.send("a", "y_axis", "x", "parsec", 0, 1);
+  assert.match(m.posts[0], /a y_axis, not a range/);
+  assert.match(m.posts[1], /y_axis unit/);
+});
+
+test("y_axis <name> labels ...: categories equally far apart, out with their labels", () => {
+  const m = open(["vowel"]);
+  m.send("vowel", "y_axis", "vowel", "labels", "A", "E", "I", "O", "U");
+  const a = last(m).vowel.y_axis;
+  assert.deepEqual([a.name, a.unit, a.low, a.high, a.labels], ["vowel", "", 0, 4, ["A", "E", "I", "O", "U"]]);
+  assert.equal(last(m).vowel.values.length, 4 * 12 + 1, "12 rows between two labels");
+  m.send("vowel", "y_axis", "v", "labels", "A");
+  assert.match(m.posts[m.posts.length - 1], /at least two labels/);
+  m.send("vowel", "y_axis", "v", "labels", "A", "A");
+  assert.match(m.posts[m.posts.length - 1], /twice/);
+});
+
+test("the vowel preset: A E I O U as labels, by y_axis or after a name", () => {
+  const m = open(["v", "vowel", "w"]);
+  m.send("w", "y_axis", "vowel");
+  const d = last(m);
+  assert.deepEqual(d.w.y_axis.labels, ["A", "E", "I", "O", "U"]);
+  assert.deepEqual(d.v.y_axis.labels, ["A", "E", "I", "O", "U"], "mask v vowel");
+  assert.equal(d.v.values.length, 49);
+});
+
+test("y_axis stops and rows: values at places, labels with values, rows between stops by argument", () => {
+  const m = open(["f"]);
+  m.send("f", "y_axis", "formant", "stops", "a=300", "e=500", "i=2000", "at", 0, 0.25, 1, "unit", "hz", "rows", 4);
+  const a = last(m).f.y_axis;
+  assert.deepEqual(a.stops, [{ at: 0, value: 300, label: "a" }, { at: 0.25, value: 500, label: "e" }, { at: 1, value: 2000, label: "i" }]);
+  assert.equal(last(m).f.values.length, 2 * 4 + 1);
+  m.send("f", "y_axis", "v", "labels", "A", "E", "I", "rows", 3);
+  assert.equal(last(m).f.values.length, 2 * 3 + 1);
+  m.send("f", "y_axis", "x", "stops", 5, 1);
+  assert.match(m.posts[m.posts.length - 1], /must rise/);
+  m.send("f", "y_axis", "x", "stops", 1, 2, "at", 0, 0.5);
+  assert.match(m.posts[m.posts.length - 1], /last 1/);
 });
 
 test("the brush is a disc: it paints near the pointer in time and up the axis, one lane only", () => {
@@ -172,4 +207,16 @@ test("a big painting is saved in parts Max can hold (a symbol: 32767 characters 
   assert.equal(JSON.stringify(n.ctx.masks.snapshot()), JSON.stringify(m.ctx.masks.snapshot()));
   n.send("restore", parts[0]);
   assert.match(n.posts.pop(), /could not be read/);
+});
+
+test("shift moves every row along time, wrapping", () => {
+  const m = open(["a"]);
+  const k = boxOf(m).masks[0];
+  m.send("clear");
+  k.cells[5 * k.cols + 0] = 1;
+  k.cells[40 * k.cols + 600] = 1;
+  m.send("a", "shift", 50);
+  const v = last(m).a.values;
+  assert.ok(v.every((row) => row.every((u) => u === 0 || u === 1)), "nothing averaged");
+  assert.deepEqual([v[5][0], v[5][1], v[40][600], v[40][0]], [0, 1, 0, 1], "row 40's last cell wrapped to the start");
 });

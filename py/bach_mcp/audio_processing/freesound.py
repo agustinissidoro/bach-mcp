@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -42,6 +43,8 @@ SPACE = "laion_clap"   # Freesound's similarity space: LAION CLAP 630k-audioset-
 FIELDS = INFO + "," + DESCRIPTORS + ",sim_" + SPACE
 LICENSES = {"cc0": "Creative Commons 0", "by": "Attribution", "nc": "Attribution NonCommercial",
             "sampling+": "Sampling+"}
+PAGE = 150             # Freesound's largest page: a larger search is asked page by page (a request each)
+MAX_RESULTS = 1000     # settings.MAX_FREESOUND_CANDIDATES: the most one search brings
 CACHE_MB = 500         # the previews' cache, as the Max script keeps it
 
 
@@ -270,7 +273,8 @@ def _save(data: bytes, path: str) -> str:
 # ── The store and the cache, shared with bachmcp.server.freesound.js ──────────────── #
 #
 #   <playground>/freesound/search.db         what was found (the same table the Max script writes)
-#   <playground>/freesound/previews/<id>.mp3  the previews, a cache of CACHE_MB, least used out first
+#   <playground>/freesound/previews/<id>.mp3  the previews, a cache of CACHE_MB, least used out first (never one
+#                                             that freesound.db holds: trim)
 #   <playground>/databases/freesound.db      the previews analysed (database_core: the shipped core)
 
 _SCHEMA = """
@@ -400,16 +404,40 @@ SYNONYMS = {"speech": ["talk", "talking", "voice", "voices", "conversation", "sp
             "drums": ["drum", "drumkit"], "water": ["tap", "sink"], "thunder": ["thunderstorm"]}
 
 
-def negative_words(negative) -> list:
+GENERIC = {"sound", "sounds", "noises", "recording", "recordings", "audio", "sample", "samples", "clip", "clips",
+           "field", "type", "kind", "kinds", "like", "very", "too", "much", "many", "fx", "fxs", "effect", "effects"}
+NEGATION = re.compile(r"^\s*(non|no|not|without|un|anti)\b[\s-]*", re.I)   # "non-pitched": a property, not a tag
+
+
+def _forms(words) -> set:
+    """The words with their singular and plural."""
+    out = set()
+    for w in words:
+        out |= {w, w + "s"} | ({w[:-1]} if w.endswith("s") and len(w) > 3 else set())
+    return out
+
+
+def negative_words(negative, keep: str = "") -> list:
     """The words of the negative prompt's terms that Freesound's tags and names are checked against, with
-    their SYNONYMS ("a dog barking, music" -> dog, bark, barking, music, song, melody, musical)."""
-    import re
+    their SYNONYMS ("a dog barking, music" -> dog, bark, barking, music, song, melody, musical). Each term is
+    one of the comma-separated ones. A negated term ("non-pitched", "no reverb") names a property the analysis
+    measures, not a tag: never a word to drop by (2026-12-12: "non-pitched" dropped every sound tagged
+    "pitched"). Generic words (sounds, recording ...) say nothing of what is unwanted. keep: the words searched
+    (the role's text, the query): none of them, nor their forms, is a negative word, the synonyms included
+    (2026-12-12: "music" -> "song" dropped all 17 results of "nightingale song", "person singing" every bird
+    "singing")."""
     terms = [negative] if isinstance(negative, str) else list(negative or [])
+    terms = [t for term in terms for t in re.split(r"[,;\n]+", str(term))]
+    kept = _forms(re.findall(r"[a-z0-9]+", str(keep or "").lower()))
     out = []
     for term in terms:
-        for w in re.findall(r"[a-z0-9]+", str(term).lower()):
+        if NEGATION.match(term):
+            continue
+        for w in re.findall(r"[a-z0-9]+", term.lower()):
+            if w in GENERIC:
+                continue
             for v in [w] + SYNONYMS.get(w, []):
-                if v not in STOP and len(v) > 1 and v not in out:
+                if v not in STOP and len(v) > 1 and v not in out and v not in kept:
                     out.append(v)
     return out
 
@@ -423,13 +451,46 @@ def negative_filter(words) -> str:
     return " ".join(f"-tag:{t}" for t in tags)
 
 
+URL_ROOM = 4000   # Freesound refuses a request line over 4094 bytes (2026-12-10: "Request Line is too large")
+URL_OTHER = 160   # the rest of it: GET, path, token, similarity_space, fields, page_size, HTTP/1.1
+
+
+def _fitted_filter(filter: str, licenses, reverbness: str, avoid, taken: int) -> str:
+    """The search's filter, its negative tags as many as fit the request line beside `taken` bytes (the
+    vector, the words): those left out are still dropped from the results by name and tag (_named)."""
+    def made(n):
+        return " ".join(x for x in (filter, license_filter(licenses), reverb_filter(reverbness, filter),
+                                    negative_filter(avoid[:n])) if x)
+    n = len(avoid)
+    while n > 0 and taken + len(urllib.parse.quote_plus(made(n))) + URL_OTHER > URL_ROOM:
+        n -= 1
+    return made(n)
+
+
 def _named(r, words) -> bool:
-    """A sound named or tagged with one of the words (whole words)."""
-    import re
+    """A sound named or tagged with one of the words (whole words). A compound tag says what it is by its first
+    word (Music-Based-on-Final-Fantasy is music, bird-song a bird, not a song: 2026-12-12)."""
     said = set(re.findall(r"[a-z0-9]+", (r["name"] or "").lower()))
-    for t in json.loads(r["tags"] or "[]"):   # compound tags too: Music-Based-on-Final-Fantasy
-        said |= {t.lower()} | set(re.findall(r"[a-z0-9]+", t.lower()))
+    for t in json.loads(r["tags"] or "[]"):
+        parts = re.findall(r"[a-z0-9]+", t.lower())
+        said |= {t.lower()} | set(parts[:1])
     return any(w in said or w + "s" in said for w in words)
+
+
+def _pages(fs: "Freesound", asked: int, **params):
+    """A search of `asked` results, page by page (PAGE each, one request a page) until it has them or Freesound
+    has no more: (the first page's answer, [results])."""
+    size = min(PAGE, asked)
+    first, got, page = None, [], 1
+    while len(got) < asked:
+        data = fs._get("/search/", page_size=size, **({"page": page} if page > 1 else {}), **params)
+        first = data if first is None else first
+        results = data.get("results", [])
+        got += [r for r in results if r.get("id") not in {g.get("id") for g in got}]
+        if len(results) < size or not data.get("next"):
+            break
+        page += 1
+    return first or {}, got[:asked]
 
 
 def find(fs: "Freesound", store: Store, query: str = "", text: str = "", filter: str = "", sort: str = "score",
@@ -444,30 +505,31 @@ def find(fs: "Freesound", store: Store, query: str = "", text: str = "", filter:
     "negative" says how many). vector: the words' embedding already made (Freesound's space), not made
     again here."""
     import numpy as np
-    avoid = negative_words(negative)
-    full = " ".join(x for x in (filter, license_filter(licenses), reverb_filter(reverbness, filter),
-                                negative_filter(avoid)) if x)
-    size = max(1, min(int(page_size), 150))
-    asked = min(150, size * 2) if avoid else size
+    avoid = negative_words(negative, keep=f"{query or ''} {text or ''}")
+    size = max(1, min(int(page_size), MAX_RESULTS))
+    asked = min(MAX_RESULTS, size * 2) if avoid else size
     target = None
     if vector is not None:
         target = np.asarray(vector, dtype=np.float32)
     elif text:
         target = text_vector(text)
-    if target is not None and not query:   # by the embedding: ids first, then what the store lacks
-        vector = "[" + ",".join(f"{v:.3f}" for v in target) + "]"   # 3 decimals: room for the filter (~4 kB URL)
-        data = fs._get("/search/", similar_to=vector, similarity_space=SPACE, filter=full, fields="id", page_size=asked)
-        ids = [int(s["id"]) for s in data.get("results", [])]
+    by_vector = target is not None and not query
+    vector = "[" + ",".join(f"{v:.3f}" for v in target) + "]" if by_vector else ""   # 3 decimals: room for the filter
+    full = _fitted_filter(filter, licenses, reverbness, avoid, len(vector) + len(query or ""))
+    if by_vector:   # by the embedding: ids first, then what the store lacks
+        data, got = _pages(fs, asked, similar_to=vector, similarity_space=SPACE, filter=full, fields="id")
+        ids = [int(s["id"]) for s in got]
         missing = [i for i in ids if store.row(i) is None]
-        if missing:
-            more = fs._get("/search/", filter="id:(" + " OR ".join(map(str, missing)) + ")", fields=FIELDS,
-                           page_size=len(missing))
+        for at in range(0, len(missing), 100):   # by the hundred: the filter stays a short URL
+            chunk = missing[at:at + 100]
+            more = fs._get("/search/", filter="id:(" + " OR ".join(map(str, chunk)) + ")", fields=FIELDS,
+                           page_size=len(chunk))
             for s in more.get("results", []):
                 store.remember(s, text)
     else:
-        data = fs._get("/search/", query=query, filter=full, sort=sort or "score", fields=FIELDS, page_size=asked)
+        data, got = _pages(fs, asked, query=query, filter=full, sort=sort or "score", fields=FIELDS)
         ids = []
-        for s in data.get("results", []):
+        for s in got:
             store.remember(s, query)
             ids.append(int(s["id"]))
     results, dropped = [], 0
@@ -568,6 +630,16 @@ def role_filter(role: dict) -> str:
             return f"duration:[{low:g} TO {high}]"
         return ""
     return f"duration:[0 TO {LONGEST_S:g}]"
+
+
+def role_wants(role: dict, candidates: int) -> int:
+    """How many Freesound candidates a role wants: the run's freesound_candidates, or more for a role whose
+    "sources" count asks at least more than that (his call 2026-12-11: a hard count may pass the budget)."""
+    from .recipe_spec import library_module
+    c = library_module("audio_sources").contract(role)
+    if c is None or c.get("min") is None:
+        return int(candidates)
+    return max(int(candidates), int(-(-c["min"] * 3 // 2)))   # the count and half again: gates leave some out
 
 
 def searches_freesound(role: dict) -> bool:
@@ -690,11 +762,22 @@ def _bound(where_value):
     return (None if low is None else float(low), None if high is None else float(high))
 
 
+def _whole_files(role: dict) -> bool:
+    """Whether the role takes whole files (its level "file"): only then do Freesound's descriptors, which are a
+    whole file's, stand in for its qualities. A slice's (an attack, an event) are not its file's: a spoken
+    sentence has a low pitch confidence and pitched vowels (2026-12-10: every speech file left out)."""
+    level = role.get("level")
+    levels = [level] if isinstance(level, str) else list(level) if isinstance(level, (list, tuple)) else []
+    return bool(levels) and all(l == "file" for l in levels)
+
+
 def proxy_bounds(role: dict, cal: dict) -> list:
     """[(Freesound key, low, high)] standing in for the role's where bounds on our descriptors: on the paired
     sounds that pass our bound, the span that keeps PROXY_KEEP of them (one side when our bound has one)."""
     import numpy as np
     out = []
+    if not _whole_files(role):
+        return out
     for k, said in ((role.get("where") or {}) if isinstance(role.get("where"), dict) else {}).items():
         c, b = cal.get(k), _bound(said)
         if c is None or b is None:
@@ -727,6 +810,8 @@ def proxy_rank(role: dict, cal: dict) -> dict:
     """The role's rank in Freesound's descriptors ({key: weight}, the sign turned where they fall as ours rise;
     "match": the search's own order); {} when no rank key has a proxy. A "near" is left to after the analysis."""
     rank = role.get("rank") if isinstance(role.get("rank"), dict) else {}
+    if not _whole_files(role):
+        return {}
     out: dict = {}
     for k, w in rank.items():
         if k == "match" and isinstance(w, (int, float)):
@@ -834,15 +919,22 @@ def _search_key(text: str, flt: str, avoid: list, licenses) -> list:
     return [text, flt, avoid, sorted(licenses)]
 
 
-def _known_search(known: dict, base: list):
-    """The search made before with these words, bounds, negative and licenses (any size): its key or None."""
-    for key in known:
+def _known_search(known: dict, base: list, want: int = 0):
+    """The search made before with these words, bounds, negative and licenses, made for at least `want`
+    candidates (the run's freesound_candidates then, or, in roles.json written before that was kept, the
+    sounds it found): its key, the largest of them, or None (a larger setting searches again)."""
+    best, size = None, -1
+    for key, record in known.items():
         try:
-            if json.loads(key)[:4] == base:
-                return key
+            if json.loads(key)[:4] != base:
+                continue
         except (ValueError, TypeError):
             continue
-    return None
+        record = record if isinstance(record, dict) else {}
+        made = int(record.get("asked") or len(record.get("ids") or []))
+        if made > size:
+            best, size = key, made
+    return best if best is not None and size >= int(want) else None
 
 
 def _duration_ok(flt: str, duration) -> bool:
@@ -854,7 +946,7 @@ def _duration_ok(flt: str, duration) -> bool:
     return low <= float(duration) <= high
 
 
-def local_matches(store: Store, vector, flt: str = "", avoid=(), licenses=("cc0", "by")) -> list:
+def local_matches(store: Store, vector, flt: str = "", avoid=(), licenses=("cc0", "by"), keep: str = "") -> list:
     """The sounds of freesound.db (previewed and analysed) for a role, closest to its words first:
     [(cosine, id)], within its duration bounds and licenses, none named or tagged with the negative words,
     none marked reverberant (as Freesound's own search filters them)."""
@@ -864,7 +956,7 @@ def local_matches(store: Store, vector, flt: str = "", avoid=(), licenses=("cc0"
     target = np.asarray(vector, dtype=np.float32)
     target = target / max(float(np.linalg.norm(target)), 1e-12)
     allowed = {LICENSES[k] for k in licenses if k in LICENSES}
-    words = negative_words(list(avoid))
+    words = negative_words(list(avoid), keep=keep)
     out = []
     for r in store.db.execute("SELECT * FROM sounds WHERE clap IS NOT NULL AND preview_path IS NOT NULL "
                               "AND preview_path != ''"):
@@ -921,13 +1013,15 @@ def ensure_roles(playground: str, roles: dict, candidates: int = 15, negative: s
             out: dict = {}
             pending: dict = {}   # role -> (text, key, ids, new, gone): searched, previews not yet fetched
             plan: dict = {}      # role -> (text, flt, avoid, base, key or None)
+            want = {name: role_wants(role, candidates) for name, role in roles.items()}   # a "sources" count: more
+            over = sum(max(0, w - int(candidates)) for w in want.values())   # past the budget, for the counts asked
             for name, role in roles.items():
                 text = str(role["text"]).strip()
                 avoid = [t for t in (role.get("not"), negative) if t]
                 flt = role_filter(role)
                 mark = qualities_mark(role)
                 base = _search_key(text, flt + (" | " + mark if mark else ""), avoid, licenses)
-                plan[name] = (text, flt, avoid, base, _known_search(known, base))
+                plan[name] = (text, flt, avoid, base, _known_search(known, base, want[name]))
             texts = {name: p[0] for name, p in plan.items() if p[4] is None}
             vectors: dict = {}
             if texts and embed is None:   # every unsearched role's words in one go (one child process)
@@ -957,19 +1051,22 @@ def ensure_roles(playground: str, roles: dict, candidates: int = 15, negative: s
                 if key is not None:
                     continue
                 try:
-                    good = [i for c, i in local_matches(store, vector_of(name), flt, avoid, licenses) if c >= LOCAL_MATCH]
+                    good = [i for c, i in local_matches(store, vector_of(name), flt, avoid, licenses, keep=text) if c >= LOCAL_MATCH]
                     good = local_qualities(store, good, roles[name])   # by our analysis: its where and rank
                 except Exception as exc:  # noqa: BLE001
                     fail(name, exc)
                     continue
-                local[name] = good[:int(candidates)]
-                if len(good) >= int(candidates):
+                local[name] = good[:want[name]]
+                if len(good) >= want[name]:
                     out[name] = {"ids": local[name], "new": False, "local": len(good)}
                     if say is not None:
                         say(f"freesound: {name}: {len(good)} close sounds already in freesound.db, not searched")
                 else:
-                    needs.append((name, int(candidates) - len(good)))
-            shares = _shares(candidates, needs)
+                    needs.append((name, want[name] - len(good)))
+            shares = _shares(int(candidates) + over, needs)
+            if over and say is not None:
+                say(f"freesound: up to {over} sounds past the run's {int(candidates)} candidates, for the roles' "
+                    "\"sources\" counts")
             for name, missing in needs:
                 if name not in shares:
                     out[name] = {"ids": local[name], "new": False, "local": len(local[name])}
@@ -995,7 +1092,7 @@ def ensure_roles(playground: str, roles: dict, candidates: int = 15, negative: s
                         bounds, prank = proxy_bounds(roles[name], cal), proxy_rank(roles[name], cal)
                         asked = shares[name] + len(have)
                         found = find(fs, store, text=text, filter=flt,
-                                     page_size=min(150, asked * PROXY_OVERFETCH) if (bounds or prank) else asked,
+                                     page_size=min(MAX_RESULTS, asked * PROXY_OVERFETCH) if (bounds or prank) else asked,
                                      licenses=licenses, negative=avoid, vector=vector_of(name))
                         fresh = [int(r["id"]) for r in found["results"] if int(r["id"]) not in have]
                         if bounds or prank:   # Freesound's own descriptors standing in for the role's qualities
@@ -1030,7 +1127,7 @@ def ensure_roles(playground: str, roles: dict, candidates: int = 15, negative: s
                     if gone and alone:
                         preview(fs, store, gone)
                     if new or gone:
-                        known[key] = {"role": name, "ids": ids, "at": _now()}
+                        known[key] = {"role": name, "ids": ids, "asked": want[name], "at": _now()}
                         _write_roles(store, known)
                     out[name] = {"ids": ids, "new": new}
                     if say is not None and (new or gone):
@@ -1072,9 +1169,43 @@ import threading as _threading  # noqa: E402
 _ensuring = _threading.Lock()   # one role search at a time (two instances: one roles.json, one cache)
 
 
+def restore_previews(playground: str, ids, fs: "Freesound" = None) -> dict:
+    """The previews of these Freesound sounds on disk and in freesound.db again (a recipe chose them; the
+    cache let them go): {id: path}. Those still there cost nothing; the others are fetched (no request of the
+    day's when search.db knows them) and analysed. Raises FreesoundError (or the request's error) when one
+    cannot be brought back."""
+    from ..config import load_config
+    ids = list(dict.fromkeys(int(i) for i in ids))
+    if not ids:
+        return {}
+    with _ensuring:
+        store = Store(playground)
+        try:
+            if fs is None and any(not _has_preview(store, i) for i in ids):
+                fs = Freesound(load_config().audio)
+            if fs is None:
+                return {i: store.row(i)["preview_path"] for i in ids}
+            return {d["id"]: d["path"] for d in preview(fs, store, ids)}
+        finally:
+            store.close()
+
+
 def trim(store: Store, keep=(), limit_mb: float = CACHE_MB) -> list:
-    """The least used previews out until the cache is under limit_mb, and out of freesound.db."""
-    from . import database_core
+    """The least used previews out until the cache is under limit_mb, except those freesound.db holds: an
+    analysed preview is a sound of the database, which recipes name by its unit (their roles' "units") and
+    which a run may draw; it never goes for the cache's size (his rule 2026-12-14: before, it went with its
+    units, and a recipe that chose them no longer reloaded). As the Max script's cache (bachmcp.server.freesound.js)."""
+    import sqlite3
+    held = set()
+    if os.path.isfile(store.analysis):
+        try:
+            db = sqlite3.connect(store.analysis)
+            try:
+                held = {os.path.realpath(p) for (p,) in db.execute("SELECT path FROM files")}
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return []   # which are analysed is unknown: none goes
     rows = store.db.execute("SELECT id, preview_path FROM sounds WHERE preview_path != '' ORDER BY used").fetchall()
     files = [(r["id"], r["preview_path"], os.path.getsize(r["preview_path"])) for r in rows if os.path.isfile(r["preview_path"])]
     total = sum(size for _, _, size in files)
@@ -1082,13 +1213,11 @@ def trim(store: Store, keep=(), limit_mb: float = CACHE_MB) -> list:
     for sound_id, path, size in files:
         if total <= limit_mb * 1e6:
             break
-        if sound_id in keep:
+        if sound_id in keep or os.path.realpath(path) in held:
             continue
         os.remove(path)
         store.db.execute("UPDATE sounds SET preview_path = '' WHERE id = ?", (sound_id,))
         total -= size
         gone.append(path)
     store.db.commit()
-    if gone and os.path.isfile(store.analysis):
-        database_core.remove(store.analysis, gone)
     return gone

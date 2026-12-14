@@ -126,7 +126,7 @@ class SettingTests(unittest.TestCase):
         self.assertIsNone(s.set("freesound_candidates", ["40"]))
         self.assertEqual(s.freesound_candidates, 40)
         self.assertIsNotNone(s.set("freesound_candidates", ["0"]))
-        self.assertIsNotNone(s.set("freesound_candidates", ["151"]))
+        self.assertIsNotNone(s.set("freesound_candidates", ["1001"]))
         self.assertIsNotNone(s.set("freesound_candidates", ["many"]))
         self.assertEqual(s.freesound_candidates, 40)   # a refusal changes nothing
 

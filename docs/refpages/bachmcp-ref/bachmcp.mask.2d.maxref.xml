@@ -3,7 +3,7 @@
 
 <c74object name="bachmcp.mask.2d" module="bachmcp" category="bachmcp">
 	<digest>Masks painted over time and up an axis, one lane each</digest>
-	<description>Masks over time and up an axis (pitch, azimuth, elevation, frequency, distance, amount, or your own), stacked as lanes: each a field of weights from 0 to 1, painted. The same box as <o>bachmcp.mask.1d</o>, with a second dimension. <m>mask &lt;name&gt; [&lt;axis&gt;]</m> makes one (pitch by default); <m>&lt;name&gt; &lt;verb&gt;</m> tells that mask only (<m>space gradient</m>), <m>&lt;verb&gt;</m> alone tells every mask (<m>clear</m>). On the lane under the mouse the brush is a disc: drag adds, option-drag subtracts, shift-drag blurs; the wheel sizes it, shift-wheel sharpens or softens its edge, cmd-wheel sets its strength (0.10 by default, so the weight comes in layers). The axis is written on each lane's left edge. After every change it sends <m>dictionary &lt;name&gt;</m>, nothing else: one Max dictionary with a dictionary inside it for each mask (kind field: rows low to high, a column every resolution ms). Through <m>prepend call buffer_mask</m> to <o>bachmcp.python</o> running the buffer runner, they are the instance's masks; a recipe reads one as <i>ac.mask("&lt;name&gt;")</i>. Saved with the patch; nothing is sent on reopening.</description>
+	<description>Masks over time and up an axis (pitch, azimuth, elevation, frequency, distance, amount, vowel, or your own), stacked as lanes: each a field of weights from 0 to 1, painted. The same box as <o>bachmcp.mask.1d</o>, with a second dimension. <m>mask &lt;name&gt; [&lt;axis&gt;]</m> makes one (pitch by default); <m>&lt;name&gt; &lt;verb&gt;</m> tells that mask only (<m>space gradient</m>), <m>&lt;verb&gt;</m> alone tells every mask (<m>clear</m>). On the lane under the mouse the brush is a disc: drag adds, option-drag subtracts, shift-drag blurs; the wheel sizes it, shift-wheel sharpens or softens its edge, cmd-wheel sets its strength (0.10 by default, so the weight comes in layers). The axis is written on each lane's left edge. After every change it sends <m>dictionary &lt;name&gt;</m>, nothing else: one Max dictionary with a dictionary inside it for each mask (kind field: rows low to high, a column every resolution ms). Through <m>prepend call buffer_mask</m> to <o>bachmcp.python</o> running the buffer runner, they are the instance's masks; a recipe reads one as <i>ac.mask("&lt;name&gt;")</i>. Saved with the patch; nothing is sent on reopening.</description>
 	<metadatalist>
 		<metadata name="author">Agustín Issidoro</metadata>
 		<metadata name="tag">bachmcp</metadata>
@@ -47,9 +47,9 @@
 			<digest>target &lt;word&gt; | none</digest>
 			<description>target &lt;word&gt; | none: what it is bound to (e.g. density, pan); none: free.</description>
 		</method>
-		<method name="axis">
+		<method name="y_axis">
 			<digest>The axis</digest>
-			<description>axis &lt;pitch|azimuth|elevation|frequency|distance|amount&gt;: a preset, the rows resampled to its own; axis &lt;name&gt; &lt;unit&gt; &lt;low&gt; &lt;high&gt; [log]: your own (units mc, deg, hz, db, m, ms, none), the rows kept.</description>
+			<description>y_axis &lt;pitch|azimuth|elevation|frequency|distance|amount|vowel&gt;: a preset (vowel: the labels A E I O U), the rows resampled to its own; y_axis &lt;name&gt; &lt;unit&gt; &lt;low&gt; &lt;high&gt; [log]: your own (units mc, deg, hz, db, m, ms, none), the rows kept; y_axis &lt;name&gt; labels &lt;label&gt; ... [rows &lt;n&gt;]: categories (y_axis vowel labels A E I O U), equally far apart, a recipe asks for them by label; y_axis &lt;name&gt; stops &lt;value|label=value&gt; ... [at &lt;position&gt; ...] [unit &lt;u&gt;] [rows &lt;n&gt;]: values at places up the lane (equally spaced, or each at a position from 0 to 1), straight lines between, the values rising. rows is the number of rows between two neighbouring labels or stops (12 by default).</description>
 		</method>
 		<method name="follow">
 			<digest>follow &lt;0..1&gt;</digest>
@@ -86,6 +86,10 @@
 		<method name="feather">
 			<digest>feather &lt;cells&gt;</digest>
 			<description>feather &lt;cells&gt;: softened all along.</description>
+		</method>
+		<method name="shift">
+			<digest>shift &lt;ms&gt; [wrap|cut|hold]</digest>
+			<description>shift &lt;ms&gt; [wrap|cut|hold]: the whole mask moved along time, + to the right (later), - to the left (earlier). The cells are never averaged, so the shape stays as sharp as it was. Any amount, smaller than the resolution too: whole cells move the cells, the rest moves them that much later (at resolution 300, shift 100 puts every cell 100 ms later), sent as offset_ms in the dictionary. What leaves one end: wrap (default) brings it in at the other end, cut brings 0 in, hold repeats the end cell.</description>
 		</method>
 		<method name="playhead">
 			<digest>playhead &lt;ms&gt;</digest>
