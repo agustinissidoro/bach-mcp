@@ -8,8 +8,9 @@ with. It works with a model running on your computer, or with Claude.
 
 - **macOS** and **Max 9**
 - The **bach** and **shell** packages, both from Max's Package Manager
-- **Python 3.11 or newer**. The installer makes its own virtual environment from
-  it, inside the package
+- **Python 3.11 or newer**, only when installing from git. The installer makes its
+  own virtual environment from it, inside the package. The installer app brings its
+  own Python
 - **Node.js**: nothing to install, the installer uses the one that comes with Max
   if you have no other
 
@@ -27,20 +28,41 @@ computer in the Max console.
 
 ## Installation
 
+### With the installer (Apple Silicon)
+
+1. Download `bachmcp-Installer-<version>.dmg` from the
+   [latest release](https://github.com/agustinissidoro/bach-mcp/releases/latest) and
+   open it.
+2. Open **bachmcp Installer** right from the disk image, and keep the disk image open
+   until the installer says it is done.
+3. The app is not signed, so macOS blocks it the first time. Open **System Settings >
+   Privacy & Security**, click **Open Anyway** next to "bachmcp Installer was
+   blocked", and confirm. You only do this once.
+4. Keep **Recommended** or choose Custom, and click **Install**.
+
+The installer puts the package in `~/Documents/Max 9/Packages/bach-mcp`, with its own
+Python and ONNX Runtime, and downloads the Python packages and the models you tick. It
+needs Claude Code: if it is missing, the installer offers to install it. The same app
+replaces an existing install (keeping your settings, keys and models if you want) or
+uninstalls it.
+
+### From git
+
 1. Put the folder in Max's packages, named `bach-mcp`, and restart Max:
 
    ```bash
    git clone https://github.com/agustinissidoro/bach-mcp.git ~/Documents/Max\ 9/Packages/bach-mcp
    ```
 
-2. In Max, open the tutorials from **Extras > bach-mcp** and follow them in order:
+2. In Max, open **Extras > bach-mcp > 1-installation and basic usage** and follow the
+   first tutorials in order:
 
    | Tutorial | What it does |
    |---|---|
-   | `1-installation` | Sends `install` to `bachmcp.server` and sets everything up. Follow it in the Max console |
-   | `2-downloading a model` | Lists the catalog and downloads a model (local only) |
-   | `3-testing local` | Tries the local model from start to finish |
-   | `4-testing claude` | Tries the Claude setup |
+   | `01-installation` | Sends `install` to `bachmcp.server` and sets everything up. Follow it in the Max console |
+   | `02-downloading a model` | Lists the catalog and downloads a model (local only) |
+   | `03-testing local` | Tries the local model from start to finish |
+   | `04-testing claude` | Tries the Claude setup |
 
 The installation can also run from a terminal:
 
@@ -50,9 +72,20 @@ sh ~/Documents/Max\ 9/Packages/bach-mcp/py/install.sh --claude true --local true
 
 Running it again repairs or adds what is missing.
 
-**To uninstall**, remove the folder from Max's packages. If you installed Claude,
+**To uninstall** a git install, remove the folder from Max's packages. If you installed Claude,
 also remove the `bach` entry from its configuration: leaving it does no harm, but
 Claude will keep trying to connect.
+
+## Tutorials
+
+All in **Extras > bach-mcp**, starting with `overview`:
+
+| Folder | What it covers |
+|---|---|
+| `1-installation and basic usage` | Installing, models, local and Claude, prompting, the UI utilities, the playground, teaching a model, presets |
+| `2-symbolic processing` | Types of algorithms, bpatchers, generating a score, operating on a selection, measures, the model reading a score |
+| `3-buffer processing` | Processing outside Max, sound databases, finding sounds by reference, Freesound, composing a buffer, masks, score guiding, extensions, controlling source material |
+| `4-real-time DSP processing` | Audio processing |
 
 ## Basic features
 
