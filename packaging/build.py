@@ -9,6 +9,7 @@ Builds `bachmcp Installer.app` (a Tk window, no browser) and the .dmg that carri
 
 The package inside is the repository's tracked files (payload.py decides which), so a file that is not
 tracked cannot ship. The app does not copy install.py: it runs the one in the payload.
+One untracked addition: ONNX Runtime in the payload's support/, fetched and checked by install.py's own step.
 """
 
 from __future__ import annotations
@@ -97,6 +98,25 @@ def python_archive(given: str | None) -> str:
     return path
 
 
+def onnx_runtime() -> str:
+    """ONNX Runtime for support/, fetched and checked by install.py's own step (same pin, same SHA-256s), kept in
+    cache/. The installed install.py then finds it and downloads nothing. Returns the folder holding its files."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bachmcp_install", os.path.join(REPO_ROOT, "py", "bach_mcp", "install.py"))
+    install = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(install)
+    folder = os.path.join(CACHE, f"onnxruntime-{install.ORT_VERSION}")
+    todo: list[str] = []
+    install.setup_onnx_runtime(todo, folder=folder)
+    if todo:
+        raise SystemExit("; ".join(todo))
+    names = [os.path.basename(install.ORT_DYLIB), "onnxruntime-LICENSE.txt", "onnxruntime-ThirdPartyNotices.txt"]
+    missing = [n for n in names if not os.path.isfile(os.path.join(folder, n))]
+    if missing:
+        raise SystemExit(f"ONNX Runtime files missing in {folder}: {', '.join(missing)}")
+    return folder
+
+
 def copy_files(files: list[str], source: str, target: str) -> None:
     for rel in files:
         src, dst = os.path.join(source, rel), os.path.join(target, rel)
@@ -107,7 +127,7 @@ def copy_files(files: list[str], source: str, target: str) -> None:
             shutil.copy2(src, dst)
 
 
-def build_app(app: str, files: list[str], archive: str | None, version: str) -> None:
+def build_app(app: str, files: list[str], archive: str | None, version: str, ort: str) -> None:
     resources = os.path.join(app, "Contents", "Resources")
     macos = os.path.join(app, "Contents", "MacOS")
     os.makedirs(macos)
@@ -121,6 +141,11 @@ def build_app(app: str, files: list[str], archive: str | None, version: str) -> 
     for name in ("installer.py", "window.py"):
         shutil.copy2(os.path.join(HERE, "installer", name), os.path.join(resources, "installer", name))
     copy_files(files, REPO_ROOT, os.path.join(resources, "payload", "bach-mcp"))
+    support = os.path.join(resources, "payload", "bach-mcp", "support")
+    os.makedirs(support, exist_ok=True)
+    for name in os.listdir(ort):  # not tracked (support/ is gitignored), so added here, from the checked cache
+        if not name.endswith(".part"):
+            shutil.copy2(os.path.join(ort, name), os.path.join(support, name))
     with tarfile.open(archive) as tar:
         tar.extractall(resources, filter="tar")  # the archive holds one folder, python/
     if not os.path.exists(os.path.join(resources, "python", "bin", "python3")):
@@ -144,12 +169,13 @@ def main() -> int:
     with open(os.path.join(REPO_ROOT, "package-info.json"), encoding="utf-8") as f:
         version = json.load(f)["version"]
     archive = python_archive(args.python_archive)
+    ort = onnx_runtime()
 
     stage = os.path.join(DIST, "stage")
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
     app = os.path.join(stage, "bachmcp Installer.app")
-    build_app(app, files, archive, version)
+    build_app(app, files, archive, version, ort)
     with open(os.path.join(stage, "READ ME FIRST.txt"), "w") as f:
         f.write(READ_ME)
     print(f"app: {app} ({len(files)} package files)")
