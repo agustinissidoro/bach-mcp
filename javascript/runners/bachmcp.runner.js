@@ -49,6 +49,9 @@ Messages, every type:
                             <name> params <param> <value...> <param> <value...> ...
   get_params_names          the parameters' names only, in one list out of outlet 4:
                             <name> params_names <param> <param> ...
+Every change of a parameter or a setting is also echoed out of outlet 4, as it now is:
+  <name> param <param> <value...>       (param, sync, preset recall)
+  <name> <setting> <value>              e.g. <name> process_only_selection 1
   bang, dump                the score of the current settings (see above)
   run                       run the algorithm now, changed or not
   repeat                    the last score sent, again

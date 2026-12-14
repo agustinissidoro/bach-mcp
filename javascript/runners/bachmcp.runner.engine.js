@@ -49,6 +49,11 @@ The outlets, the same for every type:
                 <name> specs 1|0                            get_specs: the spec sent again, or none loaded
                 <name> params <param> <value...> ...        get_params: every parameter and its current value
                 <name> params_names <param> ...             get_params_names: the parameters' names only
+                <name> param <param> <value...>             a parameter changed (param, sync, preset recall)
+                <name> <setting> <value>                    a setting changed: auto_dump, bypass, snap,
+                                                            source_mode, process_only_selection,
+                                                            dump_selection_only, dump_replacesel,
+                                                            involutive, verbose, watch
 
 Running. A load is not a run: it compiles the file and says algo_loaded (outlet
 4); a patch that wants a score then sends bang. bang outputs the score the
@@ -177,6 +182,16 @@ function createEngine(max) {
 
   function status(...atoms) {
     max.outlet(OUT.STATUS, state.name, ...atoms);
+  }
+
+  /** A setting changed: echoed on dumpout, <name> <setting> <value>. */
+  function echoSetting(key, value) {
+    status(key, value);
+  }
+
+  /** A parameter changed: echoed on dumpout, <name> param <param> <value...>. */
+  function echoParam(spec, value) {
+    status("param", spec.name, ...paramspec.valueAtoms(spec, value));
   }
 
   function report(what, e) {
@@ -339,6 +354,7 @@ function createEngine(max) {
 
   function verbose(on) {
     state.verbose = Boolean(Number(on));
+    echoSetting("verbose", state.verbose ? 1 : 0);
     settingsChanged();
   }
 
@@ -348,6 +364,7 @@ function createEngine(max) {
     if (m === null) return refuse(`auto_dump is 0 or 1, got ${on}`);
     state.autorun = m === 1;
     tellPanel("auto_dump", m);
+    echoSetting("auto_dump", m);
     settingsChanged();
   }
 
@@ -355,6 +372,7 @@ function createEngine(max) {
     state.watching = Boolean(Number(on));
     if (state.watching && state.path) watcher.repeat();
     else watcher.cancel();
+    echoSetting("watch", state.watching ? 1 : 0);
     settingsChanged();
   }
 
@@ -371,6 +389,7 @@ function createEngine(max) {
       return refuse(e);
     }
     tellPanel("set", name, ...paramspec.valueAtoms(spec, state.values[name]));
+    echoParam(spec, state.values[name]);
     changed();
   }
 
@@ -401,6 +420,7 @@ function createEngine(max) {
     if (state.bypass) pending.cancel();
     hook("bypassed", state.bypass);
     tellPanel("bypass", m);
+    echoSetting("bypass", m);
     settingsChanged();
   }
 
@@ -410,6 +430,7 @@ function createEngine(max) {
     if (!(m in SNAP_STEPS)) return refuse(`snap is 0 (semitones), 1 (quarter tones) or 3 (free), got ${n}`);
     state.snap = m;
     tellPanel("snap", m);
+    echoSetting("snap", m);
     settingsChanged();
     changed();
   }
@@ -424,6 +445,7 @@ function createEngine(max) {
     state.destructive = m === 0;
     hook("setting", "source_mode");
     tellPanel("source_mode", m);
+    echoSetting("source_mode", m);
     settingsChanged();
   }
 
@@ -435,6 +457,7 @@ function createEngine(max) {
     state.selectedOnly = m === 1;
     if (was !== state.selectedOnly) hook("setting", "process_only_selection");
     tellPanel("process_only_selection", m);
+    echoSetting("process_only_selection", m);
     settingsChanged();
     changed();
   }
@@ -445,6 +468,7 @@ function createEngine(max) {
     if (m === null) return refuse(`dump_selection_only is 0 or 1, got ${value}`);
     state.selectionOnly = m === 1;
     tellPanel("dump_selection_only", m);
+    echoSetting("dump_selection_only", m);
     settingsChanged();
     changed();
   }
@@ -458,6 +482,7 @@ function createEngine(max) {
     const m = flag(value);
     if (m === null) return refuse(`dump_replacesel is 0 (the whole score) or 1 (addchords replacesel), got ${value}`);
     state.replaceSel = m === 1;
+    echoSetting("dump_replacesel", m);
     settingsChanged();
     changed();
   }
@@ -468,6 +493,7 @@ function createEngine(max) {
     if (m === null) return refuse(`involutive is 0 (sel) or 1 (select), got ${value}`);
     state.involutive = m === 1;
     tellPanel("involutive", m);
+    echoSetting("involutive", m);
     settingsChanged();
   }
 
@@ -652,6 +678,7 @@ function createEngine(max) {
       if (JSON.stringify(value) === JSON.stringify(state.values[spec.name])) continue;
       state.values[spec.name] = value;
       tellPanel("set", spec.name, ...paramspec.valueAtoms(spec, value));
+      echoParam(spec, value);
       any = true;
     }
     state.preset = n;

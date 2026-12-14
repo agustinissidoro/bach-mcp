@@ -782,7 +782,7 @@ test("every outlet carries only its own messages", () => {
   assert.ok(from(m, 1).every((o) => ["dump", "clearselection", "sel"].includes(o[0])));
   assert.ok(from(m, 2).every((o) => ["spec", "set", "status", "source", "presets"].includes(o[0])));
   assert.deepEqual([...new Set(from(m, 3).map((o) => o[0]))], ["bang"]);
-  assert.ok(from(m, 4).every((o) => ["algo_loaded", "algo_done", "processing"].includes(o[0])));
+  assert.ok(from(m, 4).every((o) => ["algo_loaded", "algo_done", "processing", "param"].includes(o[0])));
 });
 
 test("a selector's done bang comes after its score and its commands to bach", () => {
@@ -837,16 +837,38 @@ function produce(p) { const s = score(); s.voice("Flute").note(0, p.pitch + p.ty
   assert.match(last(m.out, 4)[3], /param needs a name/);
 });
 
+test("every change of a parameter or a setting is echoed on dumpout", () => {
+  const m = load("bachmcp.runner.js", { args: ["transformer"] });
+  m.send("set_name", "t1");
+  m.send("load", tempFile(TRANSFORMER));
+  m.flush();
+  const from = m.out.length;
+  m.send("process_only_selection", 1);
+  m.send("bypass", 1);
+  m.send("snap", 1);
+  m.send("dump_replacesel", 0);
+  m.send("sync", "process_only_selection", 0);
+  m.send("verbose", 0);
+  m.send("watch", 0);
+  const echoed = m.out.slice(from).filter((o) => o[0] === 4).map((o) => o.slice(2));
+  assert.deepEqual(echoed, [["process_only_selection", 1], ["bypass", 1], ["snap", 1], ["dump_replacesel", 0],
+    ["process_only_selection", 0], ["verbose", 0], ["watch", 0]]);
+});
+
 test("settings: every runner takes them, before its type too, and keeps them across a type change", () => {
   const m = load("bachmcp.runner.js");  // no type yet: patcherargs sends its attributes first
   m.send("set_name", "a1");
   for (const s of [["source_mode", 0], ["process_only_selection", 1], ["input_mode", 0], ["dump_selection_only", 0],
     ["involutive", 1], ["selection_slot", 11], ["auto_dump", 1]]) m.send(...s);
-  assert.deepEqual(m.out.filter((o) => o[0] === 4), [], "nothing refused");
+  assert.deepEqual(m.out.filter((o) => o[0] === 4), [
+    [4, "a1", "source_mode", 0], [4, "a1", "process_only_selection", 1], [4, "a1", "process_only_selection", 0],
+    [4, "a1", "dump_selection_only", 0], [4, "a1", "involutive", 1], [4, "a1", "auto_dump", 1],
+  ], "nothing refused: each setting only echoed, as it now is (selection_slot is ignored)");
   m.send("type", "generator");
   m.send("source_mode", 1);
   m.send("source_mode", 0);
-  assert.deepEqual(m.out.filter((o) => o[0] === 4), [], "a generator keeps them unused");
+  assert.deepEqual(m.out.filter((o) => o[0] === 4).slice(6), [[4, "a1", "source_mode", 1], [4, "a1", "source_mode", 0]],
+    "a generator keeps them unused: echoed, not refused");
   m.send("capture");
   assert.match(last(m.out, 4)[3], /capture: a generator does not take it/, "actions stay the type's");
   m.send("type", "selector");
