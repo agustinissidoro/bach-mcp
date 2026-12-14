@@ -63,6 +63,114 @@
                         "boxes": [
                             {
                                 "box": {
+                                    "id": "obj-40",
+                                    "maxclass": "button",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [
+                                        "bang"
+                                    ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [
+                                        400.0,
+                                        127.0,
+                                        24.0,
+                                        23.0
+                                    ]
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "id": "obj-41",
+                                    "maxclass": "newobj",
+                                    "numinlets": 1,
+                                    "numoutlets": 2,
+                                    "outlettype": [
+                                        "",
+                                        "bang"
+                                    ],
+                                    "patching_rect": [
+                                        400.0,
+                                        165.0,
+                                        97.0,
+                                        23.0
+                                    ],
+                                    "text": "opendialog fold"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "id": "obj-42",
+                                    "maxclass": "newobj",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [
+                                        ""
+                                    ],
+                                    "patching_rect": [
+                                        400.0,
+                                        195.0,
+                                        140.0,
+                                        23.0
+                                    ],
+                                    "text": "prepend output_folder"
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "id": "obj-43",
+                                    "linecount": 3,
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [
+                                        503.0,
+                                        150.0,
+                                        430.0,
+                                        50.0
+                                    ],
+                                    "text": "output_folder: where databases given by name are written and read (the argument, build, read, set, write). There is no default: choose one, or give full paths. @output_folder works too."
+                                }
+                            },
+                            {
+                                "box": {
+                                    "id": "obj-44",
+                                    "maxclass": "button",
+                                    "numinlets": 1,
+                                    "numoutlets": 1,
+                                    "outlettype": [
+                                        "bang"
+                                    ],
+                                    "parameter_enable": 0,
+                                    "patching_rect": [
+                                        456.0,
+                                        325.0,
+                                        24.0,
+                                        23.0
+                                    ]
+                                }
+                            },
+                            {
+                                "box": {
+                                    "fontsize": 13.0,
+                                    "id": "obj-45",
+                                    "maxclass": "comment",
+                                    "numinlets": 1,
+                                    "numoutlets": 0,
+                                    "patching_rect": [
+                                        484.0,
+                                        326.0,
+                                        430.0,
+                                        21.0
+                                    ],
+                                    "text": "bang: the analysis settings, and open <path> when a database is open"
+                                }
+                            },
+                            {
+                                "box": {
                                     "id": "obj-3",
                                     "maxclass": "message",
                                     "numinlets": 2,
@@ -139,7 +247,7 @@
                                     "numinlets": 1,
                                     "numoutlets": 0,
                                     "patching_rect": [ 10.0, 100.0, 900.0, 21.0 ],
-                                    "text": "1) Build: analyse a folder of sounds (its subfolders too) into databases/bachmcp-help.db. Each sound is said in the Max console."
+                                    "text": "1) Build: choose the output folder first (right), then analyse a folder of sounds (its subfolders too) into <output folder>/mydatabase.db. Each sound is said in the Max console."
                                 }
                             },
                             {
@@ -320,16 +428,64 @@
                                 "box": {
                                     "fontsize": 13.0,
                                     "id": "obj-20",
-                                    "linecount": 2,
+                                    "linecount": 3,
                                     "maxclass": "comment",
                                     "numinlets": 1,
                                     "numoutlets": 0,
-                                    "patching_rect": [ 30.0, 364.0, 419.0, 36.0 ],
-                                    "text": "The argument names the database: <package>/databases/<name>.db,\nopened when it exists. The analyses run on their own threads."
+                                    "patching_rect": [ 30.0, 364.0, 419.0, 50.0 ],
+                                    "text": "The argument names the database: a name inside output_folder\n(<folder>/<name>.db) or a full path, opened when it exists. The analyses run on their own threads."
                                 }
                             }
                         ],
                         "lines": [
+                            {
+                                "patchline": {
+                                    "destination": [
+                                        "obj-41",
+                                        0
+                                    ],
+                                    "source": [
+                                        "obj-40",
+                                        0
+                                    ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [
+                                        "obj-42",
+                                        0
+                                    ],
+                                    "source": [
+                                        "obj-41",
+                                        0
+                                    ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [
+                                        "obj-14",
+                                        0
+                                    ],
+                                    "source": [
+                                        "obj-42",
+                                        0
+                                    ]
+                                }
+                            },
+                            {
+                                "patchline": {
+                                    "destination": [
+                                        "obj-14",
+                                        0
+                                    ],
+                                    "source": [
+                                        "obj-44",
+                                        0
+                                    ]
+                                }
+                            },
                             {
                                 "patchline": {
                                     "destination": [ "obj-14", 0 ],

@@ -45,6 +45,10 @@ Messages, every type:
   get_specs                 the loaded algorithm's spec again, out of outlet 2, with the current values
                             (for a panel that was not listening at load); always answers on dumpout:
                             <name> specs 1 (sent) or <name> specs 0 (no algorithm loaded)
+  get_params                every parameter and its current value, in one list out of outlet 4:
+                            <name> params <param> <value...> <param> <value...> ...
+  get_params_names          the parameters' names only, in one list out of outlet 4:
+                            <name> params_names <param> <param> ...
   bang, dump                the score of the current settings (see above)
   run                       run the algorithm now, changed or not
   repeat                    the last score sent, again
@@ -163,6 +167,8 @@ function load_algo(path) { engine.loadAlgo(path); }
 function try_load_algo(path) { engine.tryLoadAlgo(path); }
 function reload() { engine.reload(); }
 function get_specs() { engine.getSpecs(); }
+function get_params() { engine.getParams(); }
+function get_params_names() { engine.getParamsNames(); }
 function report_settings() { engine.reportSettings(); }
 function bang() { engine.bang(); }
 function dump() { engine.bang(); }

@@ -10,6 +10,7 @@ Out of the outlet, one message for each path, in the order given:
 
     <path> 1                it exists
     <path> 0                it does not
+    done                    after the last one
 
 The path comes out as it came in, as one atom. Paths are absolute: /Users/...,
 ~/..., or as Max writes them, "Macintosh HD:/Users/...". A path with spaces may arrive
@@ -64,8 +65,8 @@ function localPath(file) {
 async function check(words) {
     for (const file of paths(words)) {
         await out(file, fs.existsSync(localPath(file)) ? 1 : 0);
-    out("done");
     }
+    await out("done");  // once, after every path: the patch stops the script on it
 }
 
 check(process.argv.slice(2).filter(word => word !== ""));

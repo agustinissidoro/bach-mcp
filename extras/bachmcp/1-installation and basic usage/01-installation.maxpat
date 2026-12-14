@@ -13,12 +13,25 @@
         "boxes": [
             {
                 "box": {
+                    "bgcolor": [ 1.0, 0.0, 0.0, 1.0 ],
+                    "id": "obj-13",
+                    "linecount": 3,
+                    "maxclass": "comment",
+                    "numinlets": 1,
+                    "numoutlets": 0,
+                    "patching_rect": [ 31.0, 27.0, 609.0, 47.0 ],
+                    "presentation_linecount": 5,
+                    "text": "If you have installed the package using the package installer .dmg, then you can skip these steps!\n\nIf you have cloned the repo, then you need to complete the installation."
+                }
+            },
+            {
+                "box": {
                     "id": "obj-2",
                     "linecount": 9,
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 448.0, 421.0, 319.0, 141.0 ],
+                    "patching_rect": [ 434.0, 465.0, 319.0, 141.0 ],
                     "text": "When installing for Claude, you need to have the Claude App installed. Claude Code is also necessary to prompt directly from Max (instead of prompting from Claude app), but currently Claude Code doesn't have a free version.\nIf installing for Claude, you might need to run an authorisation. This is the only step in which you need to use the terminal. The rest (downloading models, starting the server, etc.) can be done in Max through bachmcp.server\n"
                 }
             },
@@ -30,7 +43,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 45.0, 62.0, 342.0, 33.0 ],
+                    "patching_rect": [ 31.0, 106.0, 342.0, 33.0 ],
                     "text": "bachmcp relies on a specific folder structure. The main folder needs to be placed inside /Max 9/Packages"
                 }
             },
@@ -42,7 +55,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 64.0, 716.0, 486.0, 60.0 ],
+                    "patching_rect": [ 50.0, 760.0, 486.0, 60.0 ],
                     "text": "To uninstall bachmcp, simply remove the folder from Max's packages.\n\nIf you also had a Claude installation, you will need to remove the entry from Claude manually. Leaving it does no harm, but Claude will try to connect to it."
                 }
             },
@@ -53,7 +66,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 45.0, 108.0, 342.0, 20.0 ],
+                    "patching_rect": [ 31.0, 152.0, 342.0, 20.0 ],
                     "text": "To install bachmcp you need Python 3.11 or newer"
                 }
             },
@@ -64,7 +77,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 305.0, 571.0, 318.0, 114.0 ],
+                    "patching_rect": [ 291.0, 615.0, 318.0, 114.0 ],
                     "text": "Both versions of installation will create a venv using any Python version on your machine. Be aware that, if you have Conda installed and it creates a venv using Conda's Python version, whevener you remove Conda you will have to do another installation.\n\nThe Claude installation will try to automatically set the MCP. If it fails, you will have to do it manually."
                 }
             },
@@ -75,7 +88,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 448.0, 334.0, 318.0, 74.0 ],
+                    "patching_rect": [ 434.0, 378.0, 318.0, 74.0 ],
                     "text": "Check the console to follow the installation state. If the installation succeeds, you can continue either with downloading a model (check 2 - downloading a model) or using it with Claude.\n"
                 }
             },
@@ -86,7 +99,7 @@
                     "maxclass": "comment",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 305.0, 144.0, 318.0, 47.0 ],
+                    "patching_rect": [ 291.0, 188.0, 318.0, 47.0 ],
                     "text": "Choose only one:\n1) \"install\" will install both, claude and local options\n2) \"install [arg]\" will only install that option"
                 }
             },
@@ -96,7 +109,7 @@
                     "maxclass": "newobj",
                     "numinlets": 1,
                     "numoutlets": 0,
-                    "patching_rect": [ 408.0, 360.0, 32.0, 22.0 ],
+                    "patching_rect": [ 394.0, 404.0, 32.0, 22.0 ],
                     "text": "print"
                 }
             },
@@ -107,7 +120,7 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 455.0, 203.0, 67.0, 22.0 ],
+                    "patching_rect": [ 441.0, 247.0, 67.0, 22.0 ],
                     "text": "install local"
                 }
             },
@@ -118,7 +131,7 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 359.0, 203.0, 78.0, 22.0 ],
+                    "patching_rect": [ 345.0, 247.0, 78.0, 22.0 ],
                     "text": "install claude"
                 }
             },
@@ -129,7 +142,7 @@
                     "numinlets": 2,
                     "numoutlets": 1,
                     "outlettype": [ "" ],
-                    "patching_rect": [ 305.0, 203.0, 39.0, 22.0 ],
+                    "patching_rect": [ 291.0, 247.0, 39.0, 22.0 ],
                     "text": "install"
                 }
             },
@@ -140,7 +153,7 @@
                     "numinlets": 1,
                     "numoutlets": 2,
                     "outlettype": [ "dictionary", "" ],
-                    "patching_rect": [ 305.0, 302.0, 122.0, 22.0 ],
+                    "patching_rect": [ 291.0, 346.0, 122.0, 22.0 ],
                     "text": "bachmcp.server local"
                 }
             }
@@ -161,14 +174,14 @@
             {
                 "patchline": {
                     "destination": [ "obj-1", 0 ],
-                    "midpoints": [ 368.5, 288.0, 314.5, 288.0 ],
+                    "midpoints": [ 354.5, 332.0, 300.5, 332.0 ],
                     "source": [ "obj-4", 0 ]
                 }
             },
             {
                 "patchline": {
                     "destination": [ "obj-1", 0 ],
-                    "midpoints": [ 464.5, 288.0, 314.5, 288.0 ],
+                    "midpoints": [ 450.5, 332.0, 300.5, 332.0 ],
                     "source": [ "obj-5", 0 ]
                 }
             }

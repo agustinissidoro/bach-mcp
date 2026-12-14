@@ -47,6 +47,8 @@ The outlets, the same for every type:
                 <name> error <message>                      a message the runner cannot take
                 <name> processing 0|1, <name> timeout 1     waiting for the roll's score
                 <name> specs 1|0                            get_specs: the spec sent again, or none loaded
+                <name> params <param> <value...> ...        get_params: every parameter and its current value
+                <name> params_names <param> ...             get_params_names: the parameters' names only
 
 Running. A load is not a run: it compiles the file and says algo_loaded (outlet
 4); a patch that wants a score then sends bang. bang outputs the score the
@@ -557,6 +559,24 @@ function createEngine(max) {
     status("specs", 1);
   }
 
+  /**
+   * get_params: every parameter of the loaded algorithm and its current value, in one list
+   * on dumpout: <name> params <param> <value...> <param> <value...> ... (just <name> params
+   * when no algorithm is loaded).
+   */
+  function getParams() {
+    const atoms = [];
+    for (const spec of state.compiled ? state.compiled.specs : []) {
+      atoms.push(spec.name, ...paramspec.valueAtoms(spec, state.values[spec.name]));
+    }
+    status("params", ...atoms);
+  }
+
+  /** get_params_names: the loaded algorithm's parameter names, in one list on dumpout: <name> params_names <param> ... */
+  function getParamsNames() {
+    status("params_names", ...(state.compiled ? state.compiled.specs.map((spec) => spec.name) : []));
+  }
+
   // ── Presets ──────────────────────────────────────────────────────────── //
 
   /** To the panel: presets <current slot, 0 none> <stored slots...>. */
@@ -762,7 +782,7 @@ function createEngine(max) {
   return {
     OUT, state, files, max,
     say, fail, refuse, status, tellPanel, flag,
-    setType, setname, getSpecs, reportSettings, load, loadAlgo, tryLoadAlgo, reload, autoDump, verbose, watch, setParam,
+    setType, setname, getSpecs, getParams, getParamsNames, reportSettings, load, loadAlgo, tryLoadAlgo, reload, autoDump, verbose, watch, setParam,
     preset,
     changed, quietly, setBypass, setSourceMode, setProcessOnlySelection, setDumpSelectionOnly, setDumpReplaceSel, setInvolutive, setSnap, passThrough, bang, repeat, runNow, process, schedule, sendScore, writeScore, deleted,
     get type() { return type; },

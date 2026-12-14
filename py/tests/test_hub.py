@@ -365,8 +365,14 @@ class MapTests(HubTest):
         for name in files:
             with open(os.path.join(recipes, name), "w", encoding="utf-8") as out:
                 out.write("{}")
+        algorithms = os.path.join(self.playground, "algorithms")
+        os.makedirs(algorithms, exist_ok=True)
+        for name in ("scales1.js", "notes1.js"):
+            with open(os.path.join(algorithms, name), "w", encoding="utf-8") as out:
+                out.write("// x")
         self.bridge.from_max("scales1 remove")
         self.assertEqual([n for n in files if os.path.exists(os.path.join(recipes, n))], ["notes1.py"])
+        self.assertEqual(sorted(os.listdir(algorithms)), ["notes1.js"])  # its algorithm erased, the others kept
         self.assertNotIn("scales1", self.hub._conversations)
         self.assertNotIn("scales1", self.hub.own)
         self.assertNotIn("scales1 remove", self.bridge.sent)  # Max sent it: only the pages hear it

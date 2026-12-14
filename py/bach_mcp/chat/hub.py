@@ -54,9 +54,9 @@ Into the hub:
                                               Max) when a generator, transformer or selector joins the map
     <name> remove                             forget everything the hub holds for it: its answer
                                               (stopped, not saved) and prompts waiting, its conversation,
-                                              its own profile and skills. Its prompts/<name>.jsonl and its
-                                              recipes/<name>.py, .json and .manifest.json are erased
-                                              (and its buffer process worker ends)
+                                              its own profile and skills. Its prompts/<name>.jsonl, its
+                                              algorithms/<name>.js and its recipes/<name>.py, .json and
+                                              .manifest.json are erased (and its buffer process worker ends)
 
 The buffer_reference instances are written, whenever the map or the playground changes, to
 <playground>/references/index.json (audio_reference.names: the runners have no map), and every
@@ -853,7 +853,7 @@ class Hub:
 
     def _remove(self, name: str, echo: bool) -> None:
         """Forget the instance's conversation and its own choice of skills, and erase its saved
-        conversation and its recipe: a later prompt under this name begins from nothing."""
+        conversation, its algorithm and its recipe: a later prompt under this name begins from nothing."""
         self._stop(name)  # its answer, or its prompts waiting
         self.processes.forget(name)
         with self._lock:
@@ -869,13 +869,14 @@ class Hub:
         self._send(name, "history", "[]", web_only=True)
 
     def _erase(self, name: str) -> None:
-        """Delete prompts/<name>.jsonl and recipes/<name>.py, .json and .manifest.json. Call with
-        the lock held."""
+        """Delete prompts/<name>.jsonl, algorithms/<name>.js and recipes/<name>.py, .json and
+        .manifest.json. Call with the lock held."""
         if not self.playground:
             return
         recipes = os.path.join(self.playground, "recipes", name)
+        algorithm = os.path.join(self.playground, "algorithms", name + ".js")
         self._delete_history(name)
-        for path in (recipes + ".py", recipes + ".json", recipes + ".manifest.json"):
+        for path in (algorithm, recipes + ".py", recipes + ".json", recipes + ".manifest.json"):
             if os.path.isfile(path):
                 os.remove(path)
 
