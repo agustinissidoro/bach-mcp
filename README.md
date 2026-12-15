@@ -1,14 +1,12 @@
 # bach-mcp
 
-A Max package for computer-assisted composition (CAC) with an AI infrastructure at
-its core. Language models, connected through the Model Context Protocol (MCP), turn
-prompts into code; machine-listening models analyse sound, so that material can be
-found and shaped by how it sounds.
+An environment for computer-assisted composition in Max that brings artificial
+intelligence into the composer's work. Listening models analyse and understand sound;
+language models assist composition by turning ideas, described in words, into
+algorithms.
 
-Everything is built around algorithms. They manipulate musical material in three
-domains: symbolic scores (`bach.roll`), tape (`buffer~`) and real-time DSP. Each
-algorithm stays in Max, readable and editable, with a parameter panel to play it.
-It works with Claude or with a model running on your computer.
+Algorithms are at the center: they shape musical material in the symbolic domain, on
+tape and in real time, and they stay open for the composer to read, change and play.
 
 ## Installation
 
