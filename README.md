@@ -2,7 +2,7 @@
 
 A research environment for computer-assisted composition in Max, integrating
 machine-listening models for the analysis and description of sound, and large language
-models that turn prompts into algorithms for manipulating musical material in the
+models that write algorithms for manipulating musical material in the
 symbolic, tape and real-time DSP domains.
 
 ## Installation
