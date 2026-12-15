@@ -1,12 +1,12 @@
 # bach-mcp
 
-An environment for computer-assisted composition in Max that brings artificial
-intelligence into the composer's work. Listening models analyse and understand sound;
-language models assist composition by turning ideas, described in words, into
-algorithms.
+A research environment for computer-assisted composition in Max. It integrates
+machine-listening models, for the analysis and description of sound, and large
+language models, which generate algorithms from textual descriptions.
 
-Algorithms are at the center: they shape musical material in the symbolic domain, on
-tape and in real time, and they stay open for the composer to read, change and play.
+The algorithm is the central object of the environment. Algorithms operate on musical
+material in the symbolic, tape and real-time DSP domains, and remain accessible for
+reading, modification and control.
 
 ## Installation
 
